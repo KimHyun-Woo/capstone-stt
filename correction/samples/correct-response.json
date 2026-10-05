@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "request_id": "sample-001",
+  "transcript_id": "practice",
+  "operation": "correct",
+  "status": "success",
+  "producer": {
+    "model_version": "gemma4-e4b-q4_0",
+    "config_version": "prompt-v3"
+  },
+  "payload": {
+    "outcomes": [
+      {
+        "segment_id": "s-2",
+        "status": "corrected",
+        "candidates": [
+          {
+            "candidate_id": "practice/s-2/c-1",
+            "segment_id": "s-2",
+            "text": "FeFET 소자의 특성을 설명합니다.",
+            "source": "local_llm",
+            "model_version": "gemma4-e4b-q4_0"
+          }
+        ]
+      },
+      {
+        "segment_id": "s-4",
+        "status": "corrected",
+        "candidates": [
+          {
+            "candidate_id": "practice/s-4/c-1",
+            "segment_id": "s-4",
+            "text": "하프늄 옥사이드 기반 강유전체는 잔류 분극이 커서 비휘발성 메모리에 적합합니다.",
+            "source": "local_llm",
+            "model_version": "gemma4-e4b-q4_0"
+          }
+        ]
+      }
+    ]
+  }
+}

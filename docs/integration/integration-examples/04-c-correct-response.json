@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "request_id": "10000000-0000-4000-8000-000000000002",
+  "transcript_id": "tr-001",
+  "operation": "correct",
+  "status": "success",
+  "producer": {
+    "model_version": "c-llm-v1",
+    "config_version": "c-llm-v1-config-1"
+  },
+  "payload": {
+    "outcomes": [
+      {
+        "segment_id": "s-1",
+        "status": "corrected",
+        "candidates": [
+          {
+            "candidate_id": "tr-001/s-1/c-1",
+            "segment_id": "s-1",
+            "text": "FeFET 소자의 특성을 설명합니다.",
+            "source": "local_llm",
+            "model_version": "c-llm-v1"
+          }
+        ]
+      }
+    ]
+  }
+}

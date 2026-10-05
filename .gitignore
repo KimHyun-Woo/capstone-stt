@@ -1,0 +1,19 @@
+# 파이썬
+.venv/
+__pycache__/
+*.pyc
+
+# 녹음·모델 (용량이 커서 구글 드라이브로 공유)
+*.wav
+*.mp3
+*.m4a
+*.gguf
+*.safetensors
+*.bin
+
+# 평가 결과 (공유할 결과는 따로 골라서 올리기)
+correction/results/
+
+# 에디터
+.vscode/
+.idea/
