@@ -125,8 +125,9 @@ InMemoryTranscriptRepository (개발·테스트)
     → Room KMP + SQLite
 ```
 
-Snapshot JSON은 원본 확정 선택이 있으면 schema_version: "1.1", 그 외에는 "1.0"을 명시한다.
-두 버전을 모두 읽으며 기존 1.0 결과도 그대로 복원·검토할 수 있다. 1.1은 SelectionData.candidateId에 null을 허용한다.
+Snapshot JSON은 구조화된 구간 오류가 있으면 schema_version: "1.2", 원본 확정 선택만 있으면 "1.1", 그 외에는 "1.0"을 명시한다.
+세 버전을 모두 읽으며 기존 1.0·1.1 결과도 그대로 복원·검토할 수 있다. 1.1 이상은 SelectionData.candidateId에 null을 허용한다.
+1.2는 구간 오류의 code/message/retryable을 보존하며 이전 결과에서 없는 code·retryable은 null(알 수 없음)로 읽는다.
 null은 USER 원본 확정에만 허용하고 자동 선택의 null 또는 다른 구간 후보 연결은 거부한다.
 임시 파일 작성 후 교체하며, 저장용 버전은 subprocess 통신 버전과 독립적이다.
 저장용 DTO는 B/C 통신 DTO와 분리한다.
@@ -153,7 +154,7 @@ Room을 commonMain에 넣기 전 기존 Web 타깃과 의존성 경계를 정리
 
 ## 다음 구현 순서
 
-1. 구현된 [subprocess 초안 계약](subprocess-protocol.md)을 B/C 담당자와 확정한다.
+1. 구현된 [subprocess 초안 계약](../../app/docs/subprocess-protocol.md)을 B/C 담당자와 확정한다.
 2. B 실제 STT·ReviewDecision·병합과 C 교정을 각각 Adapter에 연결한다.
    지원 음성 형식과 confidence 의미는 팀 계약에 맞춘다.
 3. Room KMP 저장소를 추가한다. 도입 문제가 있으면 JSON 저장소로 시연을 유지한다.
@@ -213,3 +214,36 @@ ProcessRunner/통신 DTO/mapper는 Data·Platform 안에 둔다. UI와 Domain에
 
 B/C와 지원 음성 형식, confidence 의미, 구간 ID, 교정 실패 표현, 병합 계약,
 실행 명령, timeout, 취소 및 모델/설정 버전을 합의한 뒤 실제 모델에 Adapter를 연결한다.
+## C 요청의 원본 문맥과 용어
+
+Application은 B 전체 원본 목록에서 review.required 구간을 CorrectionTarget으로 구성한다.
+각 대상에 바로 앞뒤 원본 Segment 1개씩의 SegmentContext(segmentId, text)를 연결한다.
+문맥에 검토 대상이 아닌 구간도 포함하며 문장 분할이나 교정 후보 반영을 하지 않는다.
+첫/마지막 구간의 없는 문맥은 빈 목록으로 전달한다.
+
+CorrectionRequest는 transcriptId, targets, terms를 갖는 플랫폼 독립 계약이다.
+작업별 terms는 ProcessAudioUseCase의 선택 인자로 전달하며 기본값은 빈 목록이다.
+Domain 원본 Segment는 유지하고, Data Adapter에서 targets/context_before/context_after/terms JSON으로 변환한다.
+B transcribe/merge 요청과 저장 Snapshot 형식은 그대로 유지한다.
+
+## 오류 정보 저장·복원
+
+구간 오류는 Snapshot의 failures에 segmentId, code, 원문 message, retryable을 저장한다.
+전체 호출 오류는 전사 전 실패도 표현할 수 있도록 별도 PipelineFailureRepository를 사용한다.
+Desktop은 %LOCALAPPDATA%/Capstone/errors/latest.json에 최근 전체 호출 오류 하나를 원자적으로 저장한다.
+transcriptId, 입력 AudioAsset, operation, code/message/retryable과 수신 가능한 requestId를 보존한다.
+이는 오류 진단 데이터이며 PipelineJob 영속 시스템이나 자동 작업 재개가 아니다.
+
+최근 결과 복원 시 오류와 Snapshot의 transcriptId가 같은 경우에만 함께 표시한다.
+전사 자체가 실패하면 오래된 성공 결과를 해당 실패의 결과로 표시하지 않고 오류와 입력 음성만 복원한다.
+C 전체 실패는 각 검토 구간에도 같은 오류 정보를 남기고 원본으로 병합을 계속한다.
+B 전사·병합 실패는 중단하며 이미 저장한 원본·후보·이전 검토 선택을 유지한다.
+취소는 실패로 기록하지 않는다. 오류 파일은 다음 처리/실제 재검토 시 초기화하고 최근 전체 오류 하나만 보관한다.
+기존 Transcript Snapshot의 구간 오류는 해당 결과에 남는다.
+재검토 성공 후에는 이전 전체 병합 오류를 더 이상 표시하지 않는다.
+
+모듈이 반환한 retryable true/false는 그대로 보존한다. 로컬 프로세스/프로토콜 오류와 과거 저장 결과처럼
+근거가 없는 경우 null로 둔다. Boolean 값만으로 자동 재시도하거나 검토 구간만 재처리하지 않는다.
+다시 실행은 기존과 같이 새로운 전체 전사를 만든다.
+오류 저장 자체가 실패하면 원래 예외를 유지하고 저장 오류를 suppressed 진단으로 연결한다.
+오류 데이터 저장이 디스크 장애까지 극복한다고 보장하지 않는다.

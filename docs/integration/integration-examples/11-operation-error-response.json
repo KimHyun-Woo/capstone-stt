@@ -6,6 +6,7 @@
   "status": "error",
   "error": {
     "code": "MODEL_UNAVAILABLE",
-    "message": "전사 모델을 불러올 수 없습니다."
+    "message": "전사 모델을 불러올 수 없습니다.",
+    "retryable": false
   }
 }

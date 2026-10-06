@@ -11,12 +11,13 @@
   "payload": {
     "outcomes": [
       {
-        "segment_id": "s-1",
+        "segment_id": "s-2",
         "status": "failed",
         "candidates": [],
         "error": {
           "code": "INFERENCE_FAILED",
-          "message": "해당 구간의 교정 추론에 실패했습니다."
+          "message": "해당 구간의 교정 추론에 실패했습니다.",
+          "retryable": true
         }
       }
     ]
