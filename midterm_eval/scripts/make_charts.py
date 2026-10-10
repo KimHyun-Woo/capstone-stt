@@ -152,7 +152,7 @@ def main():
     args = p.parse_args()
     wb = load_workbook(args.xlsx, data_only=True)
     if wb["요약"]["B4"].value is None and wb["비용 분석"]["B6"].value is None:
-        raise SystemExit("값이 비어 있습니다. recalc.py로 먼저 재계산하세요.")
+        raise SystemExit("값이 비어 있습니다. 엑셀에서 results.xlsx를 열고 저장한 뒤 다시 실행하세요 (수식 값 계산).")
     args.out.mkdir(parents=True, exist_ok=True)
     s = summary(wb)
     for name, fn in (("cer_before_after.png", lambda o: chart_cer(s, o)), ("verdict_ratio.png", lambda o: chart_verdict(s, o)),

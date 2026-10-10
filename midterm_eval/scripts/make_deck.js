@@ -37,7 +37,8 @@ pres.layout = "LAYOUT_16x9"; // 10 x 5.625 in
 pres.theme = { headFontFace: THEME.headFontFace, bodyFontFace: THEME.bodyFontFace };
 pres.title = "캡스톤 5조 중간발표 — 저비용 로컬 개인화 STT";
 pres.author = "캡스톤 5조";
-const C = pres.SchemeColor;
+// 색은 직접 hex로 지정 → 테마 적용 도구 없이 어느 PC에서 만들어도 같은 색
+const C = { text1: HEX.dk1, text2: HEX.dk2, background1: HEX.lt1, background2: HEX.lt2, accent1: HEX.accent1 };
 
 pres.defineSlideMaster({
   title: "DARK",

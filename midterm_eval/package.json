@@ -1,0 +1,8 @@
+{
+  "name": "midterm-eval",
+  "private": true,
+  "description": "중간발표 PPT 생성 (scripts/make_deck.js)",
+  "dependencies": {
+    "pptxgenjs": "4.0.1"
+  }
+}

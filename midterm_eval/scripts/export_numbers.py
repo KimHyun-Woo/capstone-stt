@@ -49,7 +49,7 @@ def main():
     wb = load_workbook(args.xlsx, data_only=True)
     sm, cost = wb["요약"], wb["비용 분석"]
     if sm["B4"].value is None:
-        raise SystemExit("값이 비어 있습니다. recalc.py로 먼저 재계산하세요.")
+        raise SystemExit("값이 비어 있습니다. 엑셀에서 results.xlsx를 열고 저장한 뒤 다시 실행하세요 (수식 값 계산).")
     out = {}
 
     def put(key, ws, row, col, kind, label):

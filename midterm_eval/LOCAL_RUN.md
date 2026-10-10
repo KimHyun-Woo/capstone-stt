@@ -1,85 +1,140 @@
-# 내 PC에서 실제로 돌려보기 (Windows, PowerShell)
+# 내 PC에서 처음부터 끝까지 돌리기 (Windows, PowerShell)
 
-클라우드 작업 환경은 모델 다운로드가 막혀 있어서, 실제 실행은 팀 PC에서 한다.
-여기서 나온 속도·메모리가 발표의 "일반 PC" 수치가 된다.
+> **데이터 이용정책**: AI Hub 데이터(음성·전사)는 이 PC 안에서만 다룬다. 커밋·업로드·해외 클라우드 API 전송 금지.
+> 스크립트는 화면에 전사 원문을 출력하지 않는다. Claude에게 공유할 땐 화면에 나온 집계값만 붙여 넣는다.
 
-## 1. 받기 (처음 한 번)
+명령은 전부 **PowerShell**, `capstone-stt` 폴더 안에서 실행한다.
+
+---
+
+## 0. 준비물 설치 (처음 한 번, 20~40분)
+
+| 프로그램 | 설치 |
+|---|---|
+| Python 3.13 | https://www.python.org/downloads/ (설치 시 "py launcher" 포함) |
+| Git | `winget install Git.Git` |
+| ffmpeg | `winget install Gyan.FFmpeg` |
+| Node.js (PPT 생성용) | `winget install OpenJS.NodeJS.LTS` |
+| 올라마 | https://ollama.com 에서 설치 → 트레이 아이콘 확인 |
+| 7-Zip (압축 해제) | `winget install 7zip.7zip` |
+
+winget으로 설치한 뒤에는 **PowerShell 창을 새로 연다**.
 
 ```powershell
+# 저장소 받기 (이미 있으면 그 폴더에서: git checkout integration/midterm; git pull)
 git clone -b integration/midterm https://github.com/KimHyun-Woo/capstone-stt.git
 cd capstone-stt
+
+# 파이썬 환경
 py -3.13 -m venv .venv-eval
 .\.venv-eval\Scripts\python.exe -m pip install -r midterm_eval\requirements.txt
-```
 
-- NVIDIA GPU가 있으면 CUDA용 torch로 바꿔 설치: `.\.venv-eval\Scripts\python.exe -m pip install --upgrade torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128`
-- 올라마 설치 후 (트레이 아이콘 확인) 모델 받기 — 약 4.6GB:
+# (NVIDIA GPU가 있을 때만) CUDA용 torch로 교체
+.\.venv-eval\Scripts\python.exe -m pip install --upgrade torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
 
-```powershell
+# 교정 모델 (약 4.6GB)
 ollama pull hf.co/ggml-org/gemma-4-E4B-it-GGUF:Q4_0
 ollama cp hf.co/ggml-org/gemma-4-E4B-it-GGUF:Q4_0 gemma4-e4b-q4
+
+# PPT 생성 도구
+cd midterm_eval; npm install; cd ..
 ```
 
-- Whisper 모델(약 1.6GB)은 첫 실행 때 자동으로 받는다.
-
-## 2. 테스트 녹음 준비
-
-30초 내외 한국어 녹음. 스마트폰·윈도우 녹음기(m4a)라면 WAV로 변환:
+**PowerShell 창을 새로 열 때마다** `capstone-stt` 폴더에서 아래 두 줄을 먼저 실행한다.
 
 ```powershell
-ffmpeg -i 녹음.m4a -ac 1 -ar 16000 sample.wav
-```
-
-전문용어가 들어간 문장을 섞으면 교정 효과를 보기 좋다 (예: 용어 목록 `correction\terms.example.txt`).
-
-## 3. 스모크 테스트 (오디오 → STT → 저신뢰 구간 → 교정 → 병합)
-
-```powershell
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $py = (Resolve-Path .\.venv-eval\Scripts\python.exe).Path
-& $py midterm_eval\scripts\pipeline.py sample.wav --out midterm_eval\results\smoke\sample `
-    --stt-python $py --correction-python $py --glossary correction\terms.example.txt
 ```
 
-`midterm_eval\results\smoke\sample\` 에 단계별 결과가 생긴다.
+## 1. 데이터 압축 풀기 (10~20분)
 
-| 파일 | 내용 |
-|---|---|
-| `01_stt_raw.json` | STT 원본 출력 (구간·NLL·low_confidence) |
-| `02_transcribe_response.json` | 앱 계약 형식으로 바꾼 전사 결과 |
-| `03_correct_request.json` / `04_correct_response.json` | 교정 요청·응답 |
-| `06_final.txt` | 최종 텍스트 |
-| `summary.json` | 단계별 시간, 저신뢰 구간 수, 교정 결과 요약 |
+받은 zip을 7-Zip으로 한 폴더에 푼다. 예: `D:\aihub\71314\Validation` (오디오와 라벨 JSON의 파일 이름이 짝지어 있으면 폴더 구조는 상관없음)
 
-**판정**: 에러 없이 끝나고, `06_final.txt`가 정상 한국어이고, 저신뢰 구간이 1개 이상(또는 0개인 이유 설명 가능)이면 통과.
+- `.zip.part0`, `.part1`처럼 쪼개져 있으면 먼저 합친다:
+  `cmd /c copy /b "VS_지식교육.zip.part0"+"VS_지식교육.zip.part1" "VS_지식교육.zip"`
 
-## 4. 결과 공유
+아래에서 `D:\aihub\71314\Validation`은 실제 경로로 바꿔 쓴다.
 
-`summary.json`과 `01_stt_raw.json`을 Claude 세션에 올리거나 내용을 붙여 넣는다.
-녹음 파일과 결과 폴더는 커밋하지 않는다 (.gitignore 등록됨). 실패하면 `01_stt.stderr.txt`, `04_correct.stderr.txt`를 같이 보낸다.
+## 2. 구조 확인 (1분) → Claude에게 공유
 
-## 5. 데이터셋 (AI Hub 71314) — 팀 PC 안에서만
+```powershell
+& $py midterm_eval\scripts\prepare_dataset.py --inspect --root D:\aihub\71314\Validation | Out-File inspect.txt -Encoding utf8
+notepad inspect.txt
+```
 
-> **데이터 이용정책**: 데이터(음성·전사)는 승인받은 사람의 PC 안에서만 다룬다.
-> 저장소 커밋·공유 드라이브·Claude 세션 업로드·해외 클라우드 API 전송 금지. Claude에게는 아래 스크립트가 출력하는 **구조·집계값만** 붙여 넣는다.
+`inspect.txt` 내용을 Claude에게 붙여 넣는다 (원문 없이 구조·통계만 있음).
+"발화(start/end)를 찾지 못함"이 나오거나 키 이름이 다르면 Claude가 스크립트를 고쳐 준다 → `git pull` 후 다시 실행.
 
-1. 받기 (Validation 중 지식교육·시사, 라벨은 전체)
-   - 웹에서 직접 받거나, WSL에서 `aihubshell` 사용 (API 키는 환경변수로만):
-   ```bash
-   export AIHUB_API_KEY=...            # 파일·기록에 남기지 않기
-   aihubshell -help                                   # 버전마다 옵션 이름이 다를 수 있어 먼저 확인
-   aihubshell -mode l -datasetkey 71314               # 목록·filekey 재확인
-   aihubshell -mode d -datasetkey 71314 -filekey 465459,465467,465456,465464 -aihubapikey "$AIHUB_API_KEY"
-   # 분할 압축이면: cat 파일.zip.part* > 파일.zip && unzip 파일.zip
-   ```
-2. 구조 확인 — 출력 전체를 Claude 세션에 붙여 넣어도 된다 (전사 원문은 출력하지 않음, 문자열은 길이만):
-   ```powershell
-   & $py midterm_eval\scripts\prepare_dataset.py --inspect --root D:\aihub\71314\Validation
-   ```
-3. 평가 단위를 정한 뒤 (Claude와 상의) 클립·매니페스트 생성 → `midterm_eval\data\` (gitignore됨)
-   ```powershell
-   & $py midterm_eval\scripts\prepare_dataset.py --root D:\aihub\71314\Validation --group-seconds 0 --target-minutes 45 --term-ratio 0.3
-   ```
-   화면과 `data\prep_stats.json`에는 집계만 나온다 (샘플 수, 분량, 도메인·잡음 분포, 제외 개수). 이것을 Claude에게 공유한다.
-4. 측정 → 결과 시트 → 발표 자료: `midterm_eval\README.md`의 "측정 데이터가 생긴 뒤 다시 돌리는 순서"
-   - `deliverables\results.xlsx`(원문 포함)는 커밋·공유하지 않는다. 공유는 `build_results.py --share`로 만든 `results_share.xlsx`
-   - 개인정보로 보이는 내용을 발견하면 작업을 멈추고 AI Hub에 신고
+## 3. 평가 클립 만들기 (몇 분)
+
+```powershell
+& $py midterm_eval\scripts\prepare_dataset.py --root D:\aihub\71314\Validation --group-seconds 60 --target-minutes 45 --term-ratio 0.3
+```
+
+- `--group-seconds 60`: 같은 방송의 연속 발화를 60초까지 묶는다 (권장). 발화 하나씩 쓰면(0) 저신뢰 구간이 항상 100%가 되어 비용 비교가 무의미해짐
+- 화면에 나오는 집계(클립 수, 총 분량, 도메인·잡음 분포, 제외 개수)를 Claude에게 공유
+- 결과: `midterm_eval\data\clips\*.wav`, `midterm_eval\data\samples.csv` (커밋되지 않음)
+
+## 4. 스모크 테스트 (5~10분, 첫 실행은 Whisper 1.6GB 다운로드 포함)
+
+```powershell
+& $py midterm_eval\scripts\pipeline.py midterm_eval\data\clips\c0000.wav --out midterm_eval\results\smoke\c0000 --stt-python $py --correction-python $py
+Get-Content midterm_eval\results\smoke\c0000\summary.json
+```
+
+통과 기준: 에러 없이 끝나고 `summary.json`에 `"exit_code": 0`, 저신뢰 구간(`segments_review`)이 1개 이상.
+실패하면 `01_stt.stderr.txt`, `04_correct.stderr.txt` 마지막 부분을 Claude에게 보낸다.
+
+## 5. 측정
+
+```powershell
+cd midterm_eval\scripts
+
+# 파일럿 10개 — 클립당 시간이 화면에 나온다. 전체 소요 시간 = (파일럿 시간 ÷ 10) × 클립 수
+& $py run_eval.py --limit 10 --out ..\results\raw_pilot.jsonl
+
+# 전체 (중단돼도 같은 명령으로 이어서 실행)
+& $py run_eval.py
+```
+
+- GPU 없는 PC: 45분 분량에 1~3시간 예상. 너무 길면 3단계를 `--target-minutes 30`으로 다시 만든다
+- 측정 중에는 다른 무거운 프로그램을 끄고, 노트북은 전원을 연결한다 (속도·전력 수치가 달라짐)
+
+## 6. 결과 시트 → 차트 → PPT
+
+```powershell
+& $py build_results.py            # deliverables\results.xlsx (원문 포함, 커밋 금지)
+& $py build_results.py --share    # deliverables\results_share.xlsx (원문 없음, 공유용)
+```
+
+**엑셀에서 `results.xlsx`와 `results_share.xlsx`를 각각 열고 저장(Ctrl+S) 후 닫는다.**
+(수식 값이 계산돼 저장되어야 다음 단계가 읽을 수 있다)
+
+이 PC 사양에 맞게 비용 가정을 바꾸려면, 저장하기 전에 `비용 분석` 시트의 파란 글씨 칸을 고친다.
+예: '처리 중 평균 소비전력' — 노트북은 어댑터 W, 데스크톱은 CPU+GPU TDP 합 정도.
+`results_share.xlsx`도 같은 값으로 고친다.
+
+```powershell
+& $py make_charts.py
+& $py export_numbers.py
+node make_deck.js
+& $py number_check.py
+cd ..\..
+```
+
+결과물: `midterm_eval\deliverables\midterm.pptx`, `speaker_notes.md`, `number_check.md`, `midterm_eval\charts\*.png`
+PPT를 열어 글자 넘침이 없는지 보고, 2번 슬라이드 자리 표시에 앱 스크린샷을 넣는다.
+
+## 7. 올리기
+
+```powershell
+git status          # data\, raw*.jsonl, results.xlsx, deck_numbers.json 이 목록에 없어야 정상
+git add midterm_eval
+git commit -m "중간발표 실측 결과 반영"
+git push
+```
+
+## 막히면
+
+에러 메시지 마지막 10~20줄을 Claude에게 붙여 넣는다. 데이터 원문이 섞여 있으면 그 부분은 지우고 보낸다.
