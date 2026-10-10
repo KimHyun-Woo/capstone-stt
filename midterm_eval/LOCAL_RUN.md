@@ -143,6 +143,24 @@ git commit -m "중간발표 실측 결과 반영"
 git push
 ```
 
+## 8. 앱에서 실제로 써 보기 (실제 STT·교정 모드)
+
+앱 기본 실행(`app\scripts\desktop.ps1`)은 **Mock**(고정 샘플)이다. 실제 모델로 쓰려면 아래 스크립트로 켠다.
+0단계 설치(파이썬 가상환경, 올라마 + 교정 모델)가 끝나 있어야 하고, **JDK**가 필요하다: `winget install Microsoft.OpenJDK.21`
+
+```powershell
+# 올라마를 먼저 켜 둔다 (트레이 아이콘)
+.\midterm_eval\scripts\run_app_real.ps1
+# 용어 목록을 쓰려면
+.\midterm_eval\scripts\run_app_real.ps1 -Glossary correction\terms.example.txt
+```
+
+- 첫 실행은 빌드(5~10분)와 Whisper 모델 다운로드(1.6GB)로 오래 걸린다
+- 창 제목에 **"실제 STT·교정"**이 보이면 실제 모드. WAV 선택(PCM WAV만, m4a는 `ffmpeg -i 녹음.m4a -ac 1 -ar 16000 녹음.wav`로 변환) → 전사 실행
+- 진행 로그는 PowerShell 창에 `[transcribe]`, `[correct]`, `[merge]`로 나온다. 실패하면 그 부분을 Claude에게 보낸다
+- GPU 없는 PC에서는 1분 녹음 전사에 수십 초~몇 분 걸릴 수 있다 (작업당 제한 시간 기본 30분, `-TimeoutMinutes`로 변경)
+- AI Hub 데이터 클립으로 시연해도 되지만, 화면 캡처를 발표 자료에 쓸 땐 원문이 길게 보이지 않게 한다
+
 ## 막히면
 
 에러 메시지 마지막 10~20줄을 Claude에게 붙여 넣는다. 데이터 원문이 섞여 있으면 그 부분은 지우고 보낸다.

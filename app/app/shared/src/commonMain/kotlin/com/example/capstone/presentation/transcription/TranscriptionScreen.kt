@@ -186,7 +186,7 @@ private fun ProcessingStatusLine(state: TranscriptionUiState) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(statusLabel(state), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-        Text("Mock STT · 고정 샘플 결과 · ${state.storageLabel}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(state.storageLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

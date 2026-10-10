@@ -117,7 +117,7 @@ def auto_selections(correct_response):
     return candidates, selections
 
 
-def merge(segments, candidates, selections, transcript_id, request_id=None):
+def merge(segments, candidates, selections, transcript_id, request_id=None, sep=" "):
     """계약 05→06 규칙: 선택이 있는 구간만 후보 text, 나머지는 original_text. 순서·개수 유지."""
     by_id = {c["candidate_id"]: c for c in candidates}
     chosen = {}
@@ -130,7 +130,7 @@ def merge(segments, candidates, selections, transcript_id, request_id=None):
               for s in segments]
     return {**_envelope("merge", transcript_id, request_id), "status": "success",
             "producer": {"model_version": "midterm-eval-merge-adapter", "config_version": "join-space"},
-            "payload": {"segments": merged, "text": " ".join(m["text"] for m in merged if m["text"])}}
+            "payload": {"segments": merged, "text": sep.join(m["text"] for m in merged if m["text"])}}
 
 
 def main():

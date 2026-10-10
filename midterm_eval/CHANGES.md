@@ -62,3 +62,20 @@
 - `run_eval.py`: `--condition`, 결과 `raw_wide.jsonl`/`raw_utterance.jsonl`
 - `build_results.py`: 샘플 시트 2개, 요약 B열(넓게)·C열(발화만)
 - 발표 자료: 슬라이드 3 데이터 설명, 슬라이드 4 하단에 발화만 조건 비교
+
+## 앱 실제 모델 연결 (10/10 사용자 요청)
+
+기본 실행은 Mock 그대로 두고, 환경 변수 `CAPSTONE_PIPELINE=real`일 때만 실제 STT·교정을 부른다 (`midterm_eval/scripts/run_app_real.ps1`).
+
+| 파일 | 변경 | 이유 |
+|---|---|---|
+| `midterm_eval/adapters/b_worker.py` (신규) | 앱 계약 v1.0의 transcribe·merge 실행체. speech2text/main.py를 그대로 불러 출력만 계약 형식으로 변환, 오류는 retryable 포함 구조화 | STT 파트에 앱 연동 진입점이 없음 |
+| `midterm_eval/adapters/test_b_worker.py` (신규) | 계약 예시 01/02, 05→06, 07→08 일치, 오류·프로세스 규칙 테스트 | |
+| `midterm_eval/adapters/contract.py` | merge 구분자 옵션 (앱은 줄바꿈, 계약 예시 06과 동일) | |
+| `app/.../di/RealPipelineConfig.kt` (신규) | 환경 변수 → 실행 명령(파이썬·작업 폴더·제한 시간·용어 파일) | |
+| `app/.../di/DesktopAppContainer.kt` | 설정이 있으면 기존 `SubprocessPipeline`(앱 담당이 구현해 둔 어댑터)을 사용, 없으면 기존 Mock. 모듈 stderr를 콘솔에 출력 | 연결 코드는 있었지만 조립되지 않았음 |
+| `app/.../TranscriptionScreen.kt`, `MockAppContainer.kt`, `desktopApp/.../main.kt` | 화면·창 제목의 "Mock STT" 고정 문구를 모드에 따라 표시 | 실제 모드에서도 Mock으로 표시되던 문제 |
+| `app/.../jvmTest/RealPipelineConfigTest.kt` (신규) | 설정 파싱 테스트 | |
+| `midterm_eval/scripts/run_app_real.ps1` (신규) | 실제 모드 실행 스크립트 | |
+
+**앱 담당 팀원 확인 필요**: Kotlin 변경은 이 작업 환경에서 빌드하지 못했다 (Android·Maven 저장소 차단). PC에서 `app\scripts\desktop.ps1 -Verify`로 컴파일·테스트 확인.

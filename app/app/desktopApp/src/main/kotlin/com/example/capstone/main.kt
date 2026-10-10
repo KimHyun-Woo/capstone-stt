@@ -17,7 +17,7 @@ fun main() {
         val container = remember { DesktopAppContainer() }
         Window(
             onCloseRequest = ::exitApplication,
-            title = "Capstone · 음성 전사 (Mock STT)",
+            title = "Capstone · 음성 전사 (${container.modeLabel})",
             state = rememberWindowState(width = 1120.dp, height = 840.dp),
         ) {
             val filePicker = remember(window) { DesktopFilePicker(window) }

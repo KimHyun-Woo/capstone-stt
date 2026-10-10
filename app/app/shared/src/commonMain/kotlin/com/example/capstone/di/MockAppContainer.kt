@@ -16,5 +16,6 @@ class MockAppContainer {
         MockTranscriptionService(), MockCorrectionService(), merger, repository, failures,
     )
     fun createViewModel() = TranscriptionViewModel(processAudio, MockAudio.asset,
+        storageLabel = "Mock STT · 고정 샘플 결과 · 메모리 보관",
         reviewSegment = ReviewSegmentUseCase(merger, repository, failures))
 }
