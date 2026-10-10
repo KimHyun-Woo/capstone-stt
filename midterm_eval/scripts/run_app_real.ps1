@@ -1,9 +1,9 @@
 ﻿# 앱을 "실제 STT·교정" 모드로 실행한다 (기본 실행 app\scripts\desktop.ps1 은 Mock).
-#   .\midterm_eval\scripts\run_app_real.ps1 [-Glossary correction\terms.example.txt] [-TimeoutMinutes 30]
+#   .\midterm_eval\scripts\run_app_real.ps1 [-Glossary correction\terms.example.txt] [-TimeoutMinutes 480]
 # 필요: .venv-eval (midterm_eval\requirements.txt 설치), 올라마 실행 + gemma4-e4b-q4 모델, JDK 17 이상
 param(
     [string]$Glossary = "",
-    [int]$TimeoutMinutes = 30
+    [int]$TimeoutMinutes = 480
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path

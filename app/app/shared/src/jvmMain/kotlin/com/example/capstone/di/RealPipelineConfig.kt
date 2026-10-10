@@ -12,7 +12,7 @@ import java.nio.file.Path
  * - CAPSTONE_PIPELINE: mock이면 강제로 Mock, real이면 아래 경로가 없을 때 오류
  * - CAPSTONE_PYTHON: 파이썬 실행 파일 (기본: 저장소/.venv-eval의 python)
  * - CAPSTONE_REPO: 저장소 루트 (기본: 실행 위치에서 위로 올라가며 midterm_eval/adapters/b_worker.py가 있는 폴더)
- * - CAPSTONE_TIMEOUT_MS: 작업별 제한 시간 (기본 30분 — GPU 없는 PC에서 긴 녹음 전사용)
+ * - CAPSTONE_TIMEOUT_MS: 작업별 제한 시간 (기본 8시간 — GPU 없는 노트북은 1시간 녹음 전사에 4~5시간 걸림)
  * - CAPSTONE_GLOSSARY: 교정 용어 목록 파일 (선택)
  */
 data class RealPipelineConfig(val python: Path, val repo: Path, val timeoutMs: Long, val glossary: Path?) {
@@ -27,6 +27,8 @@ data class RealPipelineConfig(val python: Path, val repo: Path, val timeoutMs: L
         )
 
     companion object {
+        const val DEFAULT_TIMEOUT_MS = 8 * 60 * 60 * 1000L
+
         private fun worker(repo: Path): Path = repo.resolve("midterm_eval").resolve("adapters").resolve("b_worker.py")
 
         /** 실행 위치에서 위로 올라가며 저장소 루트를 찾는다. */
@@ -58,7 +60,7 @@ data class RealPipelineConfig(val python: Path, val repo: Path, val timeoutMs: L
                 require(mode != "real") { "실제 모드 설정을 찾을 수 없습니다: 저장소=$repo, 파이썬=$python" }
                 return null
             }
-            val timeoutMs = env("CAPSTONE_TIMEOUT_MS")?.trim()?.toLongOrNull()?.takeIf { it > 0 } ?: 1_800_000L
+            val timeoutMs = env("CAPSTONE_TIMEOUT_MS")?.trim()?.toLongOrNull()?.takeIf { it > 0 } ?: DEFAULT_TIMEOUT_MS
             val glossary = env("CAPSTONE_GLOSSARY")?.trim()?.takeIf { it.isNotEmpty() }?.let { Path.of(it) }
             return RealPipelineConfig(python!!, repo!!, timeoutMs, glossary)
         }

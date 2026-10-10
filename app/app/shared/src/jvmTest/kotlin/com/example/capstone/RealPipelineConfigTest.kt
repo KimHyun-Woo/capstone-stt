@@ -42,7 +42,7 @@ class RealPipelineConfigTest {
         assertTrue(config.sttCommand.arguments.last().endsWith("b_worker.py"))
         assertEquals(config.repo.resolve("speech2text"), config.sttCommand.workingDirectory)
         assertEquals(config.repo.resolve("correction"), config.correctionCommand.workingDirectory)
-        assertEquals(1_800_000L, config.timeoutMs)
+        assertEquals(RealPipelineConfig.DEFAULT_TIMEOUT_MS, config.timeoutMs)
     }
 
     @Test fun environmentOverridesGlossaryAndTimeout() = withRepo { repo, _ ->

@@ -155,11 +155,11 @@ cd app
 ```
 
 - 창 제목에 **"실제 STT·교정"**이 보이면 실제 모드, "Mock STT"면 파이썬 환경을 못 찾은 것
-- 용어 목록·제한 시간을 바꾸려면 `.\midterm_eval\scripts\run_app_real.ps1 -Glossary correction\terms.example.txt -TimeoutMinutes 30` (저장소 루트에서)
+- 용어 목록·제한 시간을 바꾸려면 `.\midterm_eval\scripts\run_app_real.ps1 -Glossary correction\terms.example.txt -TimeoutMinutes 480` (저장소 루트에서)
 - 첫 실행은 빌드(5~10분)와 Whisper 모델 다운로드(1.6GB)로 오래 걸린다
 - WAV만 가져올 수 있다 (PCM WAV). 휴대폰 녹음(m4a)은 `ffmpeg -i 녹음.m4a -ac 1 -ar 16000 녹음.wav`로 변환
 - 진행 로그는 PowerShell 창에 `[transcribe]`, `[correct]`, `[merge]`로 나온다. 실패하면 그 부분을 Claude에게 보낸다
-- GPU 없는 PC에서는 1분 녹음 전사에 수십 초~몇 분 걸릴 수 있다 (작업당 제한 시간 기본 30분)
+- GPU 없는 노트북(스모크 테스트 기준)은 녹음 길이의 약 5배 시간이 걸린다: 1분 → 약 5분, 1시간 → 약 4.5~5.5시간 (작업당 제한 시간 기본 8시간)
 - 측정(`run_eval`)이 돌고 있을 때는 앱을 같이 돌리지 않는다 (CPU를 나눠 써서 측정 속도가 느리게 기록됨)
 
 ## 막히면
