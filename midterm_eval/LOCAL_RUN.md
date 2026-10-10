@@ -68,43 +68,51 @@ notepad inspect.txt
 
 ## 3. 평가 클립 만들기 (몇 분)
 
+같은 방송 구간을 **두 가지로** 자른다 (id가 같아서 바로 비교 가능):
+
+| 조건 | 자르는 법 | 파일 |
+|---|---|---|
+| 넓게 (주 결과) | 구간을 통째로 — 발화 사이 쉬는 부분·배경음 포함. 실제 녹음과 비슷 | `data\clips\wide\`, `data\samples_wide.csv` |
+| 발화만 (비교) | 같은 구간에서 라벨의 발화(1초 이상)만 잘라 이어 붙임 | `data\clips\utterance\`, `data\samples_utterance.csv` |
+
 ```powershell
-& $py midterm_eval\scripts\prepare_dataset.py --root D:\aihub\71314\Validation --group-seconds 30 --target-minutes 45 --term-ratio 0.3
+& $py midterm_eval\scripts\prepare_dataset.py --root D:\aihub\71314\Validation --window-seconds 60 --target-minutes 40 --term-ratio 0.3
 ```
 
-- `--group-seconds 30`: 같은 방송의 연속 발화를 30초까지 묶는다 (권장, 약 90클립). 발화 중앙값이 약 5초라 발화 하나씩 쓰면(0) STT 구간이 1개 → 저신뢰 구간이 항상 100%가 되어 비용 비교가 무의미해짐
-- 화면에 나오는 집계(클립 수, 총 분량, 도메인·잡음 분포, 제외 개수)를 Claude에게 공유
-- 결과: `midterm_eval\data\clips\*.wav`, `midterm_eval\data\samples.csv` (커밋되지 않음)
+- `--window-seconds 60`: 구간 길이(넓게 기준). 길게 하면 실사용에 가깝지만 구간 수가 줄어든다 (40분 ÷ 60초 ≈ 40구간)
+- 구간은 이름이 가려진(비식별) 발화나 10초 넘는 공백(`--max-gap`)에서 끊는다 — 정답 없는 소리가 섞이지 않게
+- 화면 집계(구간 수, 조건별 분량, 도메인·잡음 분포, 제외 개수)를 Claude에게 공유. 결과는 커밋되지 않음
 
 ## 4. 스모크 테스트 (5~10분, 첫 실행은 Whisper 1.6GB 다운로드 포함)
 
 ```powershell
-& $py midterm_eval\scripts\pipeline.py midterm_eval\data\clips\c0000.wav --out midterm_eval\results\smoke\c0000 --stt-python $py --correction-python $py
+& $py midterm_eval\scripts\pipeline.py midterm_eval\data\clips\wide\c0000.wav --out midterm_eval\results\smoke\c0000 --stt-python $py --correction-python $py
 Get-Content midterm_eval\results\smoke\c0000\summary.json
 ```
 
 통과 기준: 에러 없이 끝나고 `summary.json`에 `"exit_code": 0`, 저신뢰 구간(`segments_review`)이 1개 이상.
 실패하면 `01_stt.stderr.txt`, `04_correct.stderr.txt` 마지막 부분을 Claude에게 보낸다.
 
-## 5. 측정
+## 5. 측정 (조건별로 한 번씩)
 
 ```powershell
 cd midterm_eval\scripts
 
-# 파일럿 10개 — 클립당 시간이 화면에 나온다. 전체 소요 시간 = (파일럿 시간 ÷ 10) × 클립 수
-& $py run_eval.py --limit 10 --out ..\results\raw_pilot.jsonl
+# 파일럿 10개 — 클립당 시간이 화면에 나온다. 전체 예상 = (파일럿 시간 ÷ 10) × 구간 수 × 2조건
+& $py run_eval.py --condition wide --limit 10 --out ..\results\raw_pilot_wide.jsonl
 
 # 전체 (중단돼도 같은 명령으로 이어서 실행)
-& $py run_eval.py
+& $py run_eval.py --condition wide         # → results\raw_wide.jsonl
+& $py run_eval.py --condition utterance    # → results\raw_utterance.jsonl
 ```
 
-- GPU 없는 PC: 45분 분량에 1~3시간 예상. 너무 길면 3단계를 `--target-minutes 30`으로 다시 만든다
+- GPU 없는 PC는 오래 걸린다. 파일럿 결과를 보고 너무 길면 3단계를 `--target-minutes 30`으로 다시 만든다
 - 측정 중에는 다른 무거운 프로그램을 끄고, 노트북은 전원을 연결한다 (속도·전력 수치가 달라짐)
 
 ## 6. 결과 시트 → 차트 → PPT
 
 ```powershell
-& $py build_results.py            # deliverables\results.xlsx (원문 포함, 커밋 금지)
+& $py build_results.py            # deliverables\results.xlsx (원문 포함, 커밋 금지). 요약 B열 = 넓게, C열 = 발화만
 & $py build_results.py --share    # deliverables\results_share.xlsx (원문 없음, 공유용)
 ```
 

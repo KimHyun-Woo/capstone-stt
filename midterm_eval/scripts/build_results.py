@@ -33,6 +33,9 @@ THIN = Border(bottom=Side(style="thin", color="BFBFBF"))
 WRAP = Alignment(wrap_text=True, vertical="top")
 
 S_SAMPLES, S_SEGS, S_COST, S_SUM, S_CASES, S_ENV = "샘플별 결과", "저신뢰 구간", "비용 분석", "요약", "오류 사례", "환경·가정·출처"
+S_SAMPLES_UTT = "샘플별 결과(발화만)"
+COND_LABEL = {"wide": "넓게 자른 구간", "utterance": "발화만 자른 구간"}
+PRIMARY, SECONDARY = "wide", "utterance"  # 요약 B열(비용 계산에 쓰는 주 결과) / C열(비교)
 q = lambda name: f"'{name}'"  # 시트 이름에 공백·기호가 있으면 따옴표
 
 # ---------- 클라우드 단가 (조사일 2026-10-10) ----------
@@ -154,8 +157,8 @@ TEXT_COLS = [
 COL = {h: get_column_letter(i) for i, (h, _, _) in enumerate(SAMPLE_COLS, 1)}
 
 
-def sheet_samples(wb, raw):
-    ws = wb.create_sheet(S_SAMPLES)
+def sheet_samples(wb, raw, name=S_SAMPLES):
+    ws = wb.create_sheet(name)
     cols = SAMPLE_COLS + ([] if SHARE else TEXT_COLS)
     for c, (h, _, _) in enumerate(cols, 1):
         ws.cell(row=1, column=c, value=h)
@@ -371,77 +374,88 @@ def sheet_segments(wb, raw):
 # ---------- 요약 ----------
 def sheet_summary(wb):
     ws = wb[S_SUM]
-    s, cost, env = q(S_SAMPLES), q(S_COST), q(S_ENV)
-    col = lambda h: f"{s}!${COL[h]}:${COL[h]}"
-    n = f"COUNT({col('오디오 길이(초)')})"
-    tbd = lambda expr: f"=IFERROR(IF({n}=0,\"TBD\",{expr}),\"TBD\")"
+    cost, env = q(S_COST), q(S_ENV)
+    cr = A["cmp_rows"]
+
+    def build(sheet_name):
+        s = q(sheet_name)
+        col = lambda h: f"{s}!${COL[h]}:${COL[h]}"
+        n = f"COUNT({col('오디오 길이(초)')})"
+        tbd = lambda expr: f"=IFERROR(IF({n}=0,\"TBD\",{expr}),\"TBD\")"
+        rows = [
+            # 4
+            ("샘플 수", tbd(n), "개", "샘플별 결과 행 수"),
+            ("총 오디오 길이", tbd(f"SUM({col('오디오 길이(초)')})/60"), "분", ""),
+            ("CER 교정 전 (전체 기준)", tbd(f"SUM({col('글자 편집(교정 전)')})/SUM({col('정답 글자 수')})"), "", "편집거리 합 ÷ 정답 글자 수 합 (주 지표)"),
+            ("CER 교정 후 (전체 기준)", tbd(f"SUM({col('글자 편집(교정 후)')})/SUM({col('정답 글자 수')})"), "", ""),
+            ("CER 변화 (후 − 전)", tbd("B7-B6"), "%p", "음수면 개선"),
+            ("띄어쓰기 무시 CER 교정 전", tbd(f"SUM({col('공백무시 편집(교정 전)')})/SUM({col('정답 글자 수(공백 제외)')})"), "", ""),
+            # 10
+            ("띄어쓰기 무시 CER 교정 후", tbd(f"SUM({col('공백무시 편집(교정 후)')})/SUM({col('정답 글자 수(공백 제외)')})"), "", ""),
+            ("WER 교정 전 / 후", tbd(f"TEXT(SUM({col('어절 편집(교정 전)')})/SUM({col('정답 어절 수')}),\"0.0%\")&\" → \"&TEXT(SUM({col('어절 편집(교정 후)')})/SUM({col('정답 어절 수')}),\"0.0%\")"), "", ""),
+            ("교정 개선 샘플 비율", tbd(f"COUNTIF({col('교정 판정')},\"개선\")/{n}"), "", "샘플 CER 기준"),
+            ("교정 동일 샘플 비율", tbd(f"COUNTIF({col('교정 판정')},\"동일\")/{n}"), "", ""),
+            ("교정 악화 샘플 비율", tbd(f"COUNTIF({col('교정 판정')},\"악화\")/{n}"), "", ""),
+            # 15
+            ("저신뢰 비율 (길이 기준)", tbd(f"SUM({col('저신뢰 길이(초)')})/SUM({col('오디오 길이(초)')})"), "", "클라우드로 보낼 분량"),
+            ("저신뢰 비율 (구간 기준)", tbd(f"SUM({col('저신뢰 구간 수')})/SUM({col('구간 수(전사 있음)')})"), "", ""),
+            ("저신뢰 판정 규칙", f"={env}!B18", "", "환경 시트"),
+            ("교정 변경 구간 / 저신뢰 구간", tbd(f"SUM({col('교정 변경 구간')})&\" / \"&SUM({col('저신뢰 구간 수')})"), "개", "교정 실패 구간은 원문 유지"),
+            # 19
+            ("RTF STT (전체 기준)", tbd(f"SUM({col('STT 시간(초)')})/SUM({col('오디오 길이(초)')})"), "배", "처리시간 ÷ 오디오 길이. 1보다 작으면 실시간보다 빠름"),
+            ("RTF 교정 (전체 기준)", tbd(f"SUM({col('교정 시간(초)')})/SUM({col('오디오 길이(초)')})"), "배", ""),
+            ("RTF 총 (전체 기준)", tbd(f"SUM({col('총 시간(초)')})/SUM({col('오디오 길이(초)')})"), "배", ""),
+            ("RTF 총 (샘플 평균 / 중앙값)", tbd(f"TEXT(AVERAGE({col('RTF 총')}),\"0.000\")&\" / \"&TEXT(MEDIAN({col('RTF 총')}),\"0.000\")"), "배", "보조 지표"),
+            ("STT 모델 로딩 시간", f"=IF({env}!B16=\"\",\"TBD\",{env}!B16)", "초", "1회, 샘플 시간에 미포함"),
+            # 24
+            ("LLM 워밍업(로딩) 시간", f"=IF({env}!B17=\"\",\"TBD\",{env}!B17)", "초", "1회, 샘플 시간에 미포함"),
+            ("피크 RAM — STT 단계", tbd(f"MAX({col('피크 RAM STT(MB)')})/1024"), "GB", "평가 프로세스 RSS"),
+            ("피크 RAM — LLM 단계 (올라마)", tbd(f"MAX({col('피크 RAM LLM(MB)')})/1024"), "GB", "올라마 프로세스 RSS 합"),
+            ("피크 VRAM — STT", tbd(f"IF(COUNT({col('피크 VRAM STT(MB)')})=0,\"GPU 없음\",MAX({col('피크 VRAM STT(MB)')})/1024)"), "GB", "torch.cuda.max_memory_allocated"),
+            ("GPU 메모리 — LLM", tbd(f"IF(COUNT({col('GPU 사용 LLM(MB)')})=0,\"GPU 없음\",MAX({col('GPU 사용 LLM(MB)')})/1024)"), "GB", "nvidia-smi 폴링"),
+            # 29
+            ("1시간당 비용 — 클라우드 전체 (Google V2)", f"={cost}!B{cr['cloud']}", "원", "공개 단가 추정"),
+            ("1시간당 비용 — 우리 로컬", f"={cost}!B{cr['local']}", "원", "전기요금만"),
+            ("1시간당 비용 — 하이브리드 묶어서", f"={cost}!B{cr['hyb_bundle']}", "원", "로컬 STT + 저신뢰 구간 Google"),
+            ("절감률 — 로컬 vs 클라우드", f"={cost}!D{cr['local']}", "", ""),
+            ("절감률 — 하이브리드 vs 클라우드", f"={cost}!D{cr['hyb_bundle']}", "", ""),
+            # 34
+            ("월 사용량 비용 — 클라우드 / 로컬 / 하이브리드", (f"=IFERROR(TEXT({cost}!C{cr['cloud']},\"#,##0\")&\" / \"&IF(ISNUMBER({cost}!C{cr['local']}),TEXT({cost}!C{cr['local']},\"#,##0\"),\"TBD\")"
+                                                      f"&\" / \"&IF(ISNUMBER({cost}!C{cr['hyb_bundle']}),TEXT({cost}!C{cr['hyb_bundle']},\"#,##0\"),\"TBD\"),\"TBD\")"),
+             "원/월", f"=\"월 \"&{cost}!{A['hours_month']}&\"시간 기준\""),
+            # 35
+            ("전문용어 정확도 교정 전", tbd(f"SUM({col('용어 적중(교정 전)')})/SUM({col('전문용어 수')})"), "", "라벨 term 용어가 출력에 그대로 있는 비율"),
+            ("전문용어 정확도 교정 후", tbd(f"SUM({col('용어 적중(교정 후)')})/SUM({col('전문용어 수')})"), "", "용어 보정 효과 (차별점)"),
+            ("전문용어 포함 클립 / 전체 용어 수", tbd(f"COUNTIF({col('전문용어 수')},\">0\")&\" / \"&SUM({col('전문용어 수')})"), "개", ""),
+            ("데이터셋 공식 기준 CER (참고선)", 0.1114, "", "AI Hub 71314 공식 성능: 이 데이터로 학습한 Conformer. 우리는 학습 없는 범용 로컬 모델"),
+            ("데이터셋 공식 기준 WER (참고선)", 0.2514, "", "같은 출처 (AI Hub 데이터셋 페이지, 2026-10-10 확인)"),
+        ]
+        return rows, n, col
+
+    rows, n, col = build(S_SAMPLES)
+    rows2, _, _ = build(S_SAMPLES_UTT)
     ws["A1"] = "요약 — 저비용 로컬 개인화 STT 중간 평가"
     ws["A1"].font = TITLE
-    ws["A2"] = f'=IF({n}=0,"측정 데이터 없음: 정확도·속도·리소스·로컬 비용은 TBD. 클라우드 단가만 계산됨","샘플 "&{n}&"개 측정 결과")'
+    ws["A2"] = f'=IF({n}=0,"측정 데이터 없음: 정확도·속도·리소스·로컬 비용은 TBD. 클라우드 단가만 계산됨","샘플 "&{n}&"개 측정 결과 (조건별 같은 구간)")'
     ws["A2"].font = Font(name=FONT, italic=True, color="C00000")
-    for c, h in enumerate(["지표", "값", "단위", "계산 방법"], 1):
+    for c, h in enumerate(["지표", f"{COND_LABEL[PRIMARY]} (주 결과)", COND_LABEL[SECONDARY], "단위", "계산 방법"], 1):
         ws.cell(row=3, column=c, value=h)
-    style_header(ws, 3, 4)
-    cr = A["cmp_rows"]
-    rows = [
-        # 4
-        ("샘플 수", tbd(n), "개", "샘플별 결과 행 수"),
-        ("총 오디오 길이", tbd(f"SUM({col('오디오 길이(초)')})/60"), "분", ""),
-        ("CER 교정 전 (전체 기준)", tbd(f"SUM({col('글자 편집(교정 전)')})/SUM({col('정답 글자 수')})"), "", "편집거리 합 ÷ 정답 글자 수 합 (주 지표)"),
-        ("CER 교정 후 (전체 기준)", tbd(f"SUM({col('글자 편집(교정 후)')})/SUM({col('정답 글자 수')})"), "", ""),
-        ("CER 변화 (후 − 전)", tbd("B7-B6"), "%p", "음수면 개선"),
-        ("띄어쓰기 무시 CER 교정 전", tbd(f"SUM({col('공백무시 편집(교정 전)')})/SUM({col('정답 글자 수(공백 제외)')})"), "", ""),
-        # 10
-        ("띄어쓰기 무시 CER 교정 후", tbd(f"SUM({col('공백무시 편집(교정 후)')})/SUM({col('정답 글자 수(공백 제외)')})"), "", ""),
-        ("WER 교정 전 / 후", tbd(f"TEXT(SUM({col('어절 편집(교정 전)')})/SUM({col('정답 어절 수')}),\"0.0%\")&\" → \"&TEXT(SUM({col('어절 편집(교정 후)')})/SUM({col('정답 어절 수')}),\"0.0%\")"), "", ""),
-        ("교정 개선 샘플 비율", tbd(f"COUNTIF({col('교정 판정')},\"개선\")/{n}"), "", "샘플 CER 기준"),
-        ("교정 동일 샘플 비율", tbd(f"COUNTIF({col('교정 판정')},\"동일\")/{n}"), "", ""),
-        ("교정 악화 샘플 비율", tbd(f"COUNTIF({col('교정 판정')},\"악화\")/{n}"), "", ""),
-        # 15
-        ("저신뢰 비율 (길이 기준)", tbd(f"SUM({col('저신뢰 길이(초)')})/SUM({col('오디오 길이(초)')})"), "", "클라우드로 보낼 분량"),
-        ("저신뢰 비율 (구간 기준)", tbd(f"SUM({col('저신뢰 구간 수')})/SUM({col('구간 수(전사 있음)')})"), "", ""),
-        ("저신뢰 판정 규칙", f"={env}!B18", "", "환경 시트"),
-        ("교정 변경 구간 / 저신뢰 구간", tbd(f"SUM({col('교정 변경 구간')})&\" / \"&SUM({col('저신뢰 구간 수')})"), "개", "교정 실패 구간은 원문 유지"),
-        # 19
-        ("RTF STT (전체 기준)", tbd(f"SUM({col('STT 시간(초)')})/SUM({col('오디오 길이(초)')})"), "배", "처리시간 ÷ 오디오 길이. 1보다 작으면 실시간보다 빠름"),
-        ("RTF 교정 (전체 기준)", tbd(f"SUM({col('교정 시간(초)')})/SUM({col('오디오 길이(초)')})"), "배", ""),
-        ("RTF 총 (전체 기준)", tbd(f"SUM({col('총 시간(초)')})/SUM({col('오디오 길이(초)')})"), "배", ""),
-        ("RTF 총 (샘플 평균 / 중앙값)", tbd(f"TEXT(AVERAGE({col('RTF 총')}),\"0.000\")&\" / \"&TEXT(MEDIAN({col('RTF 총')}),\"0.000\")"), "배", "보조 지표"),
-        ("STT 모델 로딩 시간", f"=IF({env}!B16=\"\",\"TBD\",{env}!B16)", "초", "1회, 샘플 시간에 미포함"),
-        # 24
-        ("LLM 워밍업(로딩) 시간", f"=IF({env}!B17=\"\",\"TBD\",{env}!B17)", "초", "1회, 샘플 시간에 미포함"),
-        ("피크 RAM — STT 단계", tbd(f"MAX({col('피크 RAM STT(MB)')})/1024"), "GB", "평가 프로세스 RSS"),
-        ("피크 RAM — LLM 단계 (올라마)", tbd(f"MAX({col('피크 RAM LLM(MB)')})/1024"), "GB", "올라마 프로세스 RSS 합"),
-        ("피크 VRAM — STT", tbd(f"IF(COUNT({col('피크 VRAM STT(MB)')})=0,\"GPU 없음\",MAX({col('피크 VRAM STT(MB)')})/1024)"), "GB", "torch.cuda.max_memory_allocated"),
-        ("GPU 메모리 — LLM", tbd(f"IF(COUNT({col('GPU 사용 LLM(MB)')})=0,\"GPU 없음\",MAX({col('GPU 사용 LLM(MB)')})/1024)"), "GB", "nvidia-smi 폴링"),
-        # 29
-        ("1시간당 비용 — 클라우드 전체 (Google V2)", f"={cost}!B{cr['cloud']}", "원", "공개 단가 추정"),
-        ("1시간당 비용 — 우리 로컬", f"={cost}!B{cr['local']}", "원", "전기요금만"),
-        ("1시간당 비용 — 하이브리드 묶어서", f"={cost}!B{cr['hyb_bundle']}", "원", "로컬 STT + 저신뢰 구간 Google"),
-        ("절감률 — 로컬 vs 클라우드", f"={cost}!D{cr['local']}", "", ""),
-        ("절감률 — 하이브리드 vs 클라우드", f"={cost}!D{cr['hyb_bundle']}", "", ""),
-        # 34
-        ("월 사용량 비용 — 클라우드 / 로컬 / 하이브리드", (f"=IFERROR(TEXT({cost}!C{cr['cloud']},\"#,##0\")&\" / \"&IF(ISNUMBER({cost}!C{cr['local']}),TEXT({cost}!C{cr['local']},\"#,##0\"),\"TBD\")"
-                                                  f"&\" / \"&IF(ISNUMBER({cost}!C{cr['hyb_bundle']}),TEXT({cost}!C{cr['hyb_bundle']},\"#,##0\"),\"TBD\"),\"TBD\")"),
-         "원/월", f"=\"월 \"&{cost}!{A['hours_month']}&\"시간 기준\""),
-        # 35
-        ("전문용어 정확도 교정 전", tbd(f"SUM({col('용어 적중(교정 전)')})/SUM({col('전문용어 수')})"), "", "라벨 term 용어가 출력에 그대로 있는 비율"),
-        ("전문용어 정확도 교정 후", tbd(f"SUM({col('용어 적중(교정 후)')})/SUM({col('전문용어 수')})"), "", "용어 보정 효과 (차별점)"),
-        ("전문용어 포함 클립 / 전체 용어 수", tbd(f"COUNTIF({col('전문용어 수')},\">0\")&\" / \"&SUM({col('전문용어 수')})"), "개", ""),
-        ("데이터셋 공식 기준 CER (참고선)", 0.1114, "", "AI Hub 71314 공식 성능: 이 데이터로 학습한 Conformer. 우리는 학습 없는 범용 로컬 모델"),
-        ("데이터셋 공식 기준 WER (참고선)", 0.2514, "", "같은 출처 (AI Hub 데이터셋 페이지, 2026-10-10 확인)"),
-    ]
+    style_header(ws, 3, 5)
     fmt = {6: "0.0%", 7: "0.0%", 8: "0.0%", 9: "0.0%", 10: "0.0%", 12: "0.0%", 13: "0.0%", 14: "0.0%", 15: "0.0%", 16: "0.0%",
            19: "0.000", 20: "0.000", 21: "0.000", 23: "0.0", 24: "0.0", 25: "0.00", 26: "0.00", 27: "0.00", 28: "0.00",
            29: "#,##0", 30: "#,##0.00", 31: "#,##0.00", 32: "0.0%", 33: "0.0%", 5: "0.0", 35: "0.0%", 36: "0.0%", 38: "0.00%", 39: "0.00%"}
-    for i, (label, val, unit, note) in enumerate(rows, 4):
+    both = set(range(4, 29)) | {35, 36, 37}  # 조건별로 다른 값이 나오는 행 (비용·참고선은 주 결과만)
+    for i, ((label, val, unit, note), (_, val2, _, _)) in enumerate(zip(rows, rows2), 4):
         ws.cell(row=i, column=1, value=label)
-        c = ws.cell(row=i, column=2, value=val)
-        c.font = BLUE if not isinstance(val, str) else GREEN if "!" in val and not val.startswith("=IFERROR(IF(COUNT") else BLACK
-        if i in fmt:
-            c.number_format = fmt[i]
-        ws.cell(row=i, column=3, value=unit)
-        ws.cell(row=i, column=4, value=note)
+        for col_i, v in ((2, val), (3, val2 if i in both else None)):
+            if v is None:
+                continue
+            c = ws.cell(row=i, column=col_i, value=v)
+            c.font = BLUE if not isinstance(v, str) else GREEN if "!" in v and not v.startswith("=IFERROR(IF(COUNT") else BLACK
+            if i in fmt:
+                c.number_format = fmt[i]
+        ws.cell(row=i, column=4, value=unit)
+        ws.cell(row=i, column=5, value=note)
     assert ws["A19"].value.startswith("RTF STT") and ws["A21"].value.startswith("RTF 총 (전체") and ws["A15"].value.startswith("저신뢰 비율 (길이")
     assert ws["A38"].value.startswith("데이터셋 공식 기준 CER")
 
@@ -463,7 +477,7 @@ def sheet_summary(wb):
             r += 1
         r += 1
     ws.cell(row=r + 1, column=1, value=ATTRIBUTION).font = Font(name=FONT, italic=True)
-    set_widths(ws, [44, 26, 12, 52])
+    set_widths(ws, [44, 24, 24, 10, 52])
 
 
 # ---------- 오류 사례 ----------
@@ -557,7 +571,8 @@ def sheet_env(wb, env):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--raw", type=Path, default=EVAL / "results" / "raw.jsonl")
+    p.add_argument("--raw", type=Path, default=EVAL / "results" / "raw_wide.jsonl", help="주 결과: 넓게 자른 구간")
+    p.add_argument("--raw2", type=Path, default=EVAL / "results" / "raw_utterance.jsonl", help="비교: 발화만 자른 구간")
     p.add_argument("--env", type=Path)
     p.add_argument("--out", type=Path, default=EVAL / "deliverables" / "results.xlsx")
     p.add_argument("--share", action="store_true", help="전사 원문 없는 공유용 (기본 출력: deliverables/results_share.xlsx)")
@@ -567,6 +582,7 @@ def main():
     if SHARE and args.out == EVAL / "deliverables" / "results.xlsx":
         args.out = EVAL / "deliverables" / "results_share.xlsx"
     raw = load_raw(args.raw)
+    raw2 = load_raw(args.raw2)
     ENV_VALUES = sorted({d.get("environment") or "" for d in raw} - {""})
     DOMAIN_VALUES = sorted({d.get("domain") or d.get("genre") or "" for d in raw} - {""})
     env_path = args.env or args.raw.parent / "env.json"
@@ -575,12 +591,13 @@ def main():
     wb = Workbook()
     wb.active.title = S_SUM
     sheet_samples(wb, raw)
+    sheet_samples(wb, raw2, S_SAMPLES_UTT)
     sheet_cost(wb)  # A[] 채움 — 저신뢰 구간·요약보다 먼저
     sheet_segments(wb, raw)
     sheet_cases(wb, raw)
     sheet_env(wb, env)
     sheet_summary(wb)
-    wb._sheets = [wb[n] for n in (S_SUM, S_SAMPLES, S_COST, S_CASES, S_ENV, S_SEGS)]
+    wb._sheets = [wb[n] for n in (S_SUM, S_SAMPLES, S_SAMPLES_UTT, S_COST, S_CASES, S_ENV, S_SEGS)]
     for ws in wb.worksheets:
         for row in ws.iter_rows():
             for cell in row:
@@ -589,8 +606,8 @@ def main():
                     cell.font = Font(name=FONT, bold=f.bold, italic=f.italic, color=f.color, size=f.size)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(args.out)
-    print(f"저장: {args.out} (샘플 {len(raw)}개{', 공유용: 원문 없음' if SHARE else ''})")
-    if raw and not SHARE:
+    print(f"저장: {args.out} (넓게 {len(raw)}개 / 발화만 {len(raw2)}개{', 공유용: 원문 없음' if SHARE else ''})")
+    if (raw or raw2) and not SHARE:
         print("주의: 이 파일에는 AI Hub 전사 원문이 들어 있다 → 커밋·공유 금지 (공유는 --share 버전)")
 
 

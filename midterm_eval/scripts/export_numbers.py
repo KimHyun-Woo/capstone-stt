@@ -77,6 +77,11 @@ def main():
     ]
     for key, label, kind in summary_items:
         put(key, sm, find_row(sm, 1, label, 4), 2, kind, label)
+    # 비교 조건(발화만 자른 구간) — 요약 C열
+    for key in ("n_samples", "audio_min", "cer_before", "cer_after", "cer_ns_before", "cer_ns_after", "improved", "worse",
+                "lowconf_time", "rtf_total", "term_before", "term_after"):
+        label, kind = next((l, k) for kk, l, k in summary_items if kk == key)
+        put(f"{key}_utt", sm, find_row(sm, 1, label, 4), 3, kind, f"{label} (발화만)")
     out["review_rule"] = {"value": sm.cell(find_row(sm, 1, "저신뢰 판정 규칙"), 2).value,
                           "display": str(sm.cell(find_row(sm, 1, "저신뢰 판정 규칙"), 2).value),
                           "ref": f"요약!B{find_row(sm, 1, '저신뢰 판정 규칙')}", "label": "저신뢰 판정 규칙"}

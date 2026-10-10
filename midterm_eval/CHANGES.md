@@ -48,3 +48,17 @@
 | `scripts/build_results.py` | 전문용어 정확도, 공식 기준 CER 11.14%·WER 25.14%(참고선), 잡음 조건별·도메인별 CER, AI Hub 출처 문구, `--share`(원문 없는 공유용) |
 | `scripts/export_numbers.py`, `make_deck.js` | 슬라이드 3 출처 문구·데이터 설명, 슬라이드 4 전문용어 정확도·참고선, 사례는 짧게(60자) |
 | `.gitignore` | 원문이 들어가는 `deliverables/results.xlsx`, `results/deck_numbers.json`, `data/prep_stats.json` 제외 (공유는 `results_share.xlsx`) |
+
+## 평가 단위: 두 조건 (10/10 사용자 결정)
+
+같은 방송 구간(기본 60초)을 두 가지로 잘라 같은 id로 측정한다.
+
+| 조건 | 내용 |
+|---|---|
+| 넓게 (wide, 주 결과) | 구간을 통째로 (발화 사이 공백·배경음 포함). 비용·속도 계산에 사용 |
+| 발화만 (utterance, 비교) | 같은 구간에서 1초 이상 발화만 이어 붙임 |
+
+- `prepare_dataset.py`: `--window-seconds`, `--max-gap` (비식별 발화·긴 공백에서 구간을 끊음), 조건별 매니페스트 `samples_wide.csv`/`samples_utterance.csv`
+- `run_eval.py`: `--condition`, 결과 `raw_wide.jsonl`/`raw_utterance.jsonl`
+- `build_results.py`: 샘플 시트 2개, 요약 B열(넓게)·C열(발화만)
+- 발표 자료: 슬라이드 3 데이터 설명, 슬라이드 4 하단에 발화만 조건 비교

@@ -6,12 +6,13 @@
     # 1) 구조 확인 — 오디오 포맷, 라벨 키 구조(값은 길이만), 발화 수, 비식별·용어·잡음 통계
     python prepare_dataset.py --inspect --root D:/aihub/71314/Validation
 
-    # 2) 클립 생성 + 샘플링
-    python prepare_dataset.py --root D:/aihub/71314/Validation --group-seconds 0 --target-minutes 45 --term-ratio 0.3
+    # 2) 클립 생성 + 샘플링 — 같은 구간을 두 가지로 자른다
+    python prepare_dataset.py --root D:/aihub/71314/Validation --window-seconds 60 --target-minutes 40 --term-ratio 0.3
 
---group-seconds 0: 발화 하나 = 클립 하나 (지시서 기본). N>0이면 같은 방송·같은 잡음 조건의 연속 발화를 N초까지 묶는다.
-  STT 저신뢰 판정이 파일 안 상대 순위(NLL 상위 절반)라서, 구간이 1개인 짧은 클립은 항상 검토 대상(100%)이 된다는 점에 주의.
-제외 기준: 비식별 토큰(&name1&, @이름1 등)이 있는 발화, --min-seconds 미만 발화, 정답이 빈 발화. 개수는 data/prep_stats.json에 기록.
+두 조건 (같은 구간, id 동일):
+  wide      넓게: 방송에서 연속 구간을 통째로 (발화 사이 공백·배경음 포함) → data/samples_wide.csv, clips/wide/
+  utterance 발화만: 같은 구간에서 발화(1초 이상)만 잘라 이어 붙임 → data/samples_utterance.csv, clips/utterance/
+구간은 비식별 발화나 --max-gap초 넘는 공백에서 끊는다. 통계는 data/prep_stats.json.
 """
 import argparse
 import csv
@@ -254,66 +255,89 @@ def inspect(root, n_files):
 
 
 # ---------- 수집 ----------
-def collect(root, min_seconds):
+def collect(root):
+    """방송 파일마다 발화 목록(시간순)과 메타데이터. 비식별·짧은 발화도 표시만 하고 남겨 둔다 (넓게 자르기에서 필요)."""
     by_stem = {p.stem: p for p in audio_files(root)}
-    rows, excluded = [], Counter()
+    files, skipped = [], Counter()
     for label in sorted(root.rglob("*.json")):
         audio = by_stem.get(label.stem) or next((a for s, a in by_stem.items() if s in label.stem or label.stem in s), None)
         if audio is None:
-            excluded["label_without_audio"] += 1
+            skipped["label_without_audio"] += 1
             continue
         data = read_json(label)
         lists = utterance_lists(data)
         if not lists:
-            excluded["label_without_utterances"] += 1
+            skipped["label_without_utterances"] += 1
             continue
-        domain = find_meta(data, DOMAIN_KEYS) or label.parent.name
-        program = find_meta(data, PROGRAM_KEYS) or audio.stem
-        file_env = find_meta(data, ENV_KEYS)
+        utts, utt_envs = [], Counter()
         for u in lists[0][1]:
+            if pick(u, ENV_KEYS):
+                utt_envs[str(pick(u, ENV_KEYS))] += 1
             start, end = to_seconds(pick(u, START_KEYS)), to_seconds(pick(u, END_KEYS))
+            if start is None or end is None or end <= start:
+                skipped["bad_timestamp"] += 1
+                continue
             original, form = pick(u, REF_KEYS), pick(u, FORM_KEYS)
             ref = original if isinstance(original, str) else (DUAL_RE.sub(lambda m: m.group(DUAL_PICK), form) if isinstance(form, str) else "")
-            if DEIDENT_RE.search(f"{original or ''} {form or ''}"):
-                excluded["deidentified"] += 1
-                continue
-            if end is None or start is None or end - start < min_seconds:
-                excluded[f"shorter_than_{min_seconds}s"] += 1
-                continue
-            if not normalize(ref):
-                excluded["empty_reference"] += 1
-                continue
-            rows.append({"audio": audio, "start": start, "end": end, "ref": ref, "domain": domain, "program": program,
-                         "environment": str(pick(u, ENV_KEYS) or file_env or ""),
+            utts.append({"start": start, "end": end, "ref": ref,
+                         "deid": bool(DEIDENT_RE.search(f"{original or ''} {form or ''}")),
+                         "empty": not normalize(ref),
                          "terms": sorted(set(t.strip() for t in strings_in(pick(u, TERM_KEYS)) if t.strip())),
                          "number_map": number_pairs(pick(u, NUMBER_KEYS)) + english_pairs(pick(u, ENGLISH_KEYS))})
-    return rows, excluded
+        utts.sort(key=lambda x: x["start"])
+        files.append({"audio": audio, "domain": find_meta(data, DOMAIN_KEYS) or label.parent.name,
+                      "program": find_meta(data, PROGRAM_KEYS) or audio.stem,
+                      # 잡음 조건: 파일 단위 값, 없으면 발화 단위 값 중 가장 많은 것
+                      "environment": str(find_meta(data, ENV_KEYS) or (utt_envs.most_common(1)[0][0] if utt_envs else "")),
+                      "utts": utts})
+    return files, skipped
 
 
-def group(rows, max_seconds):
-    """같은 방송·같은 잡음 조건의 연속 발화를 max_seconds까지 묶는다. 0이면 발화 하나씩."""
-    if max_seconds <= 0:
-        return [[r] for r in rows]
-    groups, cur = [], []
-    key = lambda r: (str(r["audio"]), r["environment"])
-    for r in rows:
-        dur = r["end"] - r["start"]
-        if cur and (key(r) != key(cur[0]) or sum(x["end"] - x["start"] for x in cur) + dur > max_seconds):
-            groups.append(cur)
-            cur = []
-        cur.append(r)
-    if cur:
-        groups.append(cur)
-    return groups
+def windows(files, window_seconds, max_gap, min_seconds):
+    """방송마다 연속 발화를 window_seconds 길이까지 묶은 '구간'을 만든다.
+
+    - 비식별 발화가 나오면 거기서 끊는다 (음성엔 실제 이름이 있어 정답과 어긋나므로 넓게 자르기에 포함 불가)
+    - 발화 사이 공백이 max_gap초보다 길면 끊는다 (전사 안 된 긴 구간 — 음악·광고 등 — 이 섞이지 않게)
+    - 넓게: 첫 발화 시작 ~ 마지막 발화 끝을 통째로. 정답 = 구간 안 모든 발화
+    - 발화만: 구간 안에서 min_seconds 이상인 발화만 잘라 이어 붙임. 정답 = 그 발화들
+    """
+    out, stats = [], Counter()
+    for f in files:
+        cur = []
+
+        def flush():
+            if cur:
+                speech = [u for u in cur if not u["empty"] and u["end"] - u["start"] >= min_seconds]
+                span = cur[-1]["end"] - cur[0]["start"]
+                if speech and span >= window_seconds * 0.5:
+                    out.append({**{k: f[k] for k in ("audio", "domain", "program", "environment")},
+                                "all": list(cur), "speech": speech})
+                else:
+                    stats["windows_too_short"] += 1
+            cur.clear()
+
+        for u in f["utts"]:
+            if u["deid"]:
+                stats["deidentified_utterances"] += 1
+                flush()
+                continue
+            if cur and (u["start"] - max(x["end"] for x in cur) > max_gap):
+                stats["breaks_by_gap"] += 1
+                flush()
+            if cur and u["end"] - cur[0]["start"] > window_seconds:
+                flush()
+            cur.append(u)
+        flush()
+    return out, stats
 
 
 def sample(groups, seed, target_minutes, max_clips, term_ratio):
-    """도메인×잡음 조건 층을 돌아가며 뽑고, 전문용어 포함 클립 비율을 term_ratio 이상으로 유지."""
+    """도메인×잡음 조건 층을 돌아가며 뽑고, 전문용어 포함 구간 비율을 term_ratio 이상으로 유지. 분량은 넓게 기준."""
     rng = random.Random(seed)
     strata = defaultdict(lambda: {"term": [], "plain": []})
+    has_term = lambda g: any(u["terms"] for u in g["all"])
     for g in groups:
-        has_term = any(r["terms"] for r in g)
-        strata[(g[0]["domain"], g[0]["environment"])]["term" if has_term else "plain"].append(g)
+        strata[(g["domain"], g["environment"])]["term" if has_term(g) else "plain"].append(g)
     for pools in strata.values():
         rng.shuffle(pools["term"])
         rng.shuffle(pools["plain"])
@@ -330,20 +354,31 @@ def sample(groups, seed, target_minutes, max_clips, term_ratio):
                 continue
             g = pool.pop()
             chosen.append(g)
-            n_term += any(r["terms"] for r in g)
-            total += sum(r["end"] - r["start"] for r in g)
+            n_term += has_term(g)
+            total += g["all"][-1]["end"] - g["all"][0]["start"]
             if total >= target_minutes * 60 or len(chosen) >= max_clips:
                 break
     return chosen
 
 
-def cut(group_rows, out_path):
-    """발화 구간만 잘라 이어붙여 16 kHz mono 16-bit WAV로 저장 (발화 사이 공백·제외 발화는 넣지 않음)."""
+def merged_intervals(utts):
+    """겹치는 발화(동시 발화)는 합쳐서 같은 소리가 두 번 들어가지 않게 한다."""
+    spans = []
+    for u in sorted(utts, key=lambda x: x["start"]):
+        if spans and u["start"] <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], u["end"])
+        else:
+            spans.append([u["start"], u["end"]])
+    return spans
+
+
+def cut(audio, spans, out_path):
+    """spans [(시작, 끝)]만 잘라 이어 붙여 16 kHz mono 16-bit WAV로 저장."""
     inputs, filters = [], []
-    for i, r in enumerate(group_rows):
-        inputs += ["-ss", f"{r['start']:.3f}", "-to", f"{r['end']:.3f}", "-i", str(r["audio"])]
+    for i, (a, b) in enumerate(spans):
+        inputs += ["-ss", f"{a:.3f}", "-to", f"{b:.3f}", "-i", str(audio)]
         filters.append(f"[{i}:a]aresample=16000,aformat=channel_layouts=mono[a{i}]")
-    concat = "".join(f"[a{i}]" for i in range(len(group_rows))) + f"concat=n={len(group_rows)}:v=0:a=1[out]"
+    concat = "".join(f"[a{i}]" for i in range(len(spans))) + f"concat=n={len(spans)}:v=0:a=1[out]"
     subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(filters + [concat]),
                     "-map", "[out]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(out_path)], check=True)
 
@@ -356,9 +391,10 @@ def main():
     p.add_argument("--inspect", action="store_true")
     p.add_argument("--inspect-files", type=int, default=50, help="--inspect 통계에 쓸 라벨 파일 수")
     p.add_argument("--out", type=Path, default=HERE.parent / "data")
-    p.add_argument("--group-seconds", type=float, default=0)
-    p.add_argument("--min-seconds", type=float, default=1.0)
-    p.add_argument("--target-minutes", type=float, default=45)
+    p.add_argument("--window-seconds", type=float, default=60, help="구간 길이 (넓게 기준, 초)")
+    p.add_argument("--max-gap", type=float, default=10, help="발화 사이 공백이 이보다 길면 구간을 끊음 (초)")
+    p.add_argument("--min-seconds", type=float, default=1.0, help="발화만 버전에서 뺄 짧은 발화 기준 (초)")
+    p.add_argument("--target-minutes", type=float, default=40, help="넓게 버전 총 분량 (분)")
     p.add_argument("--max-clips", type=int, default=300)
     p.add_argument("--term-ratio", type=float, default=0.3)
     p.add_argument("--seed", type=int, default=20261016)
@@ -366,38 +402,48 @@ def main():
     if args.inspect:
         return inspect(args.root, args.inspect_files)
 
-    rows, excluded = collect(args.root, args.min_seconds)
-    if not rows:
-        sys.exit("사용할 발화가 없습니다. --inspect로 라벨 구조를 확인하세요.")
-    chosen = sample(group(rows, args.group_seconds), args.seed, args.target_minutes, args.max_clips, args.term_ratio)
+    files, skipped = collect(args.root)
+    groups, wstats = windows(files, args.window_seconds, args.max_gap, args.min_seconds)
+    if not groups:
+        sys.exit("사용할 구간이 없습니다. --inspect로 라벨 구조를 확인하세요.")
+    chosen = sample(groups, args.seed, args.target_minutes, args.max_clips, args.term_ratio)
 
-    clips = args.out / "clips"
-    clips.mkdir(parents=True, exist_ok=True)
-    with open(args.out / "samples.csv", "w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["id", "path", "duration_sec", "domain", "program", "environment", "terms", "n_utterances",
-                    "ref_raw", "ref_norm", "number_map"])
-        for i, g in enumerate(chosen):
-            cid = f"c{i:04d}"
-            path = clips / f"{cid}.wav"
-            cut(g, path)
-            ref = " ".join(r["ref"].strip() for r in g)
-            nmap = [pair for r in g for pair in r["number_map"]]
-            terms = sorted({t for r in g for t in r["terms"]})
-            w.writerow([cid, path.relative_to(args.out).as_posix(), f"{sum(r['end'] - r['start'] for r in g):.3f}",
-                        g[0]["domain"], g[0]["program"], g[0]["environment"], "|".join(terms), len(g),
-                        ref, normalize(ref, number_map=nmap), json.dumps(nmap, ensure_ascii=False)])
+    header = ["id", "condition", "path", "duration_sec", "domain", "program", "environment", "terms",
+              "n_utterances", "ref_raw", "ref_norm", "number_map"]
+    totals = Counter()
+    writers = {}
+    for cond in ("wide", "utterance"):
+        (args.out / "clips" / cond).mkdir(parents=True, exist_ok=True)
+        fh = open(args.out / f"samples_{cond}.csv", "w", encoding="utf-8", newline="")
+        writers[cond] = (fh, csv.writer(fh))
+        writers[cond][1].writerow(header)
+    for i, g in enumerate(chosen):
+        cid = f"c{i:04d}"
+        for cond, utts, spans in (("wide", [u for u in g["all"] if not u["empty"]], [(g["all"][0]["start"], g["all"][-1]["end"])]),
+                                  ("utterance", g["speech"], merged_intervals(g["speech"]))):
+            path = args.out / "clips" / cond / f"{cid}.wav"
+            cut(g["audio"], spans, path)
+            dur = sum(b - a for a, b in spans)
+            totals[cond] += dur
+            ref = " ".join(u["ref"].strip() for u in utts)
+            nmap = [pair for u in utts for pair in u["number_map"]]
+            terms = sorted({t for u in utts for t in u["terms"]})
+            writers[cond][1].writerow([cid, cond, path.relative_to(args.out).as_posix(), f"{dur:.3f}", g["domain"],
+                                       g["program"], g["environment"], "|".join(terms), len(utts),
+                                       ref, normalize(ref, number_map=nmap), json.dumps(nmap, ensure_ascii=False)])
+    for fh, _ in writers.values():
+        fh.close()
 
-    total = sum(r["end"] - r["start"] for g in chosen for r in g)
     stats = {
         "dataset": "AI Hub 방송콘텐츠 대화체 음성인식 데이터 (dataSetSn=71314)",
-        "seed": args.seed, "group_seconds": args.group_seconds, "min_seconds": args.min_seconds,
-        "utterances_kept": len(rows), "excluded": dict(excluded),
-        "clips": len(chosen), "total_minutes": round(total / 60, 2),
-        "clips_with_terms": sum(any(r["terms"] for r in g) for g in chosen),
-        "domain": dict(Counter(g[0]["domain"] for g in chosen)),
-        "environment": dict(Counter(g[0]["environment"] for g in chosen)),
-        "programs": len({g[0]["program"] for g in chosen}),
+        "seed": args.seed, "window_seconds": args.window_seconds, "max_gap": args.max_gap, "min_seconds": args.min_seconds,
+        "files": len(files), "skipped": dict(skipped), "window_stats": dict(wstats), "windows_available": len(groups),
+        "clips_per_condition": len(chosen),
+        "minutes": {"wide": round(totals["wide"] / 60, 2), "utterance": round(totals["utterance"] / 60, 2)},
+        "clips_with_terms": sum(any(u["terms"] for u in g["all"]) for g in chosen),
+        "domain": dict(Counter(g["domain"] for g in chosen)),
+        "environment": dict(Counter(g["environment"] for g in chosen)),
+        "programs": len({g["program"] for g in chosen}),
     }
     (args.out / "prep_stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(stats, ensure_ascii=False, indent=2))

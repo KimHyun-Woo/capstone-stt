@@ -4,9 +4,10 @@ STT는 팀 코드(speech2text/main.py)의 함수를 그대로 import해서 모�
 (CLI는 호출마다 모델을 다시 읽어서, 로딩 시간이 샘플 시간에 섞이기 때문). 교정은 correction.correct()를 호출한다.
 
     # 파일럿 10개
-    python run_eval.py --manifest ../data/samples.csv --limit 10 --out ../results/raw_pilot.jsonl
+    python run_eval.py --condition wide --limit 10 --out ../results/raw_pilot_wide.jsonl
     # 전체 (중단 후 같은 명령으로 이어서 실행)
-    python run_eval.py --manifest ../data/samples.csv --out ../results/raw.jsonl [--glossary terms.txt]
+    python run_eval.py --condition wide        # → results/raw_wide.jsonl
+    python run_eval.py --condition utterance   # → results/raw_utterance.jsonl
 
 필요: 올라마 실행 + gemma4-e4b-q4, Whisper 모델. 환경 정보는 results/env.json에 저장.
 """
@@ -211,13 +212,17 @@ def main():
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--manifest", type=Path, default=HERE.parent / "data" / "samples.csv")
-    p.add_argument("--out", type=Path, default=HERE.parent / "results" / "raw.jsonl")
+    p.add_argument("--condition", choices=("wide", "utterance"), default="wide",
+                   help="wide: 넓게 자른 구간 / utterance: 발화만 (prepare_dataset.py가 둘 다 만든다)")
+    p.add_argument("--manifest", type=Path, help="기본: data/samples_<condition>.csv")
+    p.add_argument("--out", type=Path, help="기본: results/raw_<condition>.jsonl")
     p.add_argument("--limit", type=int, help="앞에서 N개만 (파일럿)")
     p.add_argument("--stt-model", default="openai/whisper-large-v3-turbo")
     p.add_argument("--glossary")
     p.add_argument("--nll-threshold", type=float)
     args = p.parse_args()
+    args.manifest = args.manifest or HERE.parent / "data" / f"samples_{args.condition}.csv"
+    args.out = args.out or HERE.parent / "results" / f"raw_{args.condition}.jsonl"
 
     import correction
     terms = []
@@ -305,7 +310,7 @@ def main():
         verdict = ("improved" if after_m["char_edits"] < before_m["char_edits"] else
                    "worse" if after_m["char_edits"] > before_m["char_edits"] else "same")
         record = {
-            "id": row["id"], "path": row["path"], "domain": row.get("domain") or row.get("genre"), "program": row.get("program"),
+            "id": row["id"], "condition": row.get("condition") or args.condition, "path": row["path"], "domain": row.get("domain") or row.get("genre"), "program": row.get("program"),
             "environment": row.get("environment"), "terms": terms, "term_total": len(terms),
             "audio_sec": audio_sec, "stt_sec": t_stt, "llm_sec": t_llm, "total_sec": t_stt + t_llm,
             "rtf_stt": t_stt / audio_sec, "rtf_llm": t_llm / audio_sec, "rtf_total": (t_stt + t_llm) / audio_sec,

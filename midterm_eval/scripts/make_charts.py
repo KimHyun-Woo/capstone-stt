@@ -58,7 +58,7 @@ def chart_cer(s, out):
     ax.set_xticks(list(x), [k[0] for k in keys])
     ax.set_ylabel("오류율 (%)", color=INK2)
     style(ax, "교정 전·후 글자 오류율 (전체 기준)")
-    ax.legend(frameon=False, loc="upper right")
+    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2)
     fig.tight_layout()
     fig.savefig(out)
     plt.close(fig)

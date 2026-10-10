@@ -38,12 +38,13 @@ python midterm_eval/scripts/pipeline.py sample.wav --out midterm_eval/results/sm
 
 # 2) 데이터 준비 — 구조 먼저 확인
 python midterm_eval/scripts/prepare_dataset.py --inspect --root <AI Hub 71314 Validation 폴더>
-python midterm_eval/scripts/prepare_dataset.py --root <폴더> --group-seconds 0 --target-minutes 45 --term-ratio 0.3
+python midterm_eval/scripts/prepare_dataset.py --root <폴더> --window-seconds 60 --target-minutes 40 --term-ratio 0.3   # 넓게/발화만 두 조건
 
 # 3) 측정: 파일럿 10개 → 확인 후 전체 (중단돼도 같은 명령으로 이어서)
 cd midterm_eval/scripts
-python run_eval.py --limit 10 --out ../results/raw_pilot.jsonl
-python run_eval.py [--glossary ../../correction/terms.txt]
+python run_eval.py --condition wide --limit 10 --out ../results/raw_pilot_wide.jsonl
+python run_eval.py --condition wide          # 넓게 (주 결과)
+python run_eval.py --condition utterance     # 발화만 (비교)
 
 # 4) 결과 시트 → 재계산 → 차트 → 발표 자료 → 대조표
 python build_results.py            # 원문 포함 (로컬 전용, gitignore)
