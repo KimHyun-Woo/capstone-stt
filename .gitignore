@@ -38,3 +38,9 @@ captures
 !*.xcworkspace/contents.xcworkspacedata
 **/xcshareddata/WorkspaceSettings.xcsettings
 node_modules/
+
+# 중간발표 평가 데이터 (AI Hub 재배포 금지)
+midterm_eval/data/
+midterm_eval/results/smoke/
+midterm_eval/results/runs/
+midterm_eval/results/raw*.jsonl
