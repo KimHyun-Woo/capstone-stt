@@ -9,7 +9,17 @@
 | 1 | `origin/stt-confidence` (033dd3d) → `integration/midterm` (main a12a309 기준) | `--no-ff` | 없음 (speech2text/ 신규 파일만) |
 | 2 | `origin/feat/desktop-app-integration` (66872b6) → `integration/midterm` | `--no-ff` | 텍스트 충돌 없음. **계약 충돌 있음** (아래) |
 
-## 해결하지 않고 보고한 충돌
+## 계약 충돌 처리
+
+10/10 사용자 결정("교체 비용이 적은 쪽으로")에 따라 **교정 파트를 앱 계약에 맞췄다** (앱은 Kotlin DTO·테스트·문서가 모두 새 형식이라 되돌리는 비용이 큼).
+
+| 파일 | 변경 | 이유 |
+|---|---|---|
+| `correction/main.py` | `payload.targets[{segment, context_before[], context_after[]}]` + `payload.terms` 수용 (문맥 배열은 이어붙여 문자열로, terms는 --glossary 용어와 합침). 이전 `segments` 형식도 계속 허용. 모든 오류에 Boolean `retryable` | 앱 계약과 일치 |
+| `correction/tests/test_main.py` | 새 계약 예시 기준으로 갱신, 이전 형식·retryable 테스트 추가 (20/20 통과) | 병합 후 9개 실패하던 테스트 |
+| `correction/README.md` | 요청 형식, 오류 코드별 retryable 표 | 문서 갱신 |
+
+## 처음 보고한 충돌 (위에서 해결)
 
 | 파일 | 내용 | 이유 |
 |---|---|---|

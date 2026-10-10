@@ -1,0 +1,9 @@
+# 평가 전체를 가상환경 하나로 돌릴 때 (Python 3.13). STT·교정 고정 버전은 각 파트 requirements와 같음
+-r ../speech2text/requirements.txt
+openai==3.24.0
+jiwer
+psutil
+openpyxl
+python-pptx
+matplotlib
+koreanize-matplotlib

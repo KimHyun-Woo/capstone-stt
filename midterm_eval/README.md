@@ -18,6 +18,8 @@
 | `scripts/export_numbers.py` | results.xlsx → `results/deck_numbers.json` |
 | `scripts/make_deck.js` | `deliverables/midterm.pptx`, `deliverables/speaker_notes.md` |
 | `scripts/number_check.py` | `deliverables/number_check.md` (숫자 대조표) |
+| `LOCAL_RUN.md` | **내 PC에서 실제 실행하는 방법** (Windows) |
+| `requirements.txt` | 평가 전체를 venv 하나로 돌릴 때 |
 | `data/` | 클립·매니페스트 — **커밋 금지 (AI Hub 재배포 금지, .gitignore 등록)** |
 
 ## 측정 데이터가 생긴 뒤 다시 돌리는 순서

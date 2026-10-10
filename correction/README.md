@@ -35,15 +35,22 @@ STT가 검토 필요로 표시한 구간을 로컬 LLM(Gemma 4 E4B, 올라마)�
 
 ### 요청
 
-[계약 예시 03](../docs/integration/integration-examples/03-c-correct-request.json) 형식에 문맥 필드 두 개를 더합니다 (10/05 합의, 이름은 제안 단계).
+앱 계약 [예시 03](../docs/integration/integration-examples/03-c-correct-request.json) 형식입니다 (10/10 앱 계약에 맞춤).
 
 ```json
-{ "segment_id": "s-2", "original_text": "패팻 소자의 특성을 설명합니다.",
-  "context_before": "오늘은 차세대 메모리 소자를 다룹니다.",
-  "context_after": "먼저 구조부터 보겠습니다.", ... }
+"payload": {
+  "terms": ["FeFET", "RRAM"],
+  "targets": [{
+    "segment": { "segment_id": "s-2", "original_text": "패팻 소자의 특성을 설명합니다.", ... },
+    "context_before": [{ "segment_id": "s-1", "text": "오늘은 차세대 메모리 소자를 다룹니다." }],
+    "context_after":  [{ "segment_id": "s-3", "text": "먼저 구조부터 보겠습니다." }]
+  }]
+}
 ```
 
-앞뒤 문장이 없으면 `null`이나 생략. 실제 입출력 샘플: [samples/correct-request.json](samples/correct-request.json) → [samples/correct-response.json](samples/correct-response.json)
+- 문맥 배열의 `text`를 이어붙여 앞뒤 문맥으로 씁니다. 없으면 `[]`
+- `terms`는 `--glossary` 파일 용어 뒤에 중복 없이 합칩니다. 둘 다 없어도 됩니다
+- 이전 형식(`payload.segments` + 문자열 `context_before/after`)도 당분간 받습니다. [samples/correct-request.json](samples/correct-request.json)은 이전 형식 샘플입니다 → [samples/correct-response.json](samples/correct-response.json)
 
 ### 응답
 
@@ -55,13 +62,15 @@ STT가 검토 필요로 표시한 구간을 로컬 LLM(Gemma 4 E4B, 올라마)�
 
 ### 오류 코드
 
-| 코드 | 범위 | 원인 | 재시도 |
+모든 오류는 `error: {code, message, retryable}`이고 `retryable`은 Boolean입니다 (앱 계약 필수).
+
+| 코드 | 범위 | 원인 | `retryable` |
 |---|---|---|---|
-| `INVALID_REQUEST` | 전체 | JSON 파싱 실패, schema_version/operation 불일치, segment_id 누락·중복 | 의미 없음 (요청 수정 필요) |
-| `MODEL_UNAVAILABLE` | 전체 | 올라마가 꺼져 있거나 연결 불가 | 올라마 실행 후 가능 |
-| `GLOSSARY_UNAVAILABLE` | 전체 | `--glossary` 파일을 읽을 수 없음 | 경로 확인 후 가능 |
-| `INFERENCE_FAILED` | 구간 | 해당 구간 추론 중 오류 (요청당 60초 초과 포함) | 가능 |
-| `EMPTY_OUTPUT` | 구간 | 모델이 빈 결과를 반환 | 가능 |
+| `INVALID_REQUEST` | 전체 | JSON 파싱 실패, schema_version/operation 불일치, targets·segment 누락, segment_id 중복, terms 형식 오류 | `false` (요청 수정 필요) |
+| `MODEL_UNAVAILABLE` | 전체 | 올라마가 꺼져 있거나 연결 불가 | `true` (올라마 실행 후) |
+| `GLOSSARY_UNAVAILABLE` | 전체 | `--glossary` 파일을 읽을 수 없음 | `false` (경로 수정 필요) |
+| `INFERENCE_FAILED` | 구간 | 해당 구간 추론 중 오류 (요청당 60초 초과 포함) | `true` |
+| `EMPTY_OUTPUT` | 구간 | 모델이 빈 결과를 반환 | `true` |
 
 구간 오류가 있어도 다른 구간은 정상 반환합니다 (envelope는 `success`).
 
@@ -107,4 +116,4 @@ STT가 검토 필요로 표시한 구간을 로컬 LLM(Gemma 4 E4B, 올라마)�
 
 - [ ] 테스트 녹음의 정답 전사와 용어 목록 (녹음 선정 대기)
 - [ ] 실제 STT 결과로 프롬프트 재검증, 세 조건 CER 측정
-- [ ] 문맥 필드 이름 확정 (앱 담당)
+- [x] 요청 형식을 앱 계약(targets/terms, retryable)에 맞춤 (10/10)

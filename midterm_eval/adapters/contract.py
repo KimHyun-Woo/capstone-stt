@@ -1,7 +1,8 @@
 """파트 간 인터페이스 어댑터 (중간발표 평가용). 팀원 코드는 고치지 않고 형식만 변환한다.
 
 1. STT(speech2text/main.py) 단독 CLI 출력 → 팀 계약 transcribe 응답 (docs/integration 02 형식)
-2. 앱의 correct 요청(targets/terms, app 브랜치 계약) → correction/main.py가 받는 요청(segments + 문자열 문맥)
+2. 앱의 correct 요청(targets/terms) 생성. (10/10부터 correction/main.py가 앱 형식을 직접 받으므로
+   correct_request_v2_to_v1 변환은 이전 형식 호환 확인용으로만 남김)
 3. merge: 계약 규칙(선택된 후보만 반영, 나머지는 원문)대로 병합. STT 파트에 merge 진입점이 아직 없어서 대역으로 둔다.
 
     python contract.py transcribe-response stt.json --transcript-id tr-1 > transcribe.json

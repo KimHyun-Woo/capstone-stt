@@ -42,9 +42,9 @@
 | 3 | STT | **`merge` operation 없음** | 앱의 병합 단계 불가 | 평가용 병합 대역 작성 (계약 05→06 규칙). 실제 구현은 STT 담당 |
 | 4 | STT | 실패 시 **종료 코드 1 + stderr**. 계약은 구조화된 오류 `status:"error"` + 종료 코드 0 | 앱이 오류를 "프로세스 실패"로만 인식 | 어댑터 래퍼에서 처리 가능 (미작성, 결정 필요) |
 | 5 | STT 저신뢰 기준 | `low_confidence` = 파일 안에서 NLL 상위 **ceil(N/2)개** (상대 순위, 임계값 아님) | ① 항상 약 50% 구간이 검토 대상 → 하이브리드 비용 절감률이 구조적으로 약 50%로 고정됨 ② **구간이 1개인 짧은 클립은 항상 검토 대상(100%)** | 평가 단위 결정 필요(아래 ⏸). 어댑터에 절대 임계값 옵션(`--nll-threshold`) 추가해 민감도 분석 가능 |
-| 6 | 앱 ↔ 교정 | 앱 브랜치가 correct 요청을 **`targets[{segment, context_before[], context_after[]}]` + `terms`**로 바꿈. `correction/main.py`는 **`segments[]` + 문자열 `context_before/after`**, 용어는 `--glossary` 파일 | 실제 연결 시 교정이 `INVALID_REQUEST` 반환 | 평가용 변환 어댑터 작성. **계약 확정은 팀 결정** |
-| 7 | 앱 ↔ 교정 | 앱은 오류에 `retryable`(Boolean)이 **필수**, 없으면 거부. `correction/main.py` 오류 응답에 `retryable` 없음 | 교정 오류가 프로토콜 오류로 처리됨 | 팀 결정 (교정 쪽 수정이 간단) |
-| 8 | 병합 부작용 | app 브랜치가 공용 `docs/integration/integration-examples/03·04·09·10`을 새 형식으로 바꿈 → `correction/tests` **18개 중 9개 실패** (main에서는 18/18 통과) | 병합 후 교정 테스트 깨짐 | **로직(계약) 충돌로 판단 → 해결하지 않고 보고** |
+| 6 ✅ | 앱 ↔ 교정 | 앱 브랜치가 correct 요청을 **`targets[{segment, context_before[], context_after[]}]` + `terms`**로 바꿈. `correction/main.py`는 **`segments[]` + 문자열 `context_before/after`**, 용어는 `--glossary` 파일 | 실제 연결 시 교정이 `INVALID_REQUEST` 반환 | **10/10 해결**: 교체 비용이 적은 교정 쪽을 앱 계약에 맞춤 (이전 형식도 당분간 허용) |
+| 7 ✅ | 앱 ↔ 교정 | 앱은 오류에 `retryable`(Boolean)이 **필수**, 없으면 거부. `correction/main.py` 오류 응답에 `retryable` 없음 | 교정 오류가 프로토콜 오류로 처리됨 | **10/10 해결**: 모든 오류에 Boolean `retryable` 추가 |
+| 8 ✅ | 병합 부작용 | app 브랜치가 공용 `docs/integration/integration-examples/03·04·09·10`을 새 형식으로 바꿈 → `correction/tests` **18개 중 9개 실패** (main에서는 18/18 통과) | 병합 후 교정 테스트 깨짐 | **10/10 해결**: 교정 테스트를 새 계약으로 갱신, 20/20 통과 |
 | 9 | Python 버전 | STT 3.13 / 교정 3.14 (README) | 파트별 venv 따로 필요 | 문제 없음 (앱도 파트별 실행) |
 | 10 | 앱 실행 환경 | Windows 전용 경로·스크립트(`%LOCALAPPDATA%`, `desktop.ps1`, COM 파일 대화상자) | 이 Linux 컨테이너에서 앱 GUI 실행 불가 | 앱 화면은 팀이 Windows에서 캡처 |
 
@@ -60,12 +60,12 @@
 |---|---|---|
 | 평가용 어댑터(STT→계약, 앱 요청→교정 형식, 병합 대역) | 소 | 완료 |
 | 스모크 테스트 | 소 (모델만 있으면 `scripts/pipeline.py` 1회 실행) | 네트워크 대기 |
-| 계약 충돌(#6·7·8) 정리 | 중 — 팀 합의 필요 | ⏸ 결정 대기 |
+| 계약 충돌(#6·7·8) 정리 | 소 | 완료 (교정 쪽 수정) |
 | STT subprocess 래퍼 + merge 구현 (앱 실제 연결용) | 중 — STT 담당 | 범위 밖 (평가에는 어댑터로 충분) |
 | 측정 스크립트·결과 시트·발표 자료 | 대 | 진행 |
 
 ## ⏸ 결정이 필요한 것
 
-1. **계약 기준**: correct 요청은 앱 형식(`targets`/`terms`/`retryable`)과 교정 형식(`segments`/`--glossary`) 중 무엇으로 확정할지. 정해지면 한쪽을 고치거나 어댑터를 유지
+1. ~~계약 기준~~ → 10/10 교정 쪽을 앱 계약에 맞추기로 결정·반영 (사용자 위임: "교체 비용이 적은 쪽")
 2. **평가 단위**(#5 때문에 중요): 발화 단위 짧은 클립이면 구간이 1개라 항상 100% 검토 대상이 됨. 연속 발화를 약 60초 단위로 묶어(실제 강의 녹음과 가까움) 평가하는 것을 권장. `prepare_dataset.py --group-seconds`로 둘 다 지원
 3. **네트워크 허용**: Whisper·Gemma를 이 컨테이너에서 돌리려면 환경 설정에서 `huggingface.co`, `*.hf.co`, `registry.ollama.ai`, `ollama.com` 허용 필요. 아니면 측정은 팀 PC에서 진행

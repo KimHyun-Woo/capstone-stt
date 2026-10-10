@@ -82,9 +82,9 @@ class OutcomeTest(unittest.TestCase):
 
     def test_partial_failure_keeps_other_outcomes(self):
         req = copy.deepcopy(REQUEST)
-        second = copy.deepcopy(req["payload"]["segments"][0])
-        second["segment_id"] = "s-2"
-        req["payload"]["segments"].append(second)
+        second = copy.deepcopy(req["payload"]["targets"][0])
+        second["segment"]["segment_id"] = "s-3"
+        req["payload"]["targets"].append(second)
 
         def fn(text, *_):
             fn.calls += 1
@@ -96,22 +96,44 @@ class OutcomeTest(unittest.TestCase):
         r = main.handle(req, [], fn)
         self.assertEqual(r["status"], "success")
         self.assertEqual([(o["segment_id"], o["status"]) for o in r["payload"]["outcomes"]],
-                         [("s-1", "failed"), ("s-2", "corrected")])
-        self.assertEqual(r["payload"]["outcomes"][1]["candidates"][0]["candidate_id"], "tr-001/s-2/c-1")
+                         [("s-2", "failed"), ("s-3", "corrected")])
+        self.assertEqual(r["payload"]["outcomes"][0]["error"]["retryable"], True)
+        self.assertEqual(r["payload"]["outcomes"][1]["candidates"][0]["candidate_id"], "tr-001/s-3/c-1")
 
     def test_context_and_terms_are_passed(self):
+        """문맥 배열은 이어붙인 문자열로, 요청 terms는 --glossary 용어 뒤에 중복 없이 붙는다."""
         req = copy.deepcopy(REQUEST)
-        req["payload"]["segments"][0].update(context_before="앞 문장", context_after=None)
+        target = req["payload"]["targets"][0]
+        target["context_before"].append({"segment_id": "s-0", "text": "둘째 문맥"})
+        target["context_after"] = []
         seen = []
-        main.handle(req, ["FeFET"], lambda *args: seen.append(args) or args[0])
-        self.assertEqual(seen, [("패팻 소자의 특성을 설명합니다.", "앞 문장", None, ["FeFET"])])
+        main.handle(req, ["RAG", "FeFET"], lambda *args: seen.append(args) or args[0])
+        self.assertEqual(seen, [("패팻 소자의 특성을 설명합니다.", "오늘은 차세대 메모리 소자에 대해 알아보겠습니다. 둘째 문맥",
+                                 None, ["RAG", "FeFET", "RRAM", "FinFET"])])
+
+    def test_previous_segments_format_still_accepted(self):
+        req = copy.deepcopy(REQUEST)
+        seg = req["payload"].pop("targets")[0]["segment"]
+        req["payload"] = {"segments": [{**seg, "context_before": "앞 문장", "context_after": None}]}
+        seen = []
+        r = main.handle(req, [], lambda *args: seen.append(args) or "FeFET 소자의 특성을 설명합니다.")
+        self.assertEqual(r["status"], "success")
+        self.assertEqual(seen[0][1:3], ("앞 문장", None))
+
+    def test_operation_errors_have_boolean_retryable(self):
+        self.assertIs(main.handle(REQUEST, [], offline)["error"]["retryable"], True)
+        bad = copy.deepcopy(REQUEST)
+        bad["operation"] = "merge"
+        self.assertIs(main.handle(bad, [], fixed("x"))["error"]["retryable"], False)
 
     def test_invalid_requests(self):
         cases = {
             "operation": lambda r: r.update(operation="merge"),
             "schema": lambda r: r.update(schema_version="2.0"),
-            "segments": lambda r: r["payload"].update(segments=None),
-            "duplicate": lambda r: r["payload"]["segments"].append(copy.deepcopy(r["payload"]["segments"][0])),
+            "targets": lambda r: r["payload"].update(targets=None),
+            "no_segment": lambda r: r["payload"]["targets"][0].pop("segment"),
+            "terms": lambda r: r["payload"].update(terms="FeFET"),
+            "duplicate": lambda r: r["payload"]["targets"].append(copy.deepcopy(r["payload"]["targets"][0])),
         }
         for name, mutate in cases.items():
             with self.subTest(name):

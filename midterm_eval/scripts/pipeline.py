@@ -85,12 +85,11 @@ def main():
         terms = [l.strip() for l in open(args.glossary, encoding="utf-8-sig") if l.strip() and not l.lstrip().startswith("#")]
     correct_response = {"payload": {"outcomes": []}}
     if review:
+        # 앱(ProcessAudioUseCase)과 같은 요청. 용어는 payload.terms로 전달 (correction/main.py가 앱 형식을 받음)
         app_request = contract.build_app_correct_request(transcribe, terms)
-        save(args.out, "03a_correct_request_app_format.json", app_request)
-        v1_request, _ = contract.correct_request_v2_to_v1(app_request)
-        save(args.out, "03b_correct_request_correction_format.json", v1_request)
-        cmd = [args.correction_python, "main.py"] + (["--glossary", str(Path(args.glossary).resolve())] if args.glossary else [])
-        proc, sec = run(cmd, ROOT / "correction", json.dumps(v1_request, ensure_ascii=False))
+        save(args.out, "03_correct_request.json", app_request)
+        cmd = [args.correction_python, "main.py"]
+        proc, sec = run(cmd, ROOT / "correction", json.dumps(app_request, ensure_ascii=False))
         save(args.out, "04_correct.stderr.txt", proc.stderr)
         summary["steps"]["correct"] = {"seconds": sec, "exit_code": proc.returncode}
         correct_response = json.loads(proc.stdout)
