@@ -1,26 +1,22 @@
-"""AI Hub 음성 데이터 → 평가 클립(16 kHz mono WAV) + 매니페스트(data/samples.csv).
+"""4단계: AI Hub 「방송콘텐츠 대화체 음성인식 데이터」(dataSetSn=71314) → 평가 클립(16 kHz mono WAV) + data/samples.csv
 
-데이터셋 라벨 형식을 아직 확인하지 못해서 세 가지 입력을 받는다. 데이터를 받으면 --inspect로 구조부터 본다.
+데이터 이용정책 준수: 이 스크립트는 화면에 전사 원문을 출력하지 않는다 (구조·집계값만).
+데이터·클립·매니페스트는 팀 PC 밖으로 내보내지 않는다 (커밋·업로드 금지, 해외 서버 전송 금지).
 
-    # 1) 구조 파악: 오디오 포맷·샘플레이트, 라벨 파일 예시, JSON 키 목록
-    python prepare_dataset.py --inspect --root D:/aihub/Validation
+    # 1) 구조 확인 — 오디오 포맷, 라벨 키 구조(값은 길이만), 발화 수, 비식별·용어·잡음 통계
+    python prepare_dataset.py --inspect --root D:/aihub/71314/Validation
 
-    # 2-a) 긴 방송 오디오 + 라벨 JSON(발화별 시작·끝·텍스트) — 라벨 기준으로 잘라냄
-    python prepare_dataset.py --root ... --format segments --group-seconds 60 --target-minutes 45
+    # 2) 클립 생성 + 샘플링
+    python prepare_dataset.py --root D:/aihub/71314/Validation --group-seconds 0 --target-minutes 45 --term-ratio 0.3
 
-    # 2-b) 발화 단위로 이미 잘린 오디오 + 같은 이름의 라벨(txt/json)
-    python prepare_dataset.py --root ... --format pairs --group-seconds 60
-
-    # 2-c) 직접 만든 CSV (audio,start,end,text,program,genre; start/end 초, 비우면 파일 전체)
-    python prepare_dataset.py --csv my_list.csv
-
---group-seconds: 같은 프로그램의 연속 발화를 최대 N초까지 한 클립으로 묶는다 (0이면 발화 하나 = 클립 하나).
-STT의 저신뢰 판정이 파일 안 상대 순위(상위 절반)라서, 발화 하나짜리 클립은 항상 100% 검토 대상이 된다.
-실제 사용(강의·회의 녹음)과 비슷하게 하려면 30~60초 묶음을 권장한다.
+--group-seconds 0: 발화 하나 = 클립 하나 (지시서 기본). N>0이면 같은 방송·같은 잡음 조건의 연속 발화를 N초까지 묶는다.
+  STT 저신뢰 판정이 파일 안 상대 순위(NLL 상위 절반)라서, 구간이 1개인 짧은 클립은 항상 검토 대상(100%)이 된다는 점에 주의.
+제외 기준: 비식별 토큰(&name1&, @이름1 등)이 있는 발화, --min-seconds 미만 발화, 정답이 빈 발화. 개수는 data/prep_stats.json에 기록.
 """
 import argparse
 import csv
 import json
+import math
 import random
 import re
 import subprocess
@@ -30,35 +26,24 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from normalize import normalize  # noqa: E402
+from normalize import DEIDENT_RE, DUAL_PICK, DUAL_RE, normalize  # noqa: E402
 
-AUDIO_EXT = {".wav", ".mp3", ".flac", ".m4a", ".mp4", ".pcm"}
-TEXT_KEYS = ("text", "transcript", "transcription", "form", "stt", "script", "sentence", "dialog", "value", "발화", "전사")
-START_KEYS = ("start", "start_time", "starttime", "begin", "startTime", "시작")
-END_KEYS = ("end", "end_time", "endtime", "finish", "endTime", "끝")
-PROGRAM_KEYS = ("program", "programName", "program_name", "title", "프로그램", "방송명")
-GENRE_KEYS = ("genre", "category", "domain", "장르", "분야")
-
-
-def ffprobe(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=sample_rate,channels,codec_name",
-                          "-of", "json", str(path)], capture_output=True, text=True)
-    return json.loads(out.stdout or "{}")
-
-
-def to_seconds(v):
-    """'00:01:02.5', '62.5', 62500(ms 추정) → 초."""
-    if v is None:
-        return None
-    if isinstance(v, (int, float)):
-        return v / 1000 if v > 36000 else float(v)  # 10시간 넘는 값은 ms로 본다
-    s = str(v).strip()
-    if ":" in s:
-        parts = [float(p) for p in s.replace(",", ".").split(":")]
-        return sum(p * 60 ** i for i, p in enumerate(reversed(parts)))
-    return float(s)
+AUDIO_EXT = {".wav", ".mp3", ".flac", ".m4a", ".mp4", ".pcm", ".aac"}
+# 키 이름 후보 (실제 키는 --inspect로 확인 후 필요하면 여기만 고친다)
+REF_KEYS = ("original_form", "originalForm")
+FORM_KEYS = ("form", "text", "transcript")
+START_KEYS = ("start", "start_time", "startTime")
+END_KEYS = ("end", "end_time", "endTime")
+TERM_KEYS = ("term", "terms")
+ENV_KEYS = ("environment", "env")
+NUMBER_KEYS = ("hangeulToNumber", "hangeul_to_number", "numbers")
+DOMAIN_KEYS = ("category", "domain", "분야")
+PROGRAM_KEYS = ("program", "programName", "title")
+SAFE_VALUE_KEYS = {k.lower() for k in (*ENV_KEYS, *DOMAIN_KEYS, "program", "publisher", "gender", "age", "role",
+                                       "media", "format", "samplerate", "sample_rate", "channel")}
 
 
+# ---------- JSON 탐색 ----------
 def pick(d, keys):
     lower = {k.lower(): v for k, v in d.items()}
     for k in keys:
@@ -67,157 +52,211 @@ def pick(d, keys):
     return None
 
 
-def find_meta(obj, keys):
-    """JSON 어디든 처음 나오는 메타데이터 값 (프로그램·장르)."""
+def find_meta(obj, keys, depth=0):
+    """JSON 안에서 처음 나오는 메타 문자열 값 (발화 목록 안은 보지 않음)."""
+    if depth > 4:
+        return None
     if isinstance(obj, dict):
         v = pick(obj, keys)
         if isinstance(v, (str, int, float)):
             return str(v)
         for x in obj.values():
-            r = find_meta(x, keys)
-            if r:
-                return r
-    elif isinstance(obj, list):
-        for x in obj:
-            r = find_meta(x, keys)
-            if r:
-                return r
+            if isinstance(x, dict):
+                r = find_meta(x, keys, depth + 1)
+                if r:
+                    return r
     return None
 
 
-def find_utterances(obj):
-    """JSON 안에서 (시작, 끝, 텍스트)를 가진 dict 목록을 찾는다."""
+def utterance_lists(obj, path="$"):
+    """start·end를 가진 dict들의 배열을 찾는다 → [(경로, 배열)]"""
     found = []
+    if isinstance(obj, list) and obj and all(isinstance(x, dict) for x in obj[:5]):
+        if all(pick(x, START_KEYS) is not None and pick(x, END_KEYS) is not None for x in obj[:5]):
+            return [(path, obj)]
     if isinstance(obj, dict):
-        text, start, end = pick(obj, TEXT_KEYS), pick(obj, START_KEYS), pick(obj, END_KEYS)
-        if isinstance(text, str) and start is not None and end is not None:
-            found.append((to_seconds(start), to_seconds(end), text))
-        else:
-            for v in obj.values():
-                found += find_utterances(v)
+        for k, v in obj.items():
+            found += utterance_lists(v, f"{path}.{k}")
     elif isinstance(obj, list):
-        for v in obj:
-            found += find_utterances(v)
+        for i, v in enumerate(obj[:3]):
+            found += utterance_lists(v, f"{path}[{i}]")
     return found
 
 
-def find_text(obj):
+def strings_in(obj, prefer=("term", "word", "text", "value", "form")):
+    """term 필드처럼 구조를 모르는 값에서 단어 문자열만 뽑는다 (위치 숫자는 버림)."""
     if isinstance(obj, str):
-        return obj
+        return [obj] if obj.strip() else []
     if isinstance(obj, dict):
-        v = pick(obj, TEXT_KEYS)
+        v = pick(obj, prefer)
         if isinstance(v, str):
-            return v
-        for x in obj.values():
-            r = find_text(x)
-            if r:
-                return r
+            return [v] if v.strip() else []
+        return [s for x in obj.values() for s in strings_in(x, prefer)]
     if isinstance(obj, list):
-        texts = [find_text(x) for x in obj]
-        return " ".join(t for t in texts if t) or None
-    return None
+        return [s for x in obj for s in strings_in(x, prefer)]
+    return []
 
 
-def read_label(path):
+def number_pairs(obj):
+    """hangeulToNumber 류 필드 → [(숫자 표기, 한글 읽기)]. 구조를 모르면 키 이름으로 짐작."""
+    pairs = []
+    items = obj if isinstance(obj, list) else [obj] if isinstance(obj, dict) else []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        num = next((v for k, v in it.items() if "num" in k.lower() and isinstance(v, str)), None)
+        han = next((v for k, v in it.items() if ("hangeul" in k.lower() or "han" in k.lower() or "kor" in k.lower())
+                    and isinstance(v, str) and v != num), None)
+        if num and han:
+            pairs.append((num, han))
+    return pairs
+
+
+def to_seconds(v):
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip()
+    if ":" in s:
+        parts = [float(p) for p in s.replace(",", ".").split(":")]
+        return sum(p * 60 ** i for i, p in enumerate(reversed(parts)))
+    return float(s)
+
+
+def read_json(path):
     raw = path.read_bytes()
     for enc in ("utf-8-sig", "cp949"):
         try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
+            return json.loads(raw.decode(enc))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             continue
-    return json.loads(text) if path.suffix.lower() == ".json" else text.strip()
+    raise ValueError(f"JSON을 읽을 수 없음: {path.name}")
+
+
+def ffprobe(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration,format_name:stream=sample_rate,channels,codec_name",
+                          "-of", "json", str(path)], capture_output=True, text=True)
+    return json.loads(out.stdout or "{}")
 
 
 def audio_files(root):
     return sorted(p for p in root.rglob("*") if p.suffix.lower() in AUDIO_EXT)
 
 
-def inspect(root):
+# ---------- 구조 확인 (원문 비출력) ----------
+def schema(obj, indent=0, key="", max_lines=60, out=None):
+    out = [] if out is None else out
+    pad = "  " * indent
+    if len(out) >= max_lines:
+        return out
+    if isinstance(obj, dict):
+        out.append(f"{pad}{key}{{}} {len(obj)}개 키")
+        for k, v in obj.items():
+            schema(v, indent + 1, f"{k}: ", max_lines, out)
+    elif isinstance(obj, list):
+        out.append(f"{pad}{key}[] 길이 {len(obj)}")
+        if obj:
+            schema(obj[0], indent + 1, "[0]: ", max_lines, out)
+    elif isinstance(obj, str):
+        name = key.rstrip(": ").lower()
+        shown = repr(obj[:30]) if name in SAFE_VALUE_KEYS else f"<문자열 {len(obj)}자>"
+        out.append(f"{pad}{key}{shown}")
+    else:
+        out.append(f"{pad}{key}{type(obj).__name__} {obj!r}"[:120])
+    return out
+
+
+def inspect(root, n_files):
     audios = audio_files(root)
-    labels = sorted(p for p in root.rglob("*") if p.suffix.lower() in {".json", ".txt", ".srt", ".csv"})
-    print(f"오디오 {len(audios)}개, 라벨 후보 {len(labels)}개")
-    print("확장자:", Counter(p.suffix.lower() for p in audios + labels).most_common())
-    for a in audios[:3]:
-        print("\n[오디오]", a, json.dumps(ffprobe(a), ensure_ascii=False))
-    for l in labels[:3]:
-        print("\n[라벨]", l)
-        try:
-            data = read_label(l)
-        except Exception as e:
-            print("  읽기 실패:", e)
+    labels = sorted(root.rglob("*.json"))
+    print(f"오디오 {len(audios)}개, 라벨 JSON {len(labels)}개")
+    print("오디오 확장자:", dict(Counter(p.suffix.lower() for p in audios)))
+    for a in audios[:2]:
+        info = ffprobe(a)
+        st = (info.get("streams") or [{}])[0]
+        print(f"[오디오] {a.name}: {info.get('format', {}).get('format_name')}, {st.get('codec_name')}, "
+              f"{st.get('sample_rate')} Hz, {st.get('channels')}ch, {float(info.get('format', {}).get('duration', 0)) / 60:.1f}분")
+    for l in labels[:1]:
+        print(f"\n[라벨 구조] {l.name} (문자열 값은 메타데이터 키만 표시, 나머지는 길이만)")
+        print("\n".join(schema(read_json(l))))
+    stats = Counter()
+    durs, envs, domains = [], Counter(), Counter()
+    for l in labels[:n_files]:
+        data = read_json(l)
+        lists = utterance_lists(data)
+        stats["files"] += 1
+        if not lists:
+            stats["files_without_utterances"] += 1
             continue
-        if isinstance(data, str):
-            print(" ", data[:300])
-        else:
-            print("  최상위 키:", list(data)[:20] if isinstance(data, dict) else f"list[{len(data)}]")
-            utts = find_utterances(data)
-            print(f"  발화(시작·끝·텍스트) {len(utts)}개 탐지. 예:", utts[:2])
-            print("  프로그램:", find_meta(data, PROGRAM_KEYS), "/ 장르:", find_meta(data, GENRE_KEYS))
-            print(" ", json.dumps(data, ensure_ascii=False)[:600])
+        domains[find_meta(data, DOMAIN_KEYS) or "?"] += 1
+        file_env = find_meta(data, ENV_KEYS)
+        for u in lists[0][1]:
+            stats["utterances"] += 1
+            s, e = to_seconds(pick(u, START_KEYS)), to_seconds(pick(u, END_KEYS))
+            durs.append(e - s)
+            text = " ".join(str(pick(u, k) or "") for k in (REF_KEYS, FORM_KEYS))
+            stats["deidentified"] += bool(DEIDENT_RE.search(text))
+            stats["with_term"] += bool(strings_in(pick(u, TERM_KEYS)))
+            stats["with_number_map"] += bool(pick(u, NUMBER_KEYS))
+            stats["has_original_form"] += pick(u, REF_KEYS) is not None
+            envs[str(pick(u, ENV_KEYS) or file_env or "?")] += 1
+    if durs:
+        durs.sort()
+        print(f"\n[발화 통계: 라벨 {stats['files']}개 기준]")
+        print(f"발화 {stats['utterances']}개, 길이 중앙값 {durs[len(durs) // 2]:.2f}초, 1초 미만 {sum(d < 1 for d in durs)}개, "
+              f"총 {sum(durs) / 3600:.2f}시간")
+        print(f"original_form 있음 {stats['has_original_form']}, 비식별 토큰 {stats['deidentified']}, "
+              f"전문용어 표시 {stats['with_term']}, 숫자 사전 {stats['with_number_map']}")
+        print("도메인(파일 수):", dict(domains.most_common(10)))
+        print("environment:", dict(envs.most_common(10)))
+    else:
+        print("\n발화 배열(start/end)을 찾지 못함 → 위 구조를 보고 START_KEYS/END_KEYS를 고친다")
 
 
-def collect_segments(root):
-    """긴 오디오 + 라벨 JSON. 라벨과 같은 stem의 오디오를 찾는다."""
+# ---------- 수집 ----------
+def collect(root, min_seconds):
     by_stem = {p.stem: p for p in audio_files(root)}
-    rows = []
+    rows, excluded = [], Counter()
     for label in sorted(root.rglob("*.json")):
-        audio = by_stem.get(label.stem)
+        audio = by_stem.get(label.stem) or next((a for s, a in by_stem.items() if s in label.stem or label.stem in s), None)
         if audio is None:
+            excluded["label_without_audio"] += 1
             continue
-        data = read_label(label)
-        program = find_meta(data, PROGRAM_KEYS) or audio.parent.name
-        genre = find_meta(data, GENRE_KEYS) or ""
-        for start, end, text in find_utterances(data):
-            if end and start is not None and end > start and text.strip():
-                rows.append({"audio": audio, "start": start, "end": end, "text": text, "program": program, "genre": genre})
-    return rows
-
-
-def collect_pairs(root):
-    """발화 단위 오디오 + 같은 stem 라벨(txt/json)."""
-    labels = {p.stem: p for p in root.rglob("*") if p.suffix.lower() in {".txt", ".json"}}
-    rows = []
-    for audio in audio_files(root):
-        label = labels.get(audio.stem)
-        if label is None:
+        data = read_json(label)
+        lists = utterance_lists(data)
+        if not lists:
+            excluded["label_without_utterances"] += 1
             continue
-        data = read_label(label)
-        text = data if isinstance(data, str) else find_text(data)
-        meta = data if isinstance(data, dict) else {}
-        if text and text.strip():
-            rows.append({"audio": audio, "start": None, "end": None, "text": text,
-                         "program": find_meta(meta, PROGRAM_KEYS) or audio.parent.name,
-                         "genre": find_meta(meta, GENRE_KEYS) or ""})
-    return rows
-
-
-def collect_csv(path):
-    rows = []
-    with open(path, encoding="utf-8-sig") as f:
-        for r in csv.DictReader(f):
-            rows.append({"audio": Path(r["audio"]), "start": to_seconds(r.get("start") or None),
-                         "end": to_seconds(r.get("end") or None), "text": r["text"],
-                         "program": r.get("program") or Path(r["audio"]).parent.name, "genre": r.get("genre", "")})
-    return rows
-
-
-def with_durations(rows):
-    cache = {}
-    for r in rows:
-        if r["start"] is None:
-            if r["audio"] not in cache:
-                cache[r["audio"]] = float(ffprobe(r["audio"]).get("format", {}).get("duration", 0))
-            r["start"], r["end"] = 0.0, cache[r["audio"]]
-    return [r for r in rows if r["end"] > r["start"]]
+        domain = find_meta(data, DOMAIN_KEYS) or label.parent.name
+        program = find_meta(data, PROGRAM_KEYS) or audio.stem
+        file_env = find_meta(data, ENV_KEYS)
+        for u in lists[0][1]:
+            start, end = to_seconds(pick(u, START_KEYS)), to_seconds(pick(u, END_KEYS))
+            original, form = pick(u, REF_KEYS), pick(u, FORM_KEYS)
+            ref = original if isinstance(original, str) else (DUAL_RE.sub(lambda m: m.group(DUAL_PICK), form) if isinstance(form, str) else "")
+            if DEIDENT_RE.search(f"{original or ''} {form or ''}"):
+                excluded["deidentified"] += 1
+                continue
+            if end is None or start is None or end - start < min_seconds:
+                excluded[f"shorter_than_{min_seconds}s"] += 1
+                continue
+            if not normalize(ref):
+                excluded["empty_reference"] += 1
+                continue
+            rows.append({"audio": audio, "start": start, "end": end, "ref": ref, "domain": domain, "program": program,
+                         "environment": str(pick(u, ENV_KEYS) or file_env or ""),
+                         "terms": sorted(set(t.strip() for t in strings_in(pick(u, TERM_KEYS)) if t.strip())),
+                         "number_map": number_pairs(pick(u, NUMBER_KEYS))})
+    return rows, excluded
 
 
 def group(rows, max_seconds):
-    """같은 오디오(긴 방송)나 같은 프로그램 폴더의 연속 발화를 max_seconds까지 묶는다."""
+    """같은 방송·같은 잡음 조건의 연속 발화를 max_seconds까지 묶는다. 0이면 발화 하나씩."""
     if max_seconds <= 0:
         return [[r] for r in rows]
     groups, cur = [], []
-    key = lambda r: (r["program"], str(r["audio"].parent) if r["start"] == 0 else str(r["audio"]))
+    key = lambda r: (str(r["audio"]), r["environment"])
     for r in rows:
         dur = r["end"] - r["start"]
         if cur and (key(r) != key(cur[0]) or sum(x["end"] - x["start"] for x in cur) + dur > max_seconds):
@@ -229,24 +268,30 @@ def group(rows, max_seconds):
     return groups
 
 
-def sample(groups, seed, target_minutes, max_clips):
-    """프로그램(장르)별로 돌아가며 뽑아 다양성을 확보. 목표 분량 또는 개수에 도달하면 멈춘다."""
+def sample(groups, seed, target_minutes, max_clips, term_ratio):
+    """도메인×잡음 조건 층을 돌아가며 뽑고, 전문용어 포함 클립 비율을 term_ratio 이상으로 유지."""
     rng = random.Random(seed)
-    by_program = defaultdict(list)
+    strata = defaultdict(lambda: {"term": [], "plain": []})
     for g in groups:
-        by_program[(g[0]["genre"], g[0]["program"])].append(g)
-    for v in by_program.values():
-        rng.shuffle(v)
-    keys = sorted(by_program)
+        has_term = any(r["terms"] for r in g)
+        strata[(g[0]["domain"], g[0]["environment"])]["term" if has_term else "plain"].append(g)
+    for pools in strata.values():
+        rng.shuffle(pools["term"])
+        rng.shuffle(pools["plain"])
+    keys = sorted(strata)
     rng.shuffle(keys)
-    chosen, total = [], 0.0
+    chosen, total, n_term = [], 0.0, 0
     while keys and total < target_minutes * 60 and len(chosen) < max_clips:
         for k in list(keys):
-            if not by_program[k]:
+            pools = strata[k]
+            want = "term" if n_term < term_ratio * (len(chosen) + 1) else "plain"
+            pool = pools[want] or pools["plain" if want == "term" else "term"]
+            if not pool:
                 keys.remove(k)
                 continue
-            g = by_program[k].pop()
+            g = pool.pop()
             chosen.append(g)
+            n_term += any(r["terms"] for r in g)
             total += sum(r["end"] - r["start"] for r in g)
             if total >= target_minutes * 60 or len(chosen) >= max_clips:
                 break
@@ -254,60 +299,69 @@ def sample(groups, seed, target_minutes, max_clips):
 
 
 def cut(group_rows, out_path):
-    """구간들을 잘라 이어붙여 16 kHz mono 16-bit WAV로 저장."""
+    """발화 구간만 잘라 이어붙여 16 kHz mono 16-bit WAV로 저장 (발화 사이 공백·제외 발화는 넣지 않음)."""
     inputs, filters = [], []
     for i, r in enumerate(group_rows):
         inputs += ["-ss", f"{r['start']:.3f}", "-to", f"{r['end']:.3f}", "-i", str(r["audio"])]
         filters.append(f"[{i}:a]aresample=16000,aformat=channel_layouts=mono[a{i}]")
     concat = "".join(f"[a{i}]" for i in range(len(group_rows))) + f"concat=n={len(group_rows)}:v=0:a=1[out]"
-    cmd = ["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(filters + [concat]),
-           "-map", "[out]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(out_path)]
-    subprocess.run(cmd, check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(filters + [concat]),
+                    "-map", "[out]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(out_path)], check=True)
 
 
 def main():
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--root", type=Path)
-    p.add_argument("--csv", type=Path)
-    p.add_argument("--format", choices=("segments", "pairs"), default="segments")
+    p.add_argument("--root", type=Path, required=True)
     p.add_argument("--inspect", action="store_true")
+    p.add_argument("--inspect-files", type=int, default=50, help="--inspect 통계에 쓸 라벨 파일 수")
     p.add_argument("--out", type=Path, default=HERE.parent / "data")
-    p.add_argument("--group-seconds", type=float, default=60)
+    p.add_argument("--group-seconds", type=float, default=0)
+    p.add_argument("--min-seconds", type=float, default=1.0)
     p.add_argument("--target-minutes", type=float, default=45)
     p.add_argument("--max-clips", type=int, default=300)
+    p.add_argument("--term-ratio", type=float, default=0.3)
     p.add_argument("--seed", type=int, default=20261016)
     args = p.parse_args()
-
     if args.inspect:
-        return inspect(args.root)
-    rows = collect_csv(args.csv) if args.csv else (collect_segments if args.format == "segments" else collect_pairs)(args.root)
-    rows = with_durations(rows)
+        return inspect(args.root, args.inspect_files)
+
+    rows, excluded = collect(args.root, args.min_seconds)
     if not rows:
-        sys.exit("발화를 찾지 못했습니다. --inspect로 라벨 구조를 확인하세요.")
-    chosen = sample(group(rows, args.group_seconds), args.seed, args.target_minutes, args.max_clips)
+        sys.exit("사용할 발화가 없습니다. --inspect로 라벨 구조를 확인하세요.")
+    chosen = sample(group(rows, args.group_seconds), args.seed, args.target_minutes, args.max_clips, args.term_ratio)
 
     clips = args.out / "clips"
     clips.mkdir(parents=True, exist_ok=True)
-    manifest = args.out / "samples.csv"
-    with open(manifest, "w", encoding="utf-8", newline="") as f:
+    with open(args.out / "samples.csv", "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["id", "path", "duration_sec", "genre", "program", "n_utterances", "ref_raw", "ref_norm"])
+        w.writerow(["id", "path", "duration_sec", "domain", "program", "environment", "terms", "n_utterances",
+                    "ref_raw", "ref_norm", "number_map"])
         for i, g in enumerate(chosen):
             cid = f"c{i:04d}"
             path = clips / f"{cid}.wav"
             cut(g, path)
-            ref = " ".join(r["text"].strip() for r in g)
-            dur = sum(r["end"] - r["start"] for r in g)
-            w.writerow([cid, path.relative_to(args.out).as_posix(), f"{dur:.3f}", g[0]["genre"], g[0]["program"],
-                        len(g), ref, normalize(ref)])
-    total = sum(sum(r["end"] - r["start"] for r in g) for g in chosen)
-    progs = Counter(g[0]["program"] for g in chosen)
-    genres = Counter(g[0]["genre"] for g in chosen)
-    print(f"클립 {len(chosen)}개, 총 {total / 60:.1f}분, 프로그램 {len(progs)}개, seed={args.seed}")
-    print("장르 분포:", dict(genres))
-    print("매니페스트:", manifest)
+            ref = " ".join(r["ref"].strip() for r in g)
+            nmap = [pair for r in g for pair in r["number_map"]]
+            terms = sorted({t for r in g for t in r["terms"]})
+            w.writerow([cid, path.relative_to(args.out).as_posix(), f"{sum(r['end'] - r['start'] for r in g):.3f}",
+                        g[0]["domain"], g[0]["program"], g[0]["environment"], "|".join(terms), len(g),
+                        ref, normalize(ref, number_map=nmap), json.dumps(nmap, ensure_ascii=False)])
+
+    total = sum(r["end"] - r["start"] for g in chosen for r in g)
+    stats = {
+        "dataset": "AI Hub 방송콘텐츠 대화체 음성인식 데이터 (dataSetSn=71314)",
+        "seed": args.seed, "group_seconds": args.group_seconds, "min_seconds": args.min_seconds,
+        "utterances_kept": len(rows), "excluded": dict(excluded),
+        "clips": len(chosen), "total_minutes": round(total / 60, 2),
+        "clips_with_terms": sum(any(r["terms"] for r in g) for g in chosen),
+        "domain": dict(Counter(g[0]["domain"] for g in chosen)),
+        "environment": dict(Counter(g[0]["environment"] for g in chosen)),
+        "programs": len({g[0]["program"] for g in chosen}),
+    }
+    (args.out / "prep_stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(stats, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

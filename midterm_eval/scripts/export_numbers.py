@@ -26,6 +26,7 @@ def fmt(value, kind):
         return str(value) if value not in (None, "") else "TBD"
     return {
         "pct": f"{value * 100:.1f}%",
+        "pct2": f"{value * 100:.2f}%",
         "pctp": f"{value * 100:+.1f}%p",
         "pct0": f"{value * 100:.0f}%",
         "won": f"{value:,.0f}원",
@@ -70,6 +71,9 @@ def main():
         ("cost_cloud", "1시간당 비용 — 클라우드", "won"), ("cost_local", "1시간당 비용 — 우리 로컬", "won1"),
         ("cost_hybrid", "1시간당 비용 — 하이브리드", "won"),
         ("save_local", "절감률 — 로컬", "pct"), ("save_hybrid", "절감률 — 하이브리드", "pct"),
+        ("term_before", "전문용어 정확도 교정 전", "pct"), ("term_after", "전문용어 정확도 교정 후", "pct"),
+        ("term_count", "전문용어 포함 클립", "num"),
+        ("baseline_cer", "데이터셋 공식 기준 CER", "pct2"), ("baseline_wer", "데이터셋 공식 기준 WER", "pct2"),
     ]
     for key, label, kind in summary_items:
         put(key, sm, find_row(sm, 1, label, 4), 2, kind, label)
@@ -118,9 +122,13 @@ def main():
     for r in range(3, cases.max_row + 1):
         kind, cid = cases.cell(r, 1).value, cases.cell(r, 2).value
         if kind in examples and cases.cell(r, 6).value:
-            examples[kind].append({"id": cid, "edits": cases.cell(r, 3).value, "ref": cases.cell(r, 6).value,
-                                   "stt": cases.cell(r, 7).value, "corrected": cases.cell(r, 8).value,
-                                   "changes": cases.cell(r, 9).value, "sheet_ref": f"오류 사례!A{r}"})
+            # 발표용 예시는 짧게 (데이터 이용정책: 슬라이드당 1~2문장). 바뀐 구간 하나 + 정답 앞부분만
+            cut = lambda t, n=60: (t or "") if len(t or "") <= n else (t[:n] + "…")
+            first_change = (cases.cell(r, 9).value or "").split("\n")[0]
+            before, _, after = first_change.partition(" → ")
+            examples[kind].append({"id": cid, "edits": cases.cell(r, 3).value, "ref": cut(cases.cell(r, 6).value),
+                                   "stt": cut(before or cases.cell(r, 7).value), "corrected": cut(after or cases.cell(r, 8).value),
+                                   "sheet_ref": f"오류 사례!A{r}"})
     out["examples"] = examples
     has = lambda k: isinstance(out[k]["value"], (int, float))
     out["has_data"] = has("cer_before")

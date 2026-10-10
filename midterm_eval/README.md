@@ -20,7 +20,11 @@
 | `scripts/number_check.py` | `deliverables/number_check.md` (숫자 대조표) |
 | `LOCAL_RUN.md` | **내 PC에서 실제 실행하는 방법** (Windows) |
 | `requirements.txt` | 평가 전체를 venv 하나로 돌릴 때 |
-| `data/` | 클립·매니페스트 — **커밋 금지 (AI Hub 재배포 금지, .gitignore 등록)** |
+| `data/` | 클립·매니페스트 — **커밋 금지 (AI Hub 데이터 이용정책, .gitignore 등록)** |
+
+**데이터 이용정책**: AI Hub 71314 데이터는 승인받은 사람의 PC에서만 처리한다. 커밋·공유 드라이브·Claude 세션 업로드·해외 API 전송 금지.
+스크립트는 화면에 전사 원문을 출력하지 않는다. 원문이 들어가는 파일(`data/`, `results/raw*.jsonl`, `results/deck_numbers.json`, `deliverables/results.xlsx`)은 gitignore.
+발표 자료·시트 출처 표기: "본 결과는 한국지능정보사회진흥원(NIA) AI 허브의 「방송콘텐츠 대화체 음성인식 데이터」를 활용함"
 
 ## 측정 데이터가 생긴 뒤 다시 돌리는 순서
 
@@ -33,8 +37,8 @@ ollama pull hf.co/ggml-org/gemma-4-E4B-it-GGUF:Q4_0 && ollama cp hf.co/ggml-org/
 python midterm_eval/scripts/pipeline.py sample.wav --out midterm_eval/results/smoke/sample
 
 # 2) 데이터 준비 — 구조 먼저 확인
-python midterm_eval/scripts/prepare_dataset.py --inspect --root <AI Hub Validation 폴더>
-python midterm_eval/scripts/prepare_dataset.py --root <폴더> --format segments --group-seconds 60 --target-minutes 45
+python midterm_eval/scripts/prepare_dataset.py --inspect --root <AI Hub 71314 Validation 폴더>
+python midterm_eval/scripts/prepare_dataset.py --root <폴더> --group-seconds 0 --target-minutes 45 --term-ratio 0.3
 
 # 3) 측정: 파일럿 10개 → 확인 후 전체 (중단돼도 같은 명령으로 이어서)
 cd midterm_eval/scripts
@@ -42,8 +46,9 @@ python run_eval.py --limit 10 --out ../results/raw_pilot.jsonl
 python run_eval.py [--glossary ../../correction/terms.txt]
 
 # 4) 결과 시트 → 재계산 → 차트 → 발표 자료 → 대조표
-python build_results.py
-python <xlsx 스킬>/scripts/recalc.py ../deliverables/results.xlsx      # 또는 엑셀에서 열고 저장
+python build_results.py            # 원문 포함 (로컬 전용, gitignore)
+python build_results.py --share    # 원문 없는 공유용 results_share.xlsx (커밋 가능)
+python <xlsx 스킬>/scripts/recalc.py ../deliverables/results.xlsx      # 또는 엑셀에서 열고 저장 (share도 동일)
 python make_charts.py && python export_numbers.py
 NODE_PATH=<pptxgenjs node_modules> node make_deck.js
 python number_check.py

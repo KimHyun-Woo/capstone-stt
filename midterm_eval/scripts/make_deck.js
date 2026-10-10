@@ -9,10 +9,11 @@ const path = require("path");
 const pptxgen = require("pptxgenjs");
 
 const EVAL = path.resolve(__dirname, "..");
-const N = JSON.parse(fs.readFileSync(path.join(EVAL, "results", "deck_numbers.json"), "utf8"));
-const OUT = path.join(EVAL, "deliverables");
+// 테스트용 덮어쓰기: DECK_NUMBERS, DECK_OUT, DECK_CHARTS
+const N = JSON.parse(fs.readFileSync(process.env.DECK_NUMBERS || path.join(EVAL, "results", "deck_numbers.json"), "utf8"));
+const OUT = process.env.DECK_OUT || path.join(EVAL, "deliverables");
 const chart = (name) => {
-  const p = path.join(EVAL, "charts", name);
+  const p = path.join(process.env.DECK_CHARTS || path.join(EVAL, "charts"), name);
   return fs.existsSync(p) ? p : null;
 };
 const d = (k) => N[k].display;
@@ -134,33 +135,34 @@ function image(slide, file, x, y, w, h, fallback) {
 }
 
 // ---------- 3. 테스트 설계 ----------
+const ATTRIBUTION = "본 결과는 한국지능정보사회진흥원(NIA) AI 허브의 「방송콘텐츠 대화체 음성인식 데이터」를 활용함";
 {
   const s = pres.addSlide({ masterName: "CONTENT" });
-  s.addText("정답이 있는 실제 방송 발화로 정확도·속도·비용을 같은 기준에서 잰다", { placeholder: "title" });
+  s.addText("정답과 전문용어 표시가 있는 방송 발화로 정확도·속도·비용을 같은 기준에서 잰다", { placeholder: "title" });
   const cols = [
-    ["데이터", [`AI Hub 한국어 방송 자막 데이터`, `사람이 받아쓴 정답 전사가 있는 실제 발화`, `여러 화자·장르·배경 잡음`, `샘플 ${d("n_samples")}개, 총 ${d("audio_min")}`]],
-    ["지표", ["CER(글자 오류율) 교정 전·후 — 주 지표", "개선·동일·악화 샘플 비율", "RTF = 처리시간 ÷ 오디오 길이", "피크 RAM·VRAM"]],
+    ["데이터", ["AI Hub 방송콘텐츠 대화체 음성인식 데이터", "사람이 받아쓴 정답 + 전문용어 위치 표시", "강의·회의와 가까운 지식교육·시사 분야", `샘플 ${d("n_samples")}개, 총 ${d("audio_min")}`]],
+    ["지표", ["CER(글자 오류율) 교정 전·후 — 주 지표", "전문용어 정확도 교정 전·후", "개선·동일·악화 샘플 비율", "RTF·피크 RAM·VRAM"]],
     ["비용 기준", ["오디오 1시간 전사당 비용(원)", "클라우드: 공개 단가로 추정", "로컬: 처리 시간 × 소비전력 × 전기요금", "하이브리드: 로컬 STT + 저신뢰 구간만 클라우드"]],
   ];
   cols.forEach(([h, items], i) => {
     const x = 0.5 + i * 3.05;
-    card(s, x, 1.3, 2.85, 3.2);
+    card(s, x, 1.3, 2.85, 3.0);
     s.addText(h, { x: x + 0.2, y: 1.45, w: 2.45, h: 0.4, fontSize: 16, bold: true, color: C.accent1, margin: 0, isTextBox: true });
     s.addText(items.map((t, k) => ({ text: t, options: { bullet: true, breakLine: k < items.length - 1 } })),
-      { x: x + 0.2, y: 1.95, w: 2.5, h: 2.45, fontSize: 13, color: HEX.dk1, valign: "top", paraSpaceAfter: 6, margin: 0, isTextBox: true });
+      { x: x + 0.2, y: 1.95, w: 2.5, h: 2.25, fontSize: 13, color: HEX.dk1, valign: "top", paraSpaceAfter: 6, margin: 0, isTextBox: true });
   });
-  s.addText("정답과 출력에 같은 정규화 적용: 문장부호·잡음 태그·간투어 제거, 이중전사는 철자 쪽 (results/normalization_rules.md)",
-    { x: 0.5, y: 4.7, w: 9, h: 0.35, fontSize: 11, color: HEX.accent4, margin: 0, isTextBox: true });
+  s.addText("정답·출력에 같은 정규화: 문장부호·잡음 태그·간투어 제거, 숫자는 한글 수사로, 비식별 처리 발화는 제외",
+    { x: 0.5, y: 4.42, w: 9, h: 0.3, fontSize: 11, color: HEX.accent4, margin: 0, isTextBox: true });
+  s.addText(ATTRIBUTION, { x: 0.5, y: 4.75, w: 9, h: 0.3, fontSize: 10, italic: true, color: HEX.accent4, margin: 0, isTextBox: true });
   addNotes(s, {
     title: "3. 테스트 설계와 이유", seconds: 70,
-    message: "정답 전사가 있는 실제 발화로, 정확도·속도·비용을 같은 단위에서 비교했다.",
-    script: "테스트는 AI Hub의 한국어 방송 자막 데이터로 했습니다. 이유는 두 가지입니다. 사람이 직접 받아쓴 정답이 있어서 오류율을 객관적으로 잴 수 있고, 여러 화자와 장르, 배경 잡음이 섞여 있어 실제 녹음과 비슷한 어려움이 있기 때문입니다. "
-      + `샘플은 ${d("n_samples")}개, 총 ${d("audio_min")} 분량입니다. `
-      + "지표는 글자 오류율, CER을 주로 봤습니다. 한국어는 띄어쓰기가 사람마다 달라서 어절 단위보다 글자 단위가 공정합니다. 교정 전과 후를 같은 샘플에서 비교하고, 샘플마다 좋아졌는지 나빠졌는지도 셌습니다. "
-      + "속도는 처리 시간을 오디오 길이로 나눈 RTF로 봅니다. 1보다 작으면 실시간보다 빠릅니다. "
-      + "비용은 모든 방식을 '오디오 1시간을 받아쓰는 데 드는 돈'으로 맞췄습니다.",
-    qa: [["실제 타깃은 강의·회의인데 왜 방송 데이터인가? 한계는?", "강의·회의 녹음은 정답 전사를 직접 만들어야 해서 중간 단계에서 충분한 양을 확보하기 어려웠습니다. 방송은 정답이 있고 화자·잡음이 다양해 1차 검증에 적합합니다. 한계는 방송 발화가 강의보다 발음이 또렷하고 전문용어가 적다는 점이라, 전문용어 교정 효과는 과소평가될 수 있습니다. 최종 발표에서는 팀이 직접 녹음한 강의 샘플과 용어 목록으로 추가 검증합니다."],
-         ["정규화는 결과를 유리하게 만들지 않나?", "같은 함수를 정답·STT 출력·교정 출력에 똑같이 적용해서, 교정 전후 비교에는 영향이 없습니다. 규칙은 문서로 공개했습니다."]],
+    message: "정답 전사와 전문용어 표시가 있는 실제 방송 발화로, 정확도·속도·비용을 같은 단위에서 비교했다.",
+    script: "테스트는 AI 허브의 방송콘텐츠 대화체 음성인식 데이터로 했습니다. 사람이 직접 받아쓴 정답이 있어서 오류율을 객관적으로 잴 수 있고, 여러 화자와 배경 잡음이 섞여 있습니다. 특히 전문용어가 어디에 나오는지 표시돼 있어서, 저희 교정의 핵심인 용어 보정 효과를 직접 잴 수 있습니다. "
+      + `분야는 강의·회의와 가장 가까운 지식교육과 시사를 골랐고, 샘플은 ${d("n_samples")}개, 총 ${d("audio_min")} 분량입니다. `
+      + "지표는 글자 오류율 CER을 주로 봤습니다. 한국어는 띄어쓰기가 사람마다 달라 어절보다 글자 단위가 공정합니다. 여기에 전문용어가 정확히 받아적혔는지 비율을 따로 쟀습니다. "
+      + "속도는 처리 시간을 오디오 길이로 나눈 RTF로, 비용은 모든 방식을 '오디오 1시간 받아쓰는 데 드는 돈'으로 맞췄습니다.",
+    qa: [["실제 타깃은 강의·회의인데 왜 방송 데이터인가? 한계는?", "강의·회의 녹음은 정답 전사를 직접 만들어야 해서 중간 단계에서 충분한 양을 확보하기 어려웠습니다. 이 데이터는 정답과 전문용어 표시가 있고, 그중 강의·회의와 가장 가까운 지식교육·시사 분야를 골랐습니다. 한계는 방송 발화가 실제 강의실 녹음보다 음질이 좋고 발음이 또렷하다는 점입니다. 최종 발표에서는 팀이 직접 녹음한 강의 샘플과 용어 목록으로 추가 검증합니다."],
+         ["정규화는 결과를 유리하게 만들지 않나?", "같은 함수를 정답·STT 출력·교정 출력에 똑같이 적용해서 교정 전후 비교에는 영향이 없습니다. 이름이 가려진 비식별 발화는 음성과 정답이 달라 공정하지 않아서 제외했고, 제외 개수는 기록했습니다."]],
   });
 }
 
@@ -168,24 +170,35 @@ function image(slide, file, x, y, w, h, fallback) {
 {
   const s = pres.addSlide({ masterName: "CONTENT" });
   const better = HAS && num("cer_after") < num("cer_before");
-  const title = !HAS ? `교정 효과: 측정 대기 — CER 교정 전 ${d("cer_before")} → 후 ${d("cer_after")}`
-    : better ? `로컬 LLM 교정으로 CER ${d("cer_before")} → ${d("cer_after")}`
+  const title = !HAS ? `교정 효과: 측정 대기 — CER ${d("cer_before")} → ${d("cer_after")}, 전문용어 ${d("term_before")} → ${d("term_after")}`
+    : better ? `로컬 LLM 교정으로 CER ${d("cer_before")} → ${d("cer_after")}, 전문용어 ${d("term_before")} → ${d("term_after")}`
     : `교정 후 CER ${d("cer_before")} → ${d("cer_after")}: 교정이 오류를 줄이지 못했다`;
   s.addText(title, { placeholder: "title" });
-  image(s, chart("cer_before_after.png"), 0.5, 1.25, 5.6, 3.4, "[차트: 교정 전·후 CER — 측정 후 charts/cer_before_after.png]");
-  stat(s, 6.4, 1.25, 3.1, d("improved"), "교정으로 좋아진 샘플", HEX.accent1);
-  stat(s, 6.4, 2.5, 3.1, d("same"), "변화 없는 샘플", HEX.accent4);
-  stat(s, 6.4, 3.75, 3.1, d("worse"), "교정으로 나빠진 샘플", HEX.accent2);
+  image(s, chart("cer_before_after.png"), 0.5, 1.25, 5.6, 3.35, "[차트: 교정 전·후 CER — 측정 후 charts/cer_before_after.png]");
+  stat(s, 6.4, 1.25, 3.1, `${d("term_before")} → ${d("term_after")}`, "전문용어 정확도 (교정 전 → 후)", HEX.accent1);
+  const small = [["improved", "좋아진 샘플", HEX.accent1], ["same", "그대로", HEX.accent4], ["worse", "나빠진 샘플", HEX.accent2]];
+  small.forEach(([k, label, color], i) => {
+    const x = 6.4 + i * 1.05;
+    card(s, x, 2.55, 1.0, 1.0);
+    s.addText(d(k), { x: x + 0.05, y: 2.62, w: 0.9, h: 0.5, fontSize: 18, bold: true, color, align: "center", margin: 0, isTextBox: true, fit: "shrink" });
+    s.addText(label, { x: x + 0.05, y: 3.12, w: 0.9, h: 0.35, fontSize: 10, color: HEX.dk1, align: "center", margin: 0, isTextBox: true });
+  });
+  card(s, 6.4, 3.7, 3.1, 0.9);
+  s.addText([{ text: `참고선: 데이터셋 공식 CER ${d("baseline_cer")}`, options: { bold: true, breakLine: true } },
+             { text: "이 데이터로 학습한 모델 기준. 우리는 학습 없는 범용 로컬 모델", options: {} }],
+    { x: 6.55, y: 3.75, w: 2.85, h: 0.8, fontSize: 10, color: HEX.dk1, valign: "middle", margin: 0, isTextBox: true });
   s.addText(`띄어쓰기 무시 CER ${d("cer_ns_before")} → ${d("cer_ns_after")} · 교정 대상: 저신뢰 구간 ${d("lowconf_seg")}`,
     { x: 0.5, y: 4.8, w: 9, h: 0.3, fontSize: 11, color: HEX.accent4, margin: 0, isTextBox: true });
   addNotes(s, {
     title: "4. 결과① 정확도·교정 효과", seconds: 80,
-    message: HAS ? `교정 전 CER ${d("cer_before")}, 교정 후 ${d("cer_after")} (변화 ${d("cer_delta")}).` : "정확도 결과는 측정 후 채운다 (현재 TBD).",
+    message: HAS ? `CER ${d("cer_before")} → ${d("cer_after")}, 전문용어 정확도 ${d("term_before")} → ${d("term_after")}.` : "정확도 결과는 측정 후 채운다 (현재 TBD).",
     script: `전체 샘플을 합쳐서 계산한 글자 오류율은 교정 전 ${d("cer_before")}, 교정 후 ${d("cer_after")}입니다. 변화량은 ${d("cer_delta")}입니다. `
-      + `샘플 단위로 보면 교정으로 좋아진 샘플이 ${d("improved")}, 그대로인 샘플이 ${d("same")}, 오히려 나빠진 샘플이 ${d("worse")}입니다. `
-      + `띄어쓰기를 무시하고 계산해도 ${d("cer_ns_before")}에서 ${d("cer_ns_after")}로, 띄어쓰기 차이만으로 생긴 결과는 아닙니다. `
-      + `교정은 전체 구간이 아니라 STT가 자신 없다고 표시한 ${d("lowconf_seg")}의 구간에만 적용됐습니다.`,
-    qa: [["클라우드 STT와 정확도 비교는 왜 없나?", "중간 단계에서는 실제 클라우드 호출 없이 공개 단가로 비용만 추정했습니다. 클라우드 정확도는 같은 샘플로 실제 호출해야 공정하게 비교할 수 있어서, 클라우드 모드를 붙인 뒤 최종 발표에서 실측 비교를 보여드릴 예정입니다."],
+      + `저희가 가장 보고 싶었던 전문용어 정확도는 교정 전 ${d("term_before")}에서 교정 후 ${d("term_after")}가 됐습니다. `
+      + `샘플 단위로 보면 좋아진 샘플이 ${d("improved")}, 그대로가 ${d("same")}, 나빠진 샘플이 ${d("worse")}입니다. `
+      + `참고로 이 데이터셋의 공식 기준 CER은 ${d("baseline_cer")}인데, 이건 이 데이터로 직접 학습시킨 모델의 성능입니다. 저희는 따로 학습하지 않은 범용 모델을 PC에서 그대로 돌린 결과라는 점을 감안해 주세요. `
+      + `교정은 STT가 자신 없다고 표시한 ${d("lowconf_seg")}의 구간에만 적용됐습니다.`,
+    qa: [["클라우드 STT와 정확도 비교는 왜 없나?", "중간 단계에서는 실제 클라우드 호출 없이 공개 단가로 비용만 추정했습니다. 또 데이터 이용 조건상 이 데이터를 해외 서버의 클라우드 API로 보낼 수 없어서, 클라우드 정확도 비교는 직접 녹음한 강의 샘플로 클라우드 모드를 붙인 뒤 최종 발표에서 보여드립니다."],
+         ["공식 기준 CER보다 높으면 성능이 나쁜 것 아닌가?", `공식 ${d("baseline_cer")}는 이 데이터셋 전체로 학습한 모델이라 같은 조건이 아닙니다. 저희 목표는 학습 없이 일반 PC에서 돌리면서, 의심 구간 교정과 용어 목록으로 오류를 줄이는 것입니다.`],
          ["나빠진 샘플은 왜 생기나?", "LLM이 맞는 문장을 다른 표현으로 바꾸는 과교정이 주원인으로 보고 있습니다. 슬라이드 7에서 실제 사례를 보여드립니다."]],
   });
 }
@@ -259,10 +272,10 @@ function image(slide, file, x, y, w, h, fallback) {
     card(s, x, 1.25, 4.4, 3.35);
     s.addText(label, { x: x + 0.2, y: 1.35, w: 4.0, h: 0.35, fontSize: 14, bold: true, color, margin: 0, isTextBox: true });
     const body = e ? [
-      { text: "정답  ", options: { bold: true } }, { text: e.ref, options: { breakLine: true } },
-      { text: "STT  ", options: { bold: true } }, { text: e.stt, options: { breakLine: true } },
+      { text: "정답(앞부분)  ", options: { bold: true } }, { text: e.ref, options: { breakLine: true } },
+      { text: "STT 구간  ", options: { bold: true } }, { text: e.stt, options: { breakLine: true } },
       { text: "교정  ", options: { bold: true } }, { text: e.corrected },
-    ] : [{ text: "측정 후 '오류 사례' 시트에서 자동으로 채움 (TBD)" }];
+    ] : [{ text: HAS ? "해당하는 샘플 없음" : "측정 후 '오류 사례' 시트에서 자동으로 채움 (TBD)" }];
     s.addText(body, { x: x + 0.2, y: 1.8, w: 4.0, h: 2.7, fontSize: 12, color: HEX.dk1, valign: "top", paraSpaceAfter: 6, margin: 0, isTextBox: true, fit: "shrink" });
   };
   let message, script, title;

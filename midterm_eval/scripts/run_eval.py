@@ -147,8 +147,14 @@ def word_counts(ref, hyp):
     return {"edits": o.substitutions + o.deletions + o.insertions, "ref_len": o.substitutions + o.deletions + o.hits}
 
 
-def metrics(ref_norm, hyp_raw):
-    hyp = normalize(hyp_raw)
+def term_hits(terms, hyp_norm, number_map=None):
+    """전문용어 정확도: 라벨 term의 용어가 출력에 그대로 있는지 (정규화·공백 무시 후 부분 문자열 비교)."""
+    hyp = hyp_norm.replace(" ", "")
+    return sum(1 for t in terms if (nt := normalize(t, keep_spaces=False, number_map=number_map)) and nt in hyp)
+
+
+def metrics(ref_norm, hyp_raw, number_map=None):
+    hyp = normalize(hyp_raw, number_map=number_map)
     c, w = char_counts(ref_norm, hyp), word_counts(ref_norm, hyp)
     ns = char_counts(ref_norm.replace(" ", ""), hyp.replace(" ", ""))
     rate = lambda d: d["edits"] / d["ref_len"] if d["ref_len"] else None
@@ -292,11 +298,15 @@ def main():
         audio_sec = float(doc["metadata"]["duration_seconds"])
         review_durs = [(segs[i]["end_ms"] - segs[i]["start_ms"]) / 1000 for i in review_idx]
         nonempty = [s for s in segs if s["original_text"]]
-        before_m, after_m = metrics(row["ref_norm"], stt_text), metrics(row["ref_norm"], corr_text)
+        nmap = json.loads(row.get("number_map") or "[]")
+        terms = [t for t in (row.get("terms") or "").split("|") if t]
+        before_m, after_m = metrics(row["ref_norm"], stt_text, nmap), metrics(row["ref_norm"], corr_text, nmap)
+        before_m["term_hits"], after_m["term_hits"] = term_hits(terms, before_m["hyp_norm"], nmap), term_hits(terms, after_m["hyp_norm"], nmap)
         verdict = ("improved" if after_m["char_edits"] < before_m["char_edits"] else
                    "worse" if after_m["char_edits"] > before_m["char_edits"] else "same")
         record = {
-            "id": row["id"], "path": row["path"], "genre": row.get("genre"), "program": row.get("program"),
+            "id": row["id"], "path": row["path"], "domain": row.get("domain") or row.get("genre"), "program": row.get("program"),
+            "environment": row.get("environment"), "terms": terms, "term_total": len(terms),
             "audio_sec": audio_sec, "stt_sec": t_stt, "llm_sec": t_llm, "total_sec": t_stt + t_llm,
             "rtf_stt": t_stt / audio_sec, "rtf_llm": t_llm / audio_sec, "rtf_total": (t_stt + t_llm) / audio_sec,
             "segments": len(segs), "segments_nonempty": len(nonempty), "review_segments": len(review_idx),

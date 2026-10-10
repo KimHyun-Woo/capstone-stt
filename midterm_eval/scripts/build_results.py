@@ -18,6 +18,8 @@ from openpyxl.utils import get_column_letter
 HERE = Path(__file__).resolve().parent
 EVAL = HERE.parent
 SURVEY_DATE = "2026-10-10"
+ATTRIBUTION = "본 결과는 한국지능정보사회진흥원(NIA) AI 허브의 「방송콘텐츠 대화체 음성인식 데이터」를 활용함"
+SHARE = False  # --share: 전사 원문(정답·STT·교정 텍스트)을 넣지 않은 공유용 버전
 
 FONT = "Arial"
 BLUE = Font(name=FONT, color="0000FF")
@@ -89,6 +91,9 @@ def set_widths(ws, widths):
         ws.column_dimensions[get_column_letter(i)].width = w
 
 
+ENV_VALUES, DOMAIN_VALUES = [], []
+
+
 def load_raw(path):
     if not path or not path.exists():
         return []
@@ -99,7 +104,7 @@ def load_raw(path):
 SAMPLE_COLS = [
     # (헤더, 값 함수 또는 수식 템플릿 "{r}"=행, 숫자 형식)
     ("id", lambda d: d["id"], None),
-    ("장르", lambda d: d.get("genre"), None),
+    ("도메인", lambda d: d.get("domain") or d.get("genre"), None),
     ("프로그램", lambda d: d.get("program"), None),
     ("오디오 길이(초)", lambda d: d["audio_sec"], "0.0"),
     ("STT 시간(초)", lambda d: d["stt_sec"], "0.00"),
@@ -136,6 +141,12 @@ SAMPLE_COLS = [
     ("피크 RAM LLM(MB)", lambda d: d["peak"].get("llm_rss_mb"), "0"),
     ("피크 VRAM STT(MB)", lambda d: d["peak"].get("stt_vram_mb"), "0"),
     ("GPU 사용 LLM(MB)", lambda d: d["peak"].get("llm_gpu_used_mb"), "0"),
+    ("잡음 조건", lambda d: d.get("environment") or "", None),
+    ("전문용어 수", lambda d: d.get("term_total", 0), "0"),
+    ("용어 적중(교정 전)", lambda d: d["before"].get("term_hits", 0), "0"),
+    ("용어 적중(교정 후)", lambda d: d["after"].get("term_hits", 0), "0"),
+]
+TEXT_COLS = [
     ("정답(원문)", lambda d: d["ref_raw"], None),
     ("STT 출력", lambda d: d["stt_text"], None),
     ("교정 출력", lambda d: d["corrected_text"], None),
@@ -145,17 +156,18 @@ COL = {h: get_column_letter(i) for i, (h, _, _) in enumerate(SAMPLE_COLS, 1)}
 
 def sheet_samples(wb, raw):
     ws = wb.create_sheet(S_SAMPLES)
-    for c, (h, _, _) in enumerate(SAMPLE_COLS, 1):
+    cols = SAMPLE_COLS + ([] if SHARE else TEXT_COLS)
+    for c, (h, _, _) in enumerate(cols, 1):
         ws.cell(row=1, column=c, value=h)
-    style_header(ws, 1, len(SAMPLE_COLS))
+    style_header(ws, 1, len(cols))
     for r, d in enumerate(raw, 2):
-        for c, (_, fn, fmt) in enumerate(SAMPLE_COLS, 1):
+        for c, (_, fn, fmt) in enumerate(cols, 1):
             cell = ws.cell(row=r, column=c, value=fn.format(r=r) if isinstance(fn, str) else fn(d))
             cell.font = BLACK
             if fmt:
                 cell.number_format = fmt
     ws.freeze_panes = "B2"
-    set_widths(ws, [8, 10, 14] + [11] * (len(SAMPLE_COLS) - 6) + [50, 50, 50])
+    set_widths(ws, [8, 10, 14] + [11] * (len(SAMPLE_COLS) - 3) + ([] if SHARE else [50, 50, 50]))
     if not raw:
         ws.cell(row=2, column=1, value="측정 데이터 없음 — run_eval.py 실행 후 build_results.py 재실행").font = Font(name=FONT, italic=True, color="C00000")
 
@@ -412,20 +424,46 @@ def sheet_summary(wb):
         ("월 사용량 비용 — 클라우드 / 로컬 / 하이브리드", (f"=IFERROR(TEXT({cost}!C{cr['cloud']},\"#,##0\")&\" / \"&IF(ISNUMBER({cost}!C{cr['local']}),TEXT({cost}!C{cr['local']},\"#,##0\"),\"TBD\")"
                                                   f"&\" / \"&IF(ISNUMBER({cost}!C{cr['hyb_bundle']}),TEXT({cost}!C{cr['hyb_bundle']},\"#,##0\"),\"TBD\"),\"TBD\")"),
          "원/월", f"=\"월 \"&{cost}!{A['hours_month']}&\"시간 기준\""),
+        # 35
+        ("전문용어 정확도 교정 전", tbd(f"SUM({col('용어 적중(교정 전)')})/SUM({col('전문용어 수')})"), "", "라벨 term 용어가 출력에 그대로 있는 비율"),
+        ("전문용어 정확도 교정 후", tbd(f"SUM({col('용어 적중(교정 후)')})/SUM({col('전문용어 수')})"), "", "용어 보정 효과 (차별점)"),
+        ("전문용어 포함 클립 / 전체 용어 수", tbd(f"COUNTIF({col('전문용어 수')},\">0\")&\" / \"&SUM({col('전문용어 수')})"), "개", ""),
+        ("데이터셋 공식 기준 CER (참고선)", 0.1114, "", "AI Hub 71314 공식 성능: 이 데이터로 학습한 Conformer. 우리는 학습 없는 범용 로컬 모델"),
+        ("데이터셋 공식 기준 WER (참고선)", 0.2514, "", "같은 출처 (AI Hub 데이터셋 페이지, 2026-10-10 확인)"),
     ]
     fmt = {6: "0.0%", 7: "0.0%", 8: "0.0%", 9: "0.0%", 10: "0.0%", 12: "0.0%", 13: "0.0%", 14: "0.0%", 15: "0.0%", 16: "0.0%",
            19: "0.000", 20: "0.000", 21: "0.000", 23: "0.0", 24: "0.0", 25: "0.00", 26: "0.00", 27: "0.00", 28: "0.00",
-           29: "#,##0", 30: "#,##0.00", 31: "#,##0.00", 32: "0.0%", 33: "0.0%", 5: "0.0"}
+           29: "#,##0", 30: "#,##0.00", 31: "#,##0.00", 32: "0.0%", 33: "0.0%", 5: "0.0", 35: "0.0%", 36: "0.0%", 38: "0.00%", 39: "0.00%"}
     for i, (label, val, unit, note) in enumerate(rows, 4):
         ws.cell(row=i, column=1, value=label)
         c = ws.cell(row=i, column=2, value=val)
-        c.font = GREEN if "!" in str(val) and not str(val).startswith("=IFERROR(IF(COUNT") else BLACK
+        c.font = BLUE if not isinstance(val, str) else GREEN if "!" in val and not val.startswith("=IFERROR(IF(COUNT") else BLACK
         if i in fmt:
             c.number_format = fmt[i]
         ws.cell(row=i, column=3, value=unit)
         ws.cell(row=i, column=4, value=note)
     assert ws["A19"].value.startswith("RTF STT") and ws["A21"].value.startswith("RTF 총 (전체") and ws["A15"].value.startswith("저신뢰 비율 (길이")
-    set_widths(ws, [44, 26, 8, 52])
+    assert ws["A38"].value.startswith("데이터셋 공식 기준 CER")
+
+    # 잡음 조건별·도메인별 CER (값 목록은 데이터에서, 계산은 수식)
+    r = 42
+    for title, header, values in (("잡음 조건별 CER", "잡음 조건 (environment)", ENV_VALUES), ("도메인별 CER", "도메인", DOMAIN_VALUES)):
+        ws.cell(row=r, column=1, value=title).font = BOLD
+        for c, h in enumerate([header, "샘플 수", "CER 교정 전", "CER 교정 후"], 1):
+            ws.cell(row=r + 1, column=c, value=h)
+        style_header(ws, r + 1, 4)
+        key_col = col("잡음 조건" if "잡음" in title else "도메인")
+        r += 2
+        for v in values or ["TBD (측정 전)"]:
+            ws.cell(row=r, column=1, value=v)
+            if values:
+                ws.cell(row=r, column=2, value=f"=COUNTIF({key_col},A{r})")
+                for c, h in ((3, "글자 편집(교정 전)"), (4, "글자 편집(교정 후)")):
+                    ws.cell(row=r, column=c, value=f"=IFERROR(SUMIFS({col(h)},{key_col},A{r})/SUMIFS({col('정답 글자 수')},{key_col},A{r}),\"TBD\")").number_format = "0.0%"
+            r += 1
+        r += 1
+    ws.cell(row=r + 1, column=1, value=ATTRIBUTION).font = Font(name=FONT, italic=True)
+    set_widths(ws, [44, 26, 12, 52])
 
 
 # ---------- 오류 사례 ----------
@@ -448,8 +486,9 @@ def sheet_cases(wb, raw):
             r += 1
         for d in group:
             changes = "\n".join(f"{c['before']} → {c['after']}" for c in d["changes"])
+            texts = ["(공유용: 원문 생략)"] * 4 if SHARE else [d["ref_raw"], d["stt_text"], d["corrected_text"], changes]
             vals = [label, d["id"], f"{d['before']['char_edits']}→{d['after']['char_edits']}", d["before"]["cer"],
-                    d["after"]["cer"], d["ref_raw"], d["stt_text"], d["corrected_text"], changes]
+                    d["after"]["cer"], *texts]
             for c, v in enumerate(vals, 1):
                 cell = ws.cell(row=r, column=c, value=v)
                 cell.alignment = WRAP
@@ -474,6 +513,8 @@ def sheet_env(wb, env):
     ws = wb.create_sheet(S_ENV)
     ws["A1"] = "실행 환경"
     ws["A1"].font = BOLD
+    ws["C1"] = ATTRIBUTION
+    ws["C1"].font = Font(name=FONT, italic=True)
     for c, h in enumerate(["항목", "값"], 1):
         ws.cell(row=2, column=c, value=h)
     style_header(ws, 2, 2)
@@ -494,8 +535,9 @@ def sheet_env(wb, env):
 
     r = len(ENV_KEYS) + 5
     ws.cell(row=r, column=1, value="정규화 규칙 요약 (상세: results/normalization_rules.md)").font = BOLD
-    rules = ["NFC → 이중전사 (철자)/(발음)은 철자 쪽 → 잡음 태그(b/ l/ o/ n/ u/)·표시된 간투어(어/) 제거",
-             "→ *, + 표시 제거 → 문장부호·기호 제거 → 순수 간투어 단독 토큰(어, 음, 아, 에 …) 제거 → 공백 정리",
+    rules = ["정답 = original_form(철자 전사). form의 이중전사 (철자)/(발음)은 철자 쪽. 비식별 토큰(&name1&, @이름1) 발화·1초 미만 발화는 샘플에서 제외",
+             "NFKC → 잡음 태그(b/ l/ o/ n/ u/)·표시된 간투어(어/) 제거 → *, + 제거 → 숫자를 한글 수사로 (hangeulToNumber 우선, 10분→십 분, 10시→열 시)",
+             "→ 문장부호·기호 제거 → 순수 간투어 단독 토큰(어, 음, 아, 에 …) 제거 → 공백 정리",
              "같은 함수를 정답·STT·교정 출력에 적용. 주 지표 CER = 편집거리 합 ÷ 정답 글자 수 합 (공백 포함), 보조: 띄어쓰기 무시 CER, WER"]
     for k, t in enumerate(rules, r + 1):
         ws.cell(row=k, column=1, value=t)
@@ -518,8 +560,15 @@ def main():
     p.add_argument("--raw", type=Path, default=EVAL / "results" / "raw.jsonl")
     p.add_argument("--env", type=Path)
     p.add_argument("--out", type=Path, default=EVAL / "deliverables" / "results.xlsx")
+    p.add_argument("--share", action="store_true", help="전사 원문 없는 공유용 (기본 출력: deliverables/results_share.xlsx)")
     args = p.parse_args()
+    global SHARE, ENV_VALUES, DOMAIN_VALUES
+    SHARE = args.share
+    if SHARE and args.out == EVAL / "deliverables" / "results.xlsx":
+        args.out = EVAL / "deliverables" / "results_share.xlsx"
     raw = load_raw(args.raw)
+    ENV_VALUES = sorted({d.get("environment") or "" for d in raw} - {""})
+    DOMAIN_VALUES = sorted({d.get("domain") or d.get("genre") or "" for d in raw} - {""})
     env_path = args.env or args.raw.parent / "env.json"
     env = json.loads(env_path.read_text(encoding="utf-8")) if env_path.exists() else {}
 
@@ -540,7 +589,9 @@ def main():
                     cell.font = Font(name=FONT, bold=f.bold, italic=f.italic, color=f.color, size=f.size)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(args.out)
-    print(f"저장: {args.out} (샘플 {len(raw)}개)")
+    print(f"저장: {args.out} (샘플 {len(raw)}개{', 공유용: 원문 없음' if SHARE else ''})")
+    if raw and not SHARE:
+        print("주의: 이 파일에는 AI Hub 전사 원문이 들어 있다 → 커밋·공유 금지 (공유는 --share 버전)")
 
 
 if __name__ == "__main__":

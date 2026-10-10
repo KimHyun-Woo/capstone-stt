@@ -44,3 +44,6 @@ midterm_eval/data/
 midterm_eval/results/smoke/
 midterm_eval/results/runs/
 midterm_eval/results/raw*.jsonl
+midterm_eval/results/deck_numbers.json
+midterm_eval/deliverables/results.xlsx
+midterm_eval/data/prep_stats.json

@@ -37,3 +37,14 @@
 | `scripts/build_results.py`, `make_charts.py`, `export_numbers.py` | 6~7단계 | 수식 기반 결과 시트, 차트, 발표용 숫자 추출 |
 | `scripts/make_deck.js`, `number_check.py` | 8단계 | PPT·발표자 메모 생성, 숫자 대조표 |
 | `deliverables/`, `charts/` | 산출물 | 측정 전 초안 (TBD 포함) |
+
+## 지시서 개정 반영 (데이터셋: AI Hub 71314)
+
+| 파일 | 변경 |
+|---|---|
+| `scripts/prepare_dataset.py` | 71314 라벨 파서(utterance start/end, original_form, term, environment, hangeulToNumber), 비식별·1초 미만 발화 제외 + 개수 기록, 도메인×잡음 층화 + 전문용어 클립 30% 이상, `--inspect`는 원문 없이 구조·집계만 출력 |
+| `scripts/normalize.py` | 숫자→한글 수사(hangeulToNumber 우선, 한자어/고유어 단위), 비식별 토큰 패턴 |
+| `scripts/run_eval.py` | 전문용어 정확도(교정 전/후), 도메인·잡음 조건 기록 |
+| `scripts/build_results.py` | 전문용어 정확도, 공식 기준 CER 11.14%·WER 25.14%(참고선), 잡음 조건별·도메인별 CER, AI Hub 출처 문구, `--share`(원문 없는 공유용) |
+| `scripts/export_numbers.py`, `make_deck.js` | 슬라이드 3 출처 문구·데이터 설명, 슬라이드 4 전문용어 정확도·참고선, 사례는 짧게(60자) |
+| `.gitignore` | 원문이 들어가는 `deliverables/results.xlsx`, `results/deck_numbers.json`, `data/prep_stats.json` 제외 (공유는 `results_share.xlsx`) |
