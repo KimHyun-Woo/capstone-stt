@@ -25,7 +25,7 @@ flowchart LR
 
 | 폴더 | 담당 | 내용 |
 |---|---|---|
-| `app/` | 앱 담당 | Kotlin Compose Desktop 앱 (추가 예정) |
+| `app/` | 앱 담당 | Kotlin Compose Desktop Mock MVP → [실행·기능 안내](app/README.md) |
 | `stt/` | STT 담당 | `transcribe`, `merge` 실행 진입점 (추가 예정) |
 | [`correction/`](correction/) | 김현우 | `correct` 실행 진입점, 프롬프트, CER 평가 → [README](correction/README.md) |
 | [`docs/integration/`](docs/integration/) | 공통 | 연동 계약 문서와 JSON 예시 |
@@ -67,3 +67,20 @@ flowchart LR
 - 파이썬 파트는 자기 폴더에 `requirements.txt`와 `.venv`를 따로 둡니다. 가상환경은 `py -3.14 -m venv .venv`로 만듭니다.
 - **녹음 파일, 모델 파일, 가상환경은 올리지 않습니다** (`.gitignore`에 등록). 녹음과 정답 전사 원본은 구글 드라이브로 공유합니다.
 - 계약(JSON 형식)을 바꿀 때는 먼저 팀에 알리고 `docs/integration/`을 함께 고칩니다.
+
+## Desktop Mock MVP 실행
+
+Windows PowerShell에서 저장소 루트에서 앱 프로젝트로 이동한 뒤 실행합니다. JDK/Android SDK 경로는 각 개발 PC에서 설정하고 `local.properties`는 커밋하지 않습니다.
+
+```powershell
+cd app
+.\scripts\desktop.ps1
+# 컴파일 및 공유 JVM 테스트
+.\scripts\desktop.ps1 -Verify
+```
+
+앱은 현재 Mock STT·교정·병합으로 실행됩니다. 기존 C 실행 파일과 자동 연결하지 않습니다.
+앱 correct Adapter는 `payload.targets`와 앞뒤 원본 Segment 1개씩, `payload.terms`를 전달합니다. 현재 `correction/main.py`는 `payload.segments`를 받으므로 실제 연결 전에 C 실행체의 요청 계약도 맞춰야 합니다. 앱은 전체·구간 오류의 `code`, `message`, `retryable`을 저장·복원합니다. C 실행체도 오류에 Boolean `retryable`을 반환해야 합니다.
+팀 공통 계약은 `docs/integration/`, 현재 앱 구현과 전달안 참고 문서는 `app/docs/`에 있습니다. 상세 기능과 제약은 [app/README.md](app/README.md)를 확인합니다.
+
+앱 프로젝트 전체는 `app/`에 있으며, 내부의 `app/`, `core/`, `server/`는 기존 KMP 모듈 구조를 유지합니다. Android·Web·iOS·Server는 템플릿이며 이번 구현·검증 범위는 Desktop입니다.

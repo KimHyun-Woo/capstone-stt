@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0",
+  "request_id": "10000000-0000-4000-8000-000000000003",
+  "transcript_id": "tr-001",
+  "operation": "merge",
+  "payload": {
+    "segments": [
+      {
+        "segment_id": "s-1",
+        "start_ms": 0,
+        "end_ms": 4200,
+        "original_text": "오늘은 차세대 메모리 소자에 대해 알아보겠습니다.",
+        "confidence": {
+          "value": 0.92,
+          "kind": "stt_score"
+        },
+        "review": {
+          "required": false,
+          "reasons": []
+        }
+      },
+      {
+        "segment_id": "s-2",
+        "start_ms": 4200,
+        "end_ms": 8300,
+        "original_text": "패팻 소자의 특성을 설명합니다.",
+        "confidence": {
+          "value": 0.51,
+          "kind": "stt_score"
+        },
+        "review": {
+          "required": true,
+          "reasons": [
+            "low_confidence"
+          ]
+        }
+      },
+      {
+        "segment_id": "s-3",
+        "start_ms": 8300,
+        "end_ms": 12100,
+        "original_text": "이 소자의 동작 특성을 측정해 보겠습니다.",
+        "confidence": null,
+        "review": {
+          "required": false,
+          "reasons": []
+        }
+      }
+    ],
+    "candidates": [
+      {
+        "candidate_id": "tr-001/s-2/c-1",
+        "segment_id": "s-2",
+        "text": "FeFET 소자의 특성을 설명합니다.",
+        "source": "local_llm",
+        "model_version": "c-llm-v1"
+      }
+    ],
+    "selections": [
+      {
+        "segment_id": "s-2",
+        "candidate_id": "tr-001/s-2/c-1",
+        "origin": "automatic"
+      }
+    ]
+  }
+}
