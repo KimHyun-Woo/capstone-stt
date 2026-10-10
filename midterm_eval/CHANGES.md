@@ -65,14 +65,14 @@
 
 ## 앱 실제 모델 연결 (10/10 사용자 요청)
 
-기본 실행은 Mock 그대로 두고, 환경 변수 `CAPSTONE_PIPELINE=real`일 때만 실제 STT·교정을 부른다 (`midterm_eval/scripts/run_app_real.ps1`).
+앱을 그냥 실행하면 저장소의 `.venv-eval` 파이썬을 자동으로 찾아 실제 STT·교정을 부른다. 못 찾으면(팀원 PC 등) 기존 Mock으로 켜진다. `CAPSTONE_PIPELINE=mock`으로 강제 Mock 가능.
 
 | 파일 | 변경 | 이유 |
 |---|---|---|
 | `midterm_eval/adapters/b_worker.py` (신규) | 앱 계약 v1.0의 transcribe·merge 실행체. speech2text/main.py를 그대로 불러 출력만 계약 형식으로 변환, 오류는 retryable 포함 구조화 | STT 파트에 앱 연동 진입점이 없음 |
 | `midterm_eval/adapters/test_b_worker.py` (신규) | 계약 예시 01/02, 05→06, 07→08 일치, 오류·프로세스 규칙 테스트 | |
 | `midterm_eval/adapters/contract.py` | merge 구분자 옵션 (앱은 줄바꿈, 계약 예시 06과 동일) | |
-| `app/.../di/RealPipelineConfig.kt` (신규) | 환경 변수 → 실행 명령(파이썬·작업 폴더·제한 시간·용어 파일) | |
+| `app/.../di/RealPipelineConfig.kt` (신규) | 저장소·가상환경 자동 탐지 (환경 변수로 덮어쓰기) → 실행 명령(파이썬·작업 폴더·제한 시간·용어 파일) | |
 | `app/.../di/DesktopAppContainer.kt` | 설정이 있으면 기존 `SubprocessPipeline`(앱 담당이 구현해 둔 어댑터)을 사용, 없으면 기존 Mock. 모듈 stderr를 콘솔에 출력 | 연결 코드는 있었지만 조립되지 않았음 |
 | `app/.../TranscriptionScreen.kt`, `MockAppContainer.kt`, `desktopApp/.../main.kt` | 화면·창 제목의 "Mock STT" 고정 문구를 모드에 따라 표시 | 실제 모드에서도 Mock으로 표시되던 문제 |
 | `app/.../jvmTest/RealPipelineConfigTest.kt` (신규) | 설정 파싱 테스트 | |
