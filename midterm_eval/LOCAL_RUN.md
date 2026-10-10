@@ -9,6 +9,10 @@
 
 ## 0. 준비물 설치 (처음 한 번, 20~40분)
 
+> **원클릭**: 저장소 맨 위 **`setup.bat` 더블클릭**이면 아래 표와 코드 블록을 전부 자동으로 한다
+> (없는 것만 설치, GPU에 맞는 torch 선택, 모델 받기, 교정 지시문 기본값 넣기, 스모크 테스트). 다시 실행해도 안전.
+> 결과 체크리스트에 `[실패]`가 있을 때만 아래를 보고 손으로 한다. 앱은 **`run_app.bat`** 더블클릭.
+
 | 프로그램 | 설치 |
 |---|---|
 | Python 3.13 | https://www.python.org/downloads/ (설치 시 "py launcher" 포함) |
@@ -146,6 +150,10 @@ git push
 ```
 
 ## 8. 앱에서 실제로 써 보기
+
+- 실행: 저장소 맨 위 `run_app.bat` 더블클릭 (올라마가 꺼져 있으면 켜고 앱 실행)
+- WAV를 고르면 **예상 처리 시간**, 실행 중에는 **진행 막대·단계별 n/m·경과·남은 시간**. 실행이 끝나면 이 PC 속도를 `%LOCALAPPDATA%\Capstone\speed_profile.json`에 기록해 다음 예상에 반영
+- 툴바 **[교정 지시문]**: 교정 LLM 지시문 편집 (`%LOCALAPPDATA%\Capstone\correction_prompt.txt`). 처음엔 기본 지시문(`correction/prompts/default.txt`)이 들어 있고, 지우고 새로 써도 된다. 측정(`run_eval.py`)은 항상 기본 지시문을 쓴다
 
 앱은 **그냥 켜면 실제 STT·교정으로 동작**한다. 저장소의 `.venv-eval` 파이썬을 자동으로 찾아 쓰고, 못 찾으면 Mock(고정 샘플)으로 켜진다.
 0단계 설치(파이썬 가상환경, 올라마 + 교정 모델)가 끝나 있어야 하고, **JDK**가 필요하다: `winget install Microsoft.OpenJDK.21`

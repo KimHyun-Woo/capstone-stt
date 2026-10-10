@@ -1,6 +1,6 @@
 # 통합 변경 기록 (integration/midterm)
 
-팀원 코드(`app/`, `speech2text/`, `correction/`, `docs/`)는 **수정하지 않았다.** 아래는 병합 내역과 새로 추가한 파일이다.
+아래는 병합 내역, 새로 추가한 파일, 그리고 팀원 코드를 고친 곳(파일·이유)이다. 팀원 코드 수정은 동작·요청에 필요한 만큼만 했다.
 
 ## 병합
 
@@ -87,3 +87,27 @@
 | `midterm_eval/adapters/stt_runner.py` (신규) | 팀 STT 함수를 모델 1회 로딩으로 실행. 정밀도 auto: VRAM 6GB 미만 GPU면 float16 (팀 기본 float32 모델 약 3.2GB가 3GB VRAM에 안 들어감) |
 | `scripts/run_eval.py` | 위 실행기 사용, `--stt-dtype`, 환경 기록에 실제 정밀도 |
 | `adapters/b_worker.py` | 앱에서도 같은 실행기 사용 (GPU PC에서 앱 실행 가능) |
+
+## 원클릭 설치 · 앱 진행률 · 교정 지시문 편집 (10/10 밤, 사용자 요청)
+
+측정 PC가 팀원 RTX 4060으로 바뀜 (사용자 결정). 팀원 PC에 아무것도 없다는 전제로 설치를 자동화하고, 앱 요청 2건을 반영.
+
+| 파일 | 변경 | 이유 |
+|---|---|---|
+| `setup.bat`, `run_app.bat` (신규, 저장소 맨 위) | 더블클릭 설치 / 앱 실행 (올라마 자동 시작) | 원클릭 |
+| `midterm_eval/scripts/setup_pc.ps1` (신규) | 설치 여부 확인 → 없는 것만 winget 설치 → venv·GPU별 torch(cu128/cu126/cpu) → 모델 → 지시문 기본값 → 스모크 테스트 → 체크리스트. 노트북에서 전 단계 통과 | 원클릭 |
+| `midterm_eval/HANDOFF.md`, `midterm-eval-plan.md` (신규) | 팀원 인계 문서, 작업 지시서 사본 | 진행 상황 인계 |
+| `midterm_eval/adapters/stt_runner.py`, `b_worker.py` | 조각마다 stderr에 `@@progress {"stage","done","total"}` | 앱 진행률 |
+| `correction/main.py` | 구간마다 `@@progress`, `--prompt-file`(없거나 비면 기본), 편집 지시문은 config_version `prompt-custom-<해시8>` | 앱 진행률, 지시문 편집 |
+| `correction/correction.py` | **코드 안의 지시문(SYSTEM_PROMPT) 삭제** → `correction/prompts/default.txt`에서 읽음 (내용은 prompt-v3 그대로). `correct(..., system_prompt=None)` | 사용자 요청: 지시문은 앱에서 편집 |
+| `correction/tests/test_main.py` | 지시문 파일·편집 지시문·버전 테스트 3개 (23/23 통과) | |
+| `app/core/.../ProcessingEstimate.kt` (신규) | 단계별 진행·남은 시간 계산(처음엔 PC 속도 기록, 조각이 끝나면 실측 속도), 실행 후 속도 기록 갱신 | 예상·남은 시간 |
+| `app/core/.../CorrectionPromptStore.kt` (신규) | 지시문 저장소 인터페이스 | 지시문 편집 |
+| `app/.../ProcessRunner.kt` | stderr를 줄 단위로도 전달 (보관 로그는 그대로) | 진행률 수신 |
+| `app/.../ProgressLine.kt`, `JsonSpeedProfileStore.kt`, `FileCorrectionPromptStore.kt` (신규) | 진행률 줄 해석, PC 속도 기록(`speed_profile.json`), 지시문 사본(`correction_prompt.txt`, 처음엔 기본 지시문 복사) | |
+| `app/.../RealPipelineConfig.kt`, `DesktopAppContainer.kt` | 교정 명령에 `--prompt-file`, 진행률·속도 기록·지시문 저장소 연결. 속도 기본값: CPU = 노트북 파일럿 실측(STT 4.5배·교정 0.6배), NVIDIA = 추정(0.4·0.15, 첫 실행 후 실측으로 대체) | |
+| `app/.../TranscriptionViewModel.kt`, `TranscriptionUiState.kt`, `TranscriptionScreen.kt`, `App.kt` | 예상 처리 시간, 진행 막대(%)·단계 n/m·경과·남은 시간, 끝나면 걸린 시간. 툴바 [교정 지시문] 편집 창(모두 지우기·기본값 넣기·저장) | 사용자 요청 |
+| `app/.../ProcessingProgressTest.kt`, `PromptEditorTest.kt` (신규), `FixtureWorker.kt` | 진행률·속도·지시문 테스트 10개. 앱 jvmTest 21개 클래스 전부 통과 | |
+| `.gitignore` | `setup.log` | |
+
+측정(`run_eval.py`)은 기본 지시문 파일을 쓰므로 앱에서 지시문을 바꿔도 측정 결과는 영향 없음.

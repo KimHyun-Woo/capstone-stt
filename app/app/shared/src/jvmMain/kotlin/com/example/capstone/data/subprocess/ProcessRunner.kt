@@ -33,7 +33,11 @@ fun interface ProcessRunner {
     suspend fun exchange(command: ProcessCommand, requestJson: String): ProcessResult
 }
 
-class JvmProcessRunner(private val limits: ProcessLimits = ProcessLimits()) : ProcessRunner {
+/** [onStderrLine] sees each stderr line as it arrives (progress events); the retained log is unchanged. */
+class JvmProcessRunner(
+    private val limits: ProcessLimits = ProcessLimits(),
+    private val onStderrLine: ((String) -> Unit)? = null,
+) : ProcessRunner {
     override suspend fun exchange(command: ProcessCommand, requestJson: String): ProcessResult = withContext(Dispatchers.IO) {
         val request = requestJson.toByteArray(Charsets.UTF_8)
         if (request.size > limits.maxRequestBytes) throw ProcessException(ProcessFailure.REQUEST_TOO_LARGE, "모듈 요청 크기 제한을 초과했습니다.")
@@ -48,7 +52,7 @@ class JvmProcessRunner(private val limits: ProcessLimits = ProcessLimits()) : Pr
         val executor = Executors.newFixedThreadPool(3) { task -> Thread(task, "capstone-process-io").apply { isDaemon = true } }
         try {
             val stdout = executor.submit(Callable { capture(process.inputStream, limits.maxResultBytes, strict = true) })
-            val stderr = executor.submit(Callable { capture(process.errorStream, limits.maxLogBytes, strict = false) })
+            val stderr = executor.submit(Callable { capture(process.errorStream, limits.maxLogBytes, strict = false, onStderrLine) })
             val stdin = executor.submit(Callable {
                 process.outputStream.use { it.write(request); it.flush() } // EOF marks the complete request.
             })
@@ -93,13 +97,23 @@ class JvmProcessRunner(private val limits: ProcessLimits = ProcessLimits()) : Pr
     }
 
     private data class Capture(val bytes: ByteArray, val truncated: Boolean)
-    private fun capture(stream: InputStream, limit: Int, strict: Boolean): Capture = stream.use {
+    private fun capture(stream: InputStream, limit: Int, strict: Boolean, onLine: ((String) -> Unit)? = null): Capture = stream.use {
         val kept = ByteArrayOutputStream(minOf(limit, 8192))
         val buffer = ByteArray(8192)
+        val line = ByteArrayOutputStream()
+        fun emitLine() {
+            // A faulty listener must not stop draining the child's stderr.
+            runCatching { onLine?.invoke(line.toString(Charsets.UTF_8).trimEnd('\r')) }
+            line.reset()
+        }
         var truncated = false
         while (true) {
             val count = it.read(buffer)
             if (count < 0) break
+            if (onLine != null) for (index in 0 until count) {
+                val byte = buffer[index]
+                if (byte == '\n'.code.toByte()) emitLine() else if (line.size() < MAX_LINE_BYTES) line.write(byte.toInt())
+            }
             val room = limit - kept.size()
             if (count > room) {
                 if (strict) throw ProcessException(ProcessFailure.RESULT_TOO_LARGE, "모듈 stdout 크기 제한을 초과했습니다.")
@@ -107,8 +121,11 @@ class JvmProcessRunner(private val limits: ProcessLimits = ProcessLimits()) : Pr
             }
             kept.write(buffer, 0, minOf(count, room))
         }
+        if (line.size() > 0) emitLine()
         Capture(kept.toByteArray(), truncated)
     }
+
+    private companion object { const val MAX_LINE_BYTES = 4096 }
 
     private fun <T> Future<T>.checkedGet(): T = try { get() } catch (error: ExecutionException) {
         val cause = error.cause

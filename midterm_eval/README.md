@@ -19,6 +19,9 @@
 | `scripts/make_deck.js` | `deliverables/midterm.pptx`, `deliverables/speaker_notes.md` |
 | `scripts/number_check.py` | `deliverables/number_check.md` (숫자 대조표) |
 | `LOCAL_RUN.md` | **내 PC에서 실제 실행하는 방법** (Windows) |
+| `HANDOFF.md` | **측정 인계** — 다른 PC(팀원 RTX 4060)에서 데이터 받기 → 설치 → 측정 → 결과 넘기기 |
+| `midterm-eval-plan.md` | 작업 지시서 (데이터셋 개정판) |
+| `scripts/setup_pc.ps1` | 원클릭 설치 (저장소 맨 위 `setup.bat`이 실행) |
 | `requirements.txt` | 평가 전체를 venv 하나로 돌릴 때 |
 | `data/` | 클립·매니페스트 — **커밋 금지 (AI Hub 데이터 이용정책, .gitignore 등록)** |
 

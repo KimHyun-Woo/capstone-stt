@@ -6,6 +6,7 @@ speech2text/main.py(팀 STT 코드)를 그대로 불러 쓰고, 출력만 앱 �
     python b_worker.py < request.json > response.json
 
 - stdin: UTF-8 JSON 요청 1개 / stdout: JSON 응답 1개 / 로그는 전부 stderr
+- 전사 중 stderr에 `@@progress {"stage": "transcribe", "done": n, "total": m}` 줄을 남긴다 (앱 진행률·남은 시간)
 - 정상·구조화된 오류 모두 종료 코드 0. 오류에는 Boolean retryable
 - 환경 변수(선택): CAPSTONE_STT_MODEL (Whisper 모델 이름·경로), CAPSTONE_NLL_THRESHOLD (저신뢰 절대 임계값),
   STT_DTYPE (auto|float32|float16, 기본 auto), STT_THREADS (CPU 스레드, 기본 4)
@@ -53,11 +54,16 @@ def validate(request):
         raise RequestError("payload가 객체가 아닙니다.")
 
 
+def report_progress(done, total):
+    """앱 진행률 표시용 한 줄 (stderr). 앱은 '@@progress '로 시작하는 줄만 진행률로 읽는다."""
+    print("@@progress " + json.dumps({"stage": "transcribe", "done": done, "total": total}), file=sys.stderr, flush=True)
+
+
 def real_transcribe(audio_path, language):
     """팀 STT를 stt_runner로 실행 (GPU VRAM이 작으면 float16 자동 선택 — STT_DTYPE으로 고정 가능)."""
     from stt_runner import Stt
     with redirect_stdout(sys.stderr):  # 모델 로딩 메시지가 stdout에 섞이지 않게
-        return Stt(language=language).transcribe(audio_path)
+        return Stt(language=language).transcribe(audio_path, progress=report_progress)
 
 
 def handle(request, transcribe_fn=real_transcribe):

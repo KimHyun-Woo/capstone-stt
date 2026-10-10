@@ -15,16 +15,24 @@ import java.nio.file.Path
  * - CAPSTONE_TIMEOUT_MS: 작업별 제한 시간 (기본 8시간 — GPU 없는 노트북은 1시간 녹음 전사에 4~5시간 걸림)
  * - CAPSTONE_GLOSSARY: 교정 용어 목록 파일 (선택)
  */
-data class RealPipelineConfig(val python: Path, val repo: Path, val timeoutMs: Long, val glossary: Path?) {
+data class RealPipelineConfig(
+    val python: Path, val repo: Path, val timeoutMs: Long, val glossary: Path?,
+    /** 사용자가 앱에서 편집하는 교정 지시문 (없으면 C가 기본 지시문 사용). */
+    val promptFile: Path? = null,
+) {
     val sttCommand: ProcessCommand
         get() = ProcessCommand(listOf(python.toString(), "-X", "utf8", worker(repo).toString()), repo.resolve("speech2text"))
 
     val correctionCommand: ProcessCommand
         get() = ProcessCommand(
             listOf(python.toString(), "-X", "utf8", repo.resolve("correction").resolve("main.py").toString()) +
+                (promptFile?.let { listOf("--prompt-file", it.toString()) } ?: emptyList()) +
                 (glossary?.let { listOf("--glossary", it.toString()) } ?: emptyList()),
             repo.resolve("correction"),
         )
+
+    /** 팀 기본 지시문 — 사용자 사본의 초기값이자 '기본값 넣기'의 내용. */
+    val defaultPromptFile: Path get() = repo.resolve("correction").resolve("prompts").resolve("default.txt")
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 8 * 60 * 60 * 1000L

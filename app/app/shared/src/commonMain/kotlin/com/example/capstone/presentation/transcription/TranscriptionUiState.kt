@@ -7,6 +7,9 @@ enum class ProcessingStatus { IDLE, RUNNING, CANCELLING, COMPLETED, PARTIAL_FAIL
 
 data class CandidateUiModel(val id: String, val text: String)
 
+/** Open editor: [text] is the saved instructions, [defaultText] the team default for "기본값 넣기". */
+data class PromptEditorUiState(val text: String, val defaultText: String, val error: String? = null)
+
 data class SegmentRowUiModel(
     val id: String,
     val timeRange: String,
@@ -40,6 +43,14 @@ data class TranscriptionUiState(
     val reviewActionsAvailable: Boolean = false,
     val processingError: FailureInfo? = null,
     val fileFailure: FailureInfo? = null,
+    /** Before a run: predicted total time for the selected audio on this PC. */
+    val estimateLabel: String? = null,
+    /** During a run: share done (0..1) and "단계 n/m · 경과 · 남은 시간" text. Null when not estimated (e.g. Mock). */
+    val progressFraction: Float? = null,
+    val progressLabel: String? = null,
+    /** Real mode only: the correction LLM's instructions can be edited. */
+    val promptEditable: Boolean = false,
+    val promptEditor: PromptEditorUiState? = null,
 ) {
     val isProcessing: Boolean get() = status == ProcessingStatus.RUNNING || status == ProcessingStatus.CANCELLING
     val isBusy: Boolean get() = isProcessing || fileActivity != null

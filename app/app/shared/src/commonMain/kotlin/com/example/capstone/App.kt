@@ -78,7 +78,10 @@ fun App(
             TranscriptionScreen(state, transcriptionViewModel::start, transcriptionViewModel::cancel,
                 onPickAudio = { pick(false) }, onRestore = transcriptionViewModel::restoreLatest,
                 onExport = { pick(true) }, pickerOpen = pickerOpen, scrollbars = scrollbars,
-                onReview = transcriptionViewModel::review)
+                onReview = transcriptionViewModel::review,
+                onEditPrompt = transcriptionViewModel::openPromptEditor,
+                onSavePrompt = transcriptionViewModel::savePrompt,
+                onClosePrompt = transcriptionViewModel::closePromptEditor)
         }
         if (audioDropArea == null) screen()
         else audioDropArea.Content(

@@ -68,13 +68,19 @@ class Stt:
     def dtype_name(self):
         return str(self.dtype).replace("torch.", "")
 
-    def transcribe(self, wav):
-        """speech2text/main.py transcribe()와 같은 처리 (word_top_n=1, 대체 후보 탐색 없음)."""
+    def transcribe(self, wav, progress=None):
+        """speech2text/main.py transcribe()와 같은 처리 (word_top_n=1, 대체 후보 탐색 없음).
+
+        progress(done, total): 조각 하나를 끝낼 때마다 호출 (앱 진행률 표시용, 선택)
+        """
         import numpy as np
         audio = self.m.read_wav(Path(wav))
         segments = []
         language = self.language if self.language in ("ko", "en") else None
-        for index, (start, end) in enumerate(self.m.vad_ranges(audio)):
+        ranges = list(self.m.vad_ranges(audio))
+        if progress:
+            progress(0, len(ranges))
+        for index, (start, end) in enumerate(ranges):
             chunk = audio[start:end]
             text, words, mean = "", [], None
             if np.any(chunk):
@@ -82,6 +88,8 @@ class Stt:
                     chunk, self.processor, self.model, language, self.device, self.pieces)
             segments.append({"id": index, "start": start / self.m.RATE, "end": end / self.m.RATE,
                              "text": text, "nll": mean, "words": words})
+            if progress:
+                progress(index + 1, len(ranges))
         return self.m.document({"model": self.model_name, "language": language, "sample_rate": self.m.RATE,
                                 "duration_seconds": len(audio) / self.m.RATE,
                                 "max_segment_seconds": self.m.MAX_SECONDS, "word_top_n": 1,

@@ -46,7 +46,9 @@ fun TranscriptionScreen(
     onPickAudio: () -> Unit = {}, onRestore: () -> Unit = {}, onExport: () -> Unit = {}, pickerOpen: Boolean = false,
     scrollbars: TranscriptScrollbars? = null,
     onReview: (segmentId: String, candidateId: String?) -> Unit = { _, _ -> },
+    onEditPrompt: () -> Unit = {}, onSavePrompt: (String) -> Unit = {}, onClosePrompt: () -> Unit = {},
 ) {
+    state.promptEditor?.let { PromptEditorDialog(it, state.isBusy, onSavePrompt, onClosePrompt) }
     val scrollbarGutter = if (scrollbars == null) 0.dp else 12.dp
     var query by rememberSaveable { mutableStateOf("") }
     var reviewOnly by rememberSaveable { mutableStateOf(false) }
@@ -62,12 +64,23 @@ fun TranscriptionScreen(
             true
         } else false
     }.focusRequester(screenFocus).focusable()) {
-        WorkToolbar(state, onStart, onCancel, onPickAudio, onRestore, onExport, pickerOpen)
+        WorkToolbar(state, onStart, onCancel, onPickAudio, onRestore, onExport, pickerOpen, onEditPrompt)
         HorizontalDivider()
         ProcessingStatusLine(state)
-        if (state.isBusy) {
+        val fraction = state.progressFraction
+        if (state.isProcessing && fraction != null) {
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().height(4.dp))
+        } else if (state.isBusy) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         } else {
+            HorizontalDivider()
+        }
+        // While running: progress and remaining time. After a run: time taken. Before: predicted time.
+        (state.progressLabel ?: state.estimateLabel)?.let { label ->
+            Text(label, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (state.isProcessing) FontWeight.Medium else FontWeight.Normal,
+                color = if (state.isProcessing) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
             HorizontalDivider()
         }
         state.fileMessage?.let { message ->
@@ -132,6 +145,7 @@ fun TranscriptionScreen(
 private fun WorkToolbar(
     state: TranscriptionUiState, onStart: () -> Unit, onCancel: () -> Unit,
     onPickAudio: () -> Unit, onRestore: () -> Unit, onExport: () -> Unit, pickerOpen: Boolean,
+    onEditPrompt: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
@@ -152,6 +166,7 @@ private fun WorkToolbar(
                 ToolButton("최근 결과", onRestore, !state.isBusy && !pickerOpen)
                 ToolButton("TXT 저장", onExport, state.canExport && !pickerOpen)
             }
+            if (state.promptEditable) ToolButton("교정 지시문", onEditPrompt, !state.isBusy && !pickerOpen)
             Button(
                 onClick = onStart, enabled = state.canStart && !pickerOpen,
                 shape = RoundedCornerShape(6.dp), modifier = Modifier.height(34.dp),
@@ -168,6 +183,37 @@ private fun WorkToolbar(
             }
         }
     }
+}
+
+@Composable
+private fun PromptEditorDialog(
+    editor: PromptEditorUiState, busy: Boolean, onSave: (String) -> Unit, onClose: () -> Unit,
+) {
+    var draft by remember(editor.text) { mutableStateOf(editor.text) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("교정 지시문 (LLM 프롬프트)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("교정 모델에게 주는 지시문입니다. 지우고 새로 써도 됩니다. 저장하면 다음 전사부터 적용됩니다.\n" +
+                    "모델에는 이 지시문 뒤에 용어 목록과 '앞 문장 / 교정할 문장 / 뒤 문장'이 자동으로 붙습니다.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth().height(380.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    isError = editor.error != null,
+                    supportingText = { Text(editor.error ?: "${draft.length}자") })
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { draft = "" }, enabled = !busy && draft.isNotEmpty()) { Text("모두 지우기") }
+                TextButton(onClick = { draft = editor.defaultText }, enabled = !busy && draft != editor.defaultText) { Text("기본값 넣기") }
+                Button(onClick = { onSave(draft) }, enabled = !busy && draft != editor.text) { Text("저장") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Text("취소") } },
+        modifier = Modifier.widthIn(min = 640.dp, max = 820.dp),
+    )
 }
 
 @Composable

@@ -1,14 +1,19 @@
 """앱 연동 진입점 (subprocess 통신 v1.0, operation: correct).
 
-    python main.py [--glossary 용어.txt] < request.json > response.json
+    python main.py [--glossary 용어.txt] [--prompt-file 지시문.txt] < request.json > response.json
     python main.py --warmup
 
+지시문(자연어 프롬프트)은 prompts/default.txt. --prompt-file이 있으면 그 파일(앱에서 사용자가 편집한 사본)을 쓴다.
+
 stdin으로 JSON 요청 1개를 받아 stdout으로 JSON 응답 1개만 출력한다. 로그는 전부 stderr.
+구간 하나를 끝낼 때마다 stderr에 `@@progress {"stage": "correct", "done": n, "total": m}` 줄을 남긴다 (앱 진행률).
 요청 payload는 앱 계약의 targets[{segment, context_before[], context_after[]}] + terms[]다.
 이전 형식(payload.segments + 문자열 context_before/after)도 당분간 받는다.
 정상 결과와 구조화된 오류는 종료 코드 0. 계약: docs/integration/team-integration-handoff.md, docs/integration/integration-examples/
 """
 import argparse
+import functools
+import hashlib
 import json
 import logging
 import sys
@@ -110,6 +115,11 @@ def validate(request: dict) -> tuple[list[dict], list[str]]:
     return segments, [t.strip() for t in terms if t.strip()]
 
 
+def report_progress(done: int, total: int) -> None:
+    """앱 진행률 표시용 한 줄 (stderr). 앱은 '@@progress '로 시작하는 줄만 진행률로 읽는다."""
+    print("@@progress " + json.dumps({"stage": "correct", "done": done, "total": total}), file=sys.stderr, flush=True)
+
+
 def correct_segment(transcript_id: str, seg: dict, terms: list[str], correct_fn) -> dict:
     sid = seg["segment_id"]
     original = seg["original_text"]
@@ -137,9 +147,29 @@ def correct_segment(transcript_id: str, seg: dict, terms: list[str], correct_fn)
     }]}
 
 
-def handle(request: dict, terms: list[str], correct_fn=None) -> dict:
+def load_prompt(path: str | None) -> str | None:
+    """--prompt-file: 앱에서 편집한 지시문. 파일이 없거나 비어 있으면 None → 기본 지시문(prompts/default.txt)."""
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read().strip()
+    except FileNotFoundError:
+        return None
+    return text or None
+
+
+def prompt_version(system_prompt: str | None) -> str:
+    """응답 config_version. 편집한 지시문은 내용 해시로 구분해 어떤 지시문의 결과인지 추적한다."""
+    if not system_prompt or system_prompt.strip() == correction.default_prompt():
+        return correction.PROMPT_VERSION
+    return "prompt-custom-" + hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()[:8]
+
+
+def handle(request: dict, terms: list[str], correct_fn=None, system_prompt: str | None = None) -> dict:
     """terms: --glossary 파일의 용어. 요청의 payload.terms와 합친다 (파일 용어 먼저, 중복 제거)."""
-    correct_fn = correct_fn or correction.correct
+    if correct_fn is None:
+        correct_fn = functools.partial(correction.correct, system_prompt=system_prompt)
     try:
         segments, request_terms = validate(request)
     except RequestError as e:
@@ -148,7 +178,11 @@ def handle(request: dict, terms: list[str], correct_fn=None) -> dict:
 
     log.info("요청 %s: 구간 %d개, 용어 %d개", request["request_id"], len(segments), len(terms))
     try:
-        outcomes = [correct_segment(request["transcript_id"], s, terms, correct_fn) for s in segments]
+        outcomes = []
+        report_progress(0, len(segments))
+        for s in segments:
+            outcomes.append(correct_segment(request["transcript_id"], s, terms, correct_fn))
+            report_progress(len(outcomes), len(segments))
     except openai.APIConnectionError:
         log.exception("올라마 연결 실패")
         return error_response(request, "MODEL_UNAVAILABLE",
@@ -157,7 +191,7 @@ def handle(request: dict, terms: list[str], correct_fn=None) -> dict:
     return {
         **envelope(request),
         "status": "success",
-        "producer": {"model_version": correction.MODEL_VERSION, "config_version": correction.PROMPT_VERSION},
+        "producer": {"model_version": correction.MODEL_VERSION, "config_version": prompt_version(system_prompt)},
         "payload": {"outcomes": outcomes},
     }
 
@@ -171,7 +205,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="STT 검토 구간 교정 (subprocess v1.0)")
     parser.add_argument("--glossary", help="용어 목록 파일 (UTF-8, 한 줄에 하나)")
     parser.add_argument("--warmup", action="store_true", help="모델만 메모리에 올리고 종료 (stdout 출력 없음)")
+    parser.add_argument("--prompt-file", help="지시문 파일 (UTF-8). 없거나 비어 있으면 기본 지시문")
     args = parser.parse_args()
+
 
     if args.warmup:
         try:
@@ -193,7 +229,15 @@ def main() -> int:
             response = error_response(request if isinstance(request, dict) else {},
                                       "GLOSSARY_UNAVAILABLE", f"용어 목록 파일을 읽을 수 없습니다: {e}")
         else:
-            response = handle(request, terms)
+            try:
+                system_prompt = load_prompt(args.prompt_file)
+            except (OSError, UnicodeDecodeError) as e:
+                response = error_response(request if isinstance(request, dict) else {},
+                                          "PROMPT_UNAVAILABLE", f"지시문 파일을 읽을 수 없습니다: {e}")
+            else:
+                if system_prompt:
+                    log.info("편집한 지시문 사용 (%s)", prompt_version(system_prompt))
+                response = handle(request, terms, system_prompt=system_prompt)
 
     json.dump(response, sys.stdout, ensure_ascii=False)
     sys.stdout.flush()

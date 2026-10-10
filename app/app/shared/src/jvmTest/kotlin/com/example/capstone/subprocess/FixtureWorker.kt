@@ -33,6 +33,7 @@ object FixtureWorker {
             "invalid-utf8" -> { System.out.write(byteArrayOf(0xc3.toByte(), 0x28)); return }
             "stdout-flood" -> { repeat(100) { print("x".repeat(8192)) }; return }
             "stderr-flood" -> repeat(256) { System.err.print("로그 ".repeat(4096)) }
+            "progress" -> (0..2).forEach { System.err.print("@@progress {\"stage\": \"correct\", \"done\": $it, \"total\": 2}\r\n") }
         }
         val payload = when (operation) {
             "transcribe" -> {

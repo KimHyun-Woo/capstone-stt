@@ -144,6 +144,40 @@ class OutcomeTest(unittest.TestCase):
                 self.assertEqual(r["request_id"], REQUEST["request_id"])
 
 
+class PromptFileTest(unittest.TestCase):
+    """지시문은 prompts/default.txt, 앱이 편집한 사본은 --prompt-file."""
+
+    def test_default_prompt_comes_from_file(self):
+        import correction
+        self.assertTrue(correction.default_prompt().startswith("너는 음성 인식(STT) 결과의 오류를 고치는 교정기다."))
+        self.assertEqual(main.prompt_version(None), correction.PROMPT_VERSION)
+        self.assertEqual(main.prompt_version(correction.default_prompt() + "\n"), correction.PROMPT_VERSION)
+
+    def test_edited_prompt_is_used_and_versioned_by_content(self):
+        import correction
+        seen = []
+        original = correction.call_llm
+        correction.call_llm = lambda messages: seen.append(messages) or "FeFET 소자의 특성을 설명합니다."
+        try:
+            r = main.handle(REQUEST, ["FeFET"], system_prompt="고유명사만 고친다.")
+        finally:
+            correction.call_llm = original
+        self.assertTrue(seen[0][0]["content"].startswith("고유명사만 고친다.\n\n[용어 목록]\nFeFET"))
+        self.assertRegex(r["producer"]["config_version"], r"^prompt-custom-[0-9a-f]{8}$")
+
+    def test_load_prompt_missing_or_blank_means_default(self):
+        import tempfile
+        self.assertIsNone(main.load_prompt(None))
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(main.load_prompt(str(Path(d) / "없음.txt")))
+            blank = Path(d) / "blank.txt"
+            blank.write_text("  \n", encoding="utf-8")
+            self.assertIsNone(main.load_prompt(str(blank)))
+            edited = Path(d) / "edited.txt"
+            edited.write_bytes("﻿새 지시문\n".encode("utf-8"))
+            self.assertEqual(main.load_prompt(str(edited)), "새 지시문")
+
+
 class ProcessTest(unittest.TestCase):
     def test_stdin_stdout_contract(self):
         """stdout에는 JSON 하나만, 한글 경로/문장도 UTF-8로, 종료 코드 0."""

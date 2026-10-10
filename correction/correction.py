@@ -1,9 +1,11 @@
 """교정 로직. LLM 호출은 call_llm() 한 곳에서만 한다.
 
-main.py(앱 연동 껍데기)는 correct()만 부른다. 프롬프트를 바꾸면 PROMPT_VERSION도 올린다.
+main.py(앱 연동 껍데기)는 correct()만 부른다. 기본 지시문은 prompts/default.txt, 바꾸면 PROMPT_VERSION도 올린다.
 → 응답의 config_version에 들어가서, 어떤 프롬프트로 만든 결과인지 추적할 수 있다.
 """
+import functools
 import logging
+from pathlib import Path
 
 from openai import OpenAI
 
@@ -19,25 +21,16 @@ REQUEST_TIMEOUT_SEC = 60
 
 log = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """너는 음성 인식(STT) 결과의 오류를 고치는 교정기다.
+# 지시문(자연어 프롬프트)은 코드에 두지 않고 파일로 둔다. 앱 사용자는 자기 사본(--prompt-file)을 편집한다.
+# 기본 지시문을 바꾸면 PROMPT_VERSION도 올린다 (기본 지시문이 아닌 것은 main.py가 내용 해시로 구분).
+DEFAULT_PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "default.txt"
 
-[입력]
-- 교정할 문장: STT가 받아적은 문장. 발음이 비슷한 다른 말로 잘못 적힌 부분이 있을 수 있다.
-- 앞 문장, 뒤 문장: 문맥 참고용이다. 고치거나 출력하지 않는다.
-- 용어 목록: 이 녹음에 나오는 전문용어와 고유명사의 올바른 표기.
 
-[할 일]
-교정할 문장에서 STT 오류로 보이는 단어만 올바른 단어로 바꿔서 문장 전체를 출력한다.
-발음이 비슷한 말이 용어 목록에 있으면 용어 목록의 표기로 바꾼다.
-단어를 바꾸기만 하고, 빼거나 새로 넣지 않는다. 나머지 부분은 한 글자도 바꾸지 않고 그대로 옮긴다.
+@functools.lru_cache(maxsize=1)
+def default_prompt() -> str:
+    """기본 지시문 (prompts/default.txt)."""
+    return DEFAULT_PROMPT_FILE.read_text(encoding="utf-8-sig").strip()
 
-[규칙]
-- 교정한 문장 한 줄만 출력한다. 설명, 따옴표, "교정:" 같은 머리말을 붙이지 않는다.
-- 고칠 곳이 없으면 교정할 문장을 그대로 출력한다.
-- 말투, 어미, 문장 구조는 바꾸지 않는다.
-- "어", "음", "그", "이제", "네" 같은 군말은 실제로 한 말이므로 오류가 아니다. 지우지 않는다.
-- 문장부호를 추가하거나 빼지 않는다.
-- 확신이 없으면 고치지 않는다."""
 
 _client = OpenAI(
     base_url="http://localhost:11434/v1",
@@ -59,12 +52,13 @@ def call_llm(messages: list[dict]) -> str:
 
 
 def correct(text: str, context_before: str | None, context_after: str | None,
-            terms: list[str]) -> str:
+            terms: list[str], system_prompt: str | None = None) -> str:
     """검토 구간 하나를 교정해서 완성된 문장을 돌려준다.
 
     - text: STT 원문 (검토 대상 구간)
     - context_before / context_after: 앞뒤 한 문장. 첫/마지막 구간이면 None
     - terms: 용어 목록 (--glossary 파일). 없으면 빈 리스트
+    - system_prompt: 지시문을 바꿀 때 (앱에서 사용자가 편집, main.py --prompt-file). None이면 기본 지시문(prompts/default.txt)
     - 반환: 교정된 문장. 고칠 게 없으면 text를 그대로 돌려준다 → main.py가 unchanged로 처리
 
     속도 메모 (connect_test.py 측정):
@@ -72,7 +66,7 @@ def correct(text: str, context_before: str | None, context_after: str | None,
     용어 30개(+126토큰)를 넣어도 첫 요청만 느리고 이후는 용어 없을 때와 같은 약 1.3초였다.
     → 매번 같은 내용(지시문, 용어 목록)은 앞에, 매번 바뀌는 내용(문맥, 원문)은 뒤에 둘 것.
     """
-    system = SYSTEM_PROMPT
+    system = system_prompt or default_prompt()
     if terms:
         system += "\n\n[용어 목록]\n" + ", ".join(terms)
     user = (f"앞 문장: {context_before or '(없음)'}\n"
