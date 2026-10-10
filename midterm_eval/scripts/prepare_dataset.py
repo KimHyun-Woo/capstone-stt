@@ -37,6 +37,7 @@ END_KEYS = ("end", "end_time", "endTime")
 TERM_KEYS = ("term", "terms")
 ENV_KEYS = ("environment", "env")
 NUMBER_KEYS = ("hangeulToNumber", "hangeul_to_number", "numbers")
+ENGLISH_KEYS = ("hangeulToEnglish", "hangeul_to_english")
 DOMAIN_KEYS = ("category", "domain", "분야")
 PROGRAM_KEYS = ("program", "programName", "title")
 SAFE_VALUE_KEYS = {k.lower() for k in (*ENV_KEYS, *DOMAIN_KEYS, "program", "publisher", "gender", "age", "role",
@@ -97,19 +98,32 @@ def strings_in(obj, prefer=("term", "word", "text", "value", "form")):
     return []
 
 
-def number_pairs(obj):
-    """hangeulToNumber 류 필드 → [(숫자 표기, 한글 읽기)]. 구조를 모르면 키 이름으로 짐작."""
+HANGUL_ONLY = re.compile(r"^[가-힣\s.,·]+$")
+DIGIT_RE, LATIN_RE = re.compile(r"\d"), re.compile(r"[A-Za-z]")
+
+
+def mapping_pairs(obj, marker):
+    """hangeulToNumber·hangeulToEnglish 같은 표기 대응 → [(숫자/영문 표기, 한글 읽기)].
+
+    키 이름에 기대지 않고 내용으로 판단한다: marker(숫자 또는 영문)가 든 문자열 = 표기, 한글만 있는 문자열 = 읽기.
+    """
     pairs = []
     items = obj if isinstance(obj, list) else [obj] if isinstance(obj, dict) else []
     for it in items:
-        if not isinstance(it, dict):
-            continue
-        num = next((v for k, v in it.items() if "num" in k.lower() and isinstance(v, str)), None)
-        han = next((v for k, v in it.items() if ("hangeul" in k.lower() or "han" in k.lower() or "kor" in k.lower())
-                    and isinstance(v, str) and v != num), None)
-        if num and han:
-            pairs.append((num, han))
+        values = [v for v in (it.values() if isinstance(it, dict) else it if isinstance(it, list) else []) if isinstance(v, str)]
+        form = next((v for v in values if marker.search(v)), None)
+        han = next((v for v in values if v != form and HANGUL_ONLY.match(v.strip() or "x")), None)
+        if form and han:
+            pairs.append((form.strip(), han.strip()))
     return pairs
+
+
+def number_pairs(obj):
+    return mapping_pairs(obj, DIGIT_RE)
+
+
+def english_pairs(obj):
+    return mapping_pairs(obj, LATIN_RE)
 
 
 def to_seconds(v):
@@ -182,6 +196,7 @@ def inspect(root, n_files):
         print("\n".join(schema(read_json(l))))
     stats = Counter()
     durs, envs, domains = [], Counter(), Counter()
+    samples = {}  # 비어 있지 않은 term / hangeulToNumber / hangeulToEnglish 항목 하나씩 (구조만 출력)
     for l in labels[:n_files]:
         data = read_json(l)
         lists = utterance_lists(data)
@@ -199,6 +214,23 @@ def inspect(root, n_files):
             stats["deidentified"] += bool(DEIDENT_RE.search(text))
             stats["with_term"] += bool(strings_in(pick(u, TERM_KEYS)))
             stats["with_number_map"] += bool(pick(u, NUMBER_KEYS))
+            terms = strings_in(pick(u, TERM_KEYS))
+            stats["term_strings"] += len(terms)
+            stats["term_chars"] += sum(len(t) for t in terms)
+            stats["number_pairs"] += len(number_pairs(pick(u, NUMBER_KEYS)))
+            stats["with_english_map"] += bool(pick(u, ENGLISH_KEYS))
+            stats["english_pairs"] += len(english_pairs(pick(u, ENGLISH_KEYS)))
+            ref = pick(u, REF_KEYS)
+            if isinstance(ref, str):
+                stats["ref_has_digit"] += bool(DIGIT_RE.search(ref))
+                stats["ref_has_latin"] += bool(LATIN_RE.search(ref))
+            form = pick(u, FORM_KEYS)
+            if isinstance(form, str):
+                stats["form_has_dual"] += bool(DUAL_RE.search(form))
+            for name, keys in (("term", TERM_KEYS), ("hangeulToNumber", NUMBER_KEYS), ("hangeulToEnglish", ENGLISH_KEYS)):
+                v = pick(u, keys)
+                if v and name not in samples:
+                    samples[name] = v
             stats["has_original_form"] += pick(u, REF_KEYS) is not None
             envs[str(pick(u, ENV_KEYS) or file_env or "?")] += 1
     if durs:
@@ -208,6 +240,13 @@ def inspect(root, n_files):
               f"총 {sum(durs) / 3600:.2f}시간")
         print(f"original_form 있음 {stats['has_original_form']}, 비식별 토큰 {stats['deidentified']}, "
               f"전문용어 표시 {stats['with_term']}, 숫자 사전 {stats['with_number_map']}")
+        print(f"전문용어 문자열 추출 {stats['term_strings']}개 (평균 {stats['term_chars'] / max(stats['term_strings'], 1):.1f}자), "
+              f"숫자 대응 추출 {stats['number_pairs']}쌍, 영문 사전 있는 발화 {stats['with_english_map']} / 추출 {stats['english_pairs']}쌍")
+        print(f"정답(original_form)에 숫자 있음 {stats['ref_has_digit']}, 영문 있음 {stats['ref_has_latin']}, "
+              f"form에 이중전사 (..)/(..) 있음 {stats['form_has_dual']}")
+        for name, v in samples.items():
+            print(f"[{name} 항목 구조 예시 — 값은 길이만]")
+            print("\n".join(schema(v, 1)))
         print("도메인(파일 수):", dict(domains.most_common(10)))
         print("environment:", dict(envs.most_common(10)))
     else:
@@ -247,7 +286,7 @@ def collect(root, min_seconds):
             rows.append({"audio": audio, "start": start, "end": end, "ref": ref, "domain": domain, "program": program,
                          "environment": str(pick(u, ENV_KEYS) or file_env or ""),
                          "terms": sorted(set(t.strip() for t in strings_in(pick(u, TERM_KEYS)) if t.strip())),
-                         "number_map": number_pairs(pick(u, NUMBER_KEYS))})
+                         "number_map": number_pairs(pick(u, NUMBER_KEYS)) + english_pairs(pick(u, ENGLISH_KEYS))})
     return rows, excluded
 
 

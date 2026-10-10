@@ -69,10 +69,10 @@ notepad inspect.txt
 ## 3. 평가 클립 만들기 (몇 분)
 
 ```powershell
-& $py midterm_eval\scripts\prepare_dataset.py --root D:\aihub\71314\Validation --group-seconds 60 --target-minutes 45 --term-ratio 0.3
+& $py midterm_eval\scripts\prepare_dataset.py --root D:\aihub\71314\Validation --group-seconds 30 --target-minutes 45 --term-ratio 0.3
 ```
 
-- `--group-seconds 60`: 같은 방송의 연속 발화를 60초까지 묶는다 (권장). 발화 하나씩 쓰면(0) 저신뢰 구간이 항상 100%가 되어 비용 비교가 무의미해짐
+- `--group-seconds 30`: 같은 방송의 연속 발화를 30초까지 묶는다 (권장, 약 90클립). 발화 중앙값이 약 5초라 발화 하나씩 쓰면(0) STT 구간이 1개 → 저신뢰 구간이 항상 100%가 되어 비용 비교가 무의미해짐
 - 화면에 나오는 집계(클립 수, 총 분량, 도메인·잡음 분포, 제외 개수)를 Claude에게 공유
 - 결과: `midterm_eval\data\clips\*.wav`, `midterm_eval\data\samples.csv` (커밋되지 않음)
 
