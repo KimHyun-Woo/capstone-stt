@@ -30,7 +30,9 @@ py -3.13 -m venv .venv-eval
 .\.venv-eval\Scripts\python.exe -m pip install -r midterm_eval\requirements.txt
 
 # (NVIDIA GPU가 있을 때만) CUDA용 torch로 교체
+#   RTX 20 시리즈 이상: cu128 / GTX 10 시리즈(Pascal, 예: 1060)·900 시리즈: 반드시 cu126 (torch 2.11 기준, cu128·기본 CUDA 13 빌드는 미지원)
 .\.venv-eval\Scripts\python.exe -m pip install --upgrade torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+.\.venv-eval\Scripts\python.exe -m pip install --upgrade torch==2.11.0 --index-url https://download.pytorch.org/whl/cu126   # GTX 1060 등
 
 # 교정 모델 (약 4.6GB)
 ollama pull hf.co/ggml-org/gemma-4-E4B-it-GGUF:Q4_0
