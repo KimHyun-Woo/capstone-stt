@@ -50,3 +50,4 @@ midterm_eval/data/prep_stats.json
 
 # 설치 기록 (setup.bat)
 setup.log
+*.xlsx.inspect.ndjson

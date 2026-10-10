@@ -275,9 +275,9 @@ const ATTRIBUTION = "본 결과는 한국지능정보사회진흥원(NIA) AI 허
     card(s, x, 1.25, 4.4, 3.35);
     s.addText(label, { x: x + 0.2, y: 1.35, w: 4.0, h: 0.35, fontSize: 14, bold: true, color, margin: 0, isTextBox: true });
     const body = e ? [
-      { text: "정답(앞부분)  ", options: { bold: true } }, { text: e.ref, options: { breakLine: true } },
-      { text: "STT 구간  ", options: { bold: true } }, { text: e.stt, options: { breakLine: true } },
-      { text: "교정  ", options: { bold: true } }, { text: e.corrected },
+      { text: "샘플  ", options: { bold: true } }, { text: e.id, options: { breakLine: true } },
+      { text: "글자 편집 수  ", options: { bold: true } }, { text: String(e.edits), options: { breakLine: true } },
+      { text: "전사 원문은 공유 자료에서 생략" },
     ] : [{ text: HAS ? "해당하는 샘플 없음" : "측정 후 '오류 사례' 시트에서 자동으로 채움 (TBD)" }];
     s.addText(body, { x: x + 0.2, y: 1.8, w: 4.0, h: 2.7, fontSize: 12, color: HEX.dk1, valign: "top", paraSpaceAfter: 6, margin: 0, isTextBox: true, fit: "shrink" });
   };

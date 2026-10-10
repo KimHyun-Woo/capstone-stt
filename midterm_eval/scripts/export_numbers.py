@@ -28,6 +28,7 @@ def fmt(value, kind):
         "pct": f"{value * 100:.1f}%",
         "pct2": f"{value * 100:.2f}%",
         "pctp": f"{value * 100:+.1f}%p",
+        "pctp2": f"{value * 100:+.2f}%p",
         "pct0": f"{value * 100:.0f}%",
         "won": f"{value:,.0f}원",
         "won1": f"{value:,.1f}원",
@@ -58,7 +59,7 @@ def main():
 
     summary_items = [
         ("n_samples", "샘플 수", "int"), ("audio_min", "총 오디오 길이", "min"),
-        ("cer_before", "CER 교정 전", "pct"), ("cer_after", "CER 교정 후", "pct"), ("cer_delta", "CER 변화", "pctp"),
+        ("cer_before", "CER 교정 전", "pct2"), ("cer_after", "CER 교정 후", "pct2"), ("cer_delta", "CER 변화", "pctp2"),
         ("cer_ns_before", "띄어쓰기 무시 CER 교정 전", "pct"), ("cer_ns_after", "띄어쓰기 무시 CER 교정 후", "pct"),
         ("wer", "WER 교정 전 / 후", "num"),
         ("improved", "교정 개선 샘플 비율", "pct0"), ("same", "교정 동일 샘플 비율", "pct0"), ("worse", "교정 악화 샘플 비율", "pct0"),
@@ -121,18 +122,19 @@ def main():
     put("clova_need", cost, find_row(cost, 1, "시나리오 월 사용량"), 2, "int", "시나리오 월 사용(분)")
     put("clova_over", cost, find_row(cost, 1, "무료 초과분"), 2, "int", "클로바노트 무료 초과(분)")
 
-    # 오류 사례 (결론형/분석형 슬라이드용 — 텍스트)
+    put("failed", sm, 40, 2, "int", "교정 실패 구간 (넓게)")
+    put("failed_utt", sm, 40, 3, "int", "교정 실패 구간 (발화만)")
+    put("processing", sm, 41, 2, "sec", "순수 처리 시간 (넓게)")
+    put("processing_utt", sm, 41, 3, "sec", "순수 처리 시간 (발화만)")
+    # 공유 발표에는 오류 사례의 원문을 포함하지 않는다.
     cases = wb["오류 사례"]
     examples = {"개선": [], "악화": []}
     for r in range(3, cases.max_row + 1):
         kind, cid = cases.cell(r, 1).value, cases.cell(r, 2).value
-        if kind in examples and cases.cell(r, 6).value:
-            # 발표용 예시는 짧게 (데이터 이용정책: 슬라이드당 1~2문장). 바뀐 구간 하나 + 정답 앞부분만
-            cut = lambda t, n=60: (t or "") if len(t or "") <= n else (t[:n] + "…")
-            first_change = (cases.cell(r, 9).value or "").split("\n")[0]
-            before, _, after = first_change.partition(" → ")
-            examples[kind].append({"id": cid, "edits": cases.cell(r, 3).value, "ref": cut(cases.cell(r, 6).value),
-                                   "stt": cut(before or cases.cell(r, 7).value), "corrected": cut(after or cases.cell(r, 8).value),
+        if kind in examples and cases.cell(r, 2).value:
+            # 집계·사례 지표만 내보내고 정답/STT/교정 원문은 읽지 않는다.
+            examples[kind].append({"id": cid, "edits": cases.cell(r, 3).value,
+                                   "cer_before": cases.cell(r, 4).value, "cer_after": cases.cell(r, 5).value,
                                    "sheet_ref": f"오류 사례!A{r}"})
     out["examples"] = examples
     has = lambda k: isinstance(out[k]["value"], (int, float))

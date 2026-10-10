@@ -1,5 +1,7 @@
 # 측정 인계 — RTX 4060 PC에서 이어서 하기
 
+> **현재 PC 최신 상태 (2026-10-11)**: RTX 4060 Ti에서 설치·클립 준비·wide/utterance 각 46개 측정 및 결과 시트·차트·PPT·발표자 메모·숫자 대조 완료. 직접 녹음한 Test01.wav로 **앱 전사·교정·사용자 검토·JSON 저장 확인**, 최신 TXT와 시연 화면의 PPT 반영까지 완료. 다음은 **PowerPoint 실제 재생 확인과 발표 연습**. 아래 설치·측정 절차는 다른 PC 준비용이며 현재 PC에서는 반복할 필요 없음. 최신 집계는 [PROGRESS.md](PROGRESS.md), 산출물 재생성은 [ARTIFACTS.md](ARTIFACTS.md), 시연은 [DEMO.md](deliverables/demo/DEMO.md) 참고.
+
 - 작성: 2026-10-10 밤 · 중간발표 **2026-10-16**
 - 대상: 측정을 맡은 팀원 (RTX 4060 PC). 저장소 `KimHyun-Woo/capstone-stt`, 브랜치 **`integration/midterm`**
 - 함께 볼 문서: [`PROGRESS.md`](PROGRESS.md) (전체 진행·결정 기록), [`midterm-eval-plan.md`](midterm-eval-plan.md) (작업 지시서), [`LOCAL_RUN.md`](LOCAL_RUN.md) (명령 상세)
@@ -11,6 +13,8 @@
 ---
 
 ## 지금 어디까지 왔나 (한 줄씩)
+
+아래 표는 최초 인계 시점의 상태이며 현재 PC의 완료 상태는 위 안내와 PROGRESS.md를 우선한다.
 
 | 항목 | 상태 |
 |---|---|

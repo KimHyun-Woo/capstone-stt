@@ -186,9 +186,10 @@ def main():
     args.out = args.out or HERE.parent / "results" / f"raw_{args.condition}.jsonl"
 
     import correction
-    terms = []
+    glossary_terms = []
     if args.glossary:  # correction/main.py load_terms()와 같은 규칙
-        terms = [l.strip() for l in open(args.glossary, encoding="utf-8-sig") if l.strip() and not l.lstrip().startswith("#")]
+        with open(args.glossary, encoding="utf-8-sig") as glossary_file:
+            glossary_terms = [l.strip() for l in glossary_file if l.strip() and not l.lstrip().startswith("#")]
 
     with open(args.manifest, encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
@@ -248,7 +249,7 @@ def main():
             before = texts[i - 1] if i > 0 else None
             after = texts[i + 1] if i + 1 < len(texts) else None
             try:
-                fixed = (correction.correct(texts[i], before, after, terms) or "").strip()
+                fixed = (correction.correct(texts[i], before, after, glossary_terms) or "").strip()
             except Exception as e:  # 앱과 같게: 실패 구간은 원문 유지
                 failures.append({"segment_id": segs[i]["segment_id"], "error": str(e)[:300]})
                 continue

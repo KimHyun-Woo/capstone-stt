@@ -8,11 +8,16 @@
 import argparse
 from pathlib import Path
 
-import koreanize_matplotlib  # noqa: F401  (NanumGothic 등록)
+try:
+    import koreanize_matplotlib  # noqa: F401
+except ImportError:
+    pass  # Windows에서는 아래 맑은 고딕 사용
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+plt.rcParams['font.family'] = 'Malgun Gothic'
+plt.rcParams['axes.unicode_minus'] = False
 from openpyxl import load_workbook  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -54,7 +59,7 @@ def chart_cer(s, out):
         vals = [s[k[idx]] * 100 for k in keys]
         bars = ax.bar([i + off for i in x], vals, w, color=color, label=label)
         for b, v in zip(bars, vals):
-            ax.text(b.get_x() + b.get_width() / 2, v, f"{v:.1f}%", ha="center", va="bottom", fontsize=11, color=INK)
+            ax.text(b.get_x() + b.get_width() / 2, v, f"{v:.2f}%", ha="center", va="bottom", fontsize=11, color=INK)
     ax.set_xticks(list(x), [k[0] for k in keys])
     ax.set_ylabel("오류율 (%)", color=INK2)
     style(ax, "교정 전·후 글자 오류율 (전체 기준)")
@@ -111,7 +116,9 @@ def chart_cost(wb, out):
             r += 1
             while ws.cell(r, 1).value and ws.cell(r, 2).value:
                 svc, mode, cost = ws.cell(r, 1).value, ws.cell(r, 2).value, ws.cell(r, 6).value
-                rows.append((f"{svc} {mode.split(' (')[0]}", cost, BLUE))
+                level = str(ws.cell(r, 10).value or '')
+                if '공식 페이지 확인' in level:
+                    rows.append((f"{svc} {mode.split(' (')[0]}", cost, BLUE))
                 r += 1
             break
     for r in range(1, ws.max_row + 1):
@@ -137,7 +144,7 @@ def chart_cost(wb, out):
     style(ax, "오디오 1시간 전사 비용 비교")
     ax.grid(axis="y", visible=False)
     ax.grid(axis="x", color=GRID, linewidth=0.8)
-    fig.text(0.01, 0.01, "클라우드: 공개 단가 추정 (2026-10-10 조사, 환율 1,340원/USD). 로컬: 전기요금만, 하드웨어 구매비 제외",
+    fig.text(0.01, 0.01, f"공식 확인 단가만 표시 · 환율 {ws['B6'].value:,.0f}원/USD, PC {ws['B13'].value:.0f}W 가정 · 전기요금만 · 서비스 간 품질 비교 없음",
              fontsize=8.5, color=INK2)
     fig.tight_layout(rect=(0, 0.04, 1, 1))
     fig.savefig(out)

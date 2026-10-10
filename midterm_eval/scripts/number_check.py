@@ -20,6 +20,7 @@ from export_numbers import fmt  # noqa: E402
 
 # 결과 시트 값이 아닌 숫자 — 이유를 붙여 허용 (측정값·단가가 아님)
 NON_MEASURE = [
+    (r"Test01", "사용자가 직접 녹음한 시연 파일 이름 (demo/DEMO.md)"),
     (r"Gemma 4 E4B|E4B|gemma4", "모델 이름"), (r"large-v3", "모델 이름"), (r"gpt-4o", "모델 이름"),
     (r"V2", "API 버전 이름"), (r"10/1[46]", "팀 일정 (README 일정표)"), (r"\b5조\b", "팀 이름"),
     (r"1시간", "비용 기준 단위 정의"), (r"RTF(가)? 1(보다|일 때| =|\b)", "RTF 정의 (실시간 기준선)"), (r"실시간\(RTF 1\)", "RTF 정의"),
@@ -28,6 +29,9 @@ NON_MEASURE = [
     (r"--nll-threshold", "옵션 이름"), (r"월 ?\d+ ?시간 녹음", "시나리오 설명 (월 사용량 셀)"),
     (r"01_repo_status", "파일 이름"), (r"5조입니다", "팀 이름"), (r"\(1회\)", "설명 (모델 로딩은 1회)"),
     (r"1보다", "RTF 정의 (실시간 기준선)"), (r"슬라이드 \d", "슬라이드 번호 언급"), (r"2차 출처", "출처 등급 표기"),
+    (r"RTX 4060 Ti|8GB", "측정 장비 사양 (환경·가정·출처!B8 확인)"),
+    (r"float32", "측정 정밀도 설정 (환경·가정·출처!B12 확인)"),
+    (r"(?:요약|비용 분석|환경·가정·출처)![A-Z]+\d+", "숫자의 출처 셀 주소"),
 ]
 
 
@@ -66,7 +70,7 @@ def main():
         in_notes = disp != "TBD" and has(md_notes)
         if disp == "TBD":
             # TBD는 문자열로 위치를 찾을 수 없으므로 라벨 기준으로 사용처 표시하지 않음
-            pass
+            continue
         elif not on_slides and not in_notes:
             continue
         sheet, cell = item["ref"].split("!")
@@ -109,7 +113,7 @@ def main():
             lines.append(f"| {where} | …{ctx}… | {reason or '**확인 필요**'} |")
     lines += ["", "## 3. 요약", "",
               f"- 결과 시트 숫자 {len(rows)}개 대조, 불일치 {sum(r[6] != '일치' for r in rows)}개",
-              f"- TBD로 남은 항목 {len(tbd)}개: " + ", ".join(r[0] for r in tbd),
+              f"- TBD로 남은 항목 {len(tbd)}개" + (": " + ", ".join(r[0] for r in tbd) if tbd else ""),
               f"- 분류되지 않은 숫자 {len(unexplained)}개" + ("" if not unexplained else " — 위 표의 '확인 필요' 행"), ""]
     out = EVAL / "deliverables" / "number_check.md"
     out.write_text("\n".join(lines), encoding="utf-8")
