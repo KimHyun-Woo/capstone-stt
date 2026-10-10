@@ -164,6 +164,25 @@ cd app
 - GPU 없는 노트북(스모크 테스트 기준)은 녹음 길이의 약 5배 시간이 걸린다: 1분 → 약 5분, 1시간 → 약 4.5~5.5시간 (작업당 제한 시간 기본 8시간)
 - 측정(`run_eval`)이 돌고 있을 때는 앱을 같이 돌리지 않는다 (CPU를 나눠 써서 측정 속도가 느리게 기록됨)
 
+## 9. 다른 PC(GPU)에서 측정하기 — 예: GTX 1060 3GB 데스크톱
+
+클립은 노트북에서 이미 만들었으니 **`midterm_eval\data` 폴더만** 옮기면 된다 (원본 14GB는 필요 없음).
+
+1. GPU PC 준비 (0단계와 같고, 아래만 다름)
+   - NVIDIA 드라이버를 최신으로 업데이트
+   - torch는 **cu126** 빌드 (GTX 10 시리즈는 cu128·기본 빌드 미지원):
+     `.\.venv-eval\Scripts\python.exe -m pip install --upgrade torch==2.11.0 --index-url https://download.pytorch.org/whl/cu126`
+   - 확인: `.\.venv-eval\Scripts\python.exe -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"` → `True`와 GPU 이름
+   - ffmpeg·7-Zip은 필요 없음 (클립이 이미 WAV)
+2. 노트북의 `C:\aihub\capstone-stt\midterm_eval\data` 폴더를 **USB나 집 안 네트워크 공유**로 GPU PC의 같은 위치에 복사
+   - 클라우드 드라이브(구글 드라이브 등)·메신저로 보내지 않는다 (AI Hub 이용정책: 승인자 본인 PC 사이 이동만)
+3. 시간 확인용 3개: `& $py run_eval.py --condition wide --limit 3 --out ..\results\raw_gpu_test.jsonl`
+   - VRAM 6GB 미만이면 음성인식 모델이 자동으로 float16으로 올라간다 (`results\env.json`의 `stt_dtype`로 확인)
+4. 전체: `& $py run_eval.py --condition wide` → `& $py run_eval.py --condition utterance`
+5. 6~7단계 (결과 시트 → PPT → push)
+
+노트북에서 잰 파일럿(`raw_pilot_wide.jsonl`)은 "GPU 없는 노트북" 비교 자료로 따로 보관한다.
+
 ## 막히면
 
 에러 메시지 마지막 10~20줄을 Claude에게 붙여 넣는다. 데이터 원문이 섞여 있으면 그 부분은 지우고 보낸다.

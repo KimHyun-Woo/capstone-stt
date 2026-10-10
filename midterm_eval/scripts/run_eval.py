@@ -34,15 +34,6 @@ from normalize import normalize  # noqa: E402
 import contract  # noqa: E402
 
 
-def load_stt_module():
-    """speech2text/main.py와 correction/main.py가 둘 다 'main'이라 이름을 바꿔 불러온다."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("stt_main", ROOT / "speech2text" / "main.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 # ---------- 리소스 측정 ----------
 class Monitor(threading.Thread):
     """0.2초마다 RAM(이 프로세스 = STT, 올라마 프로세스들 = LLM)과 GPU 사용량을 기록. 단계별 피크를 남긴다."""
@@ -96,40 +87,8 @@ def _which(cmd):
     return which(cmd) is not None
 
 
-# ---------- STT (팀 코드 재사용) ----------
-class Stt:
-    def __init__(self, model_name, language="ko"):
-        import torch
-        stt_main = load_stt_module()
-        from transformers import WhisperForConditionalGeneration, WhisperProcessor
-        self.m, self.torch, self.language = stt_main, torch, language
-        torch.set_num_threads(int(os.environ.get("STT_THREADS", "4")))  # 팀 코드 transcribe()와 같은 기본값 4
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        t = time.perf_counter()
-        self.processor = WhisperProcessor.from_pretrained(model_name)
-        self.model = WhisperForConditionalGeneration.from_pretrained(
-            model_name, dtype=torch.float32, attn_implementation="eager").to(self.device).eval()
-        self.pieces = self.m.token_bytes(self.processor.tokenizer)
-        self.load_seconds = time.perf_counter() - t
-        self.model_name = model_name
-
-    def transcribe(self, wav):
-        """speech2text/main.py transcribe()와 같은 처리 (completer 없이 word_top_n=1)."""
-        import numpy as np
-        audio = self.m.read_wav(Path(wav))
-        segments = []
-        language = self.language
-        for index, (start, end) in enumerate(self.m.vad_ranges(audio)):
-            chunk = audio[start:end]
-            text, words, mean = "", [], None
-            if np.any(chunk):
-                text, words, mean, language = self.m.decode_segment(
-                    chunk, self.processor, self.model, language, self.device, self.pieces)
-            segments.append({"id": index, "start": start / self.m.RATE, "end": end / self.m.RATE,
-                             "text": text, "nll": mean, "words": words})
-        return self.m.document({"model": self.model_name, "language": language, "sample_rate": self.m.RATE,
-                                "duration_seconds": len(audio) / self.m.RATE,
-                                "max_segment_seconds": self.m.MAX_SECONDS, "word_top_n": 1}, segments)
+# ---------- STT: adapters/stt_runner.py (팀 코드 재사용, 정밀도 자동 선택) ----------
+from stt_runner import Stt  # noqa: E402
 
 
 # ---------- 지표 ----------
@@ -197,7 +156,7 @@ def environment(args, stt, correction):
         "cpu_cores_logical": psutil.cpu_count(), "cpu_cores_physical": psutil.cpu_count(logical=False),
         "ram_gb": round(psutil.virtual_memory().total / 2**30, 1), "gpu": gpu,
         "python": platform.python_version(), "torch": torch.__version__, "transformers": transformers.__version__,
-        "stt_model": stt.model_name, "stt_device": stt.device, "stt_dtype": "float32", "stt_beam": 3,
+        "stt_model": stt.model_name, "stt_device": stt.device, "stt_dtype": stt.dtype_name, "stt_beam": 3,
         "stt_threads": torch.get_num_threads(),
         "stt_model_load_seconds": stt.load_seconds,
         "llm_model": correction.MODEL_NAME, "llm_model_version": correction.MODEL_VERSION,
@@ -218,6 +177,8 @@ def main():
     p.add_argument("--out", type=Path, help="기본: results/raw_<condition>.jsonl")
     p.add_argument("--limit", type=int, help="앞에서 N개만 (파일럿)")
     p.add_argument("--stt-model", default="openai/whisper-large-v3-turbo")
+    p.add_argument("--stt-dtype", choices=("auto", "float32", "float16"), default="auto",
+                   help="auto: VRAM 6GB 미만 GPU면 float16 (예: GTX 1060 3GB), 그 외 float32 (팀 기본)")
     p.add_argument("--glossary")
     p.add_argument("--nll-threshold", type=float)
     args = p.parse_args()
@@ -245,7 +206,7 @@ def main():
     mon = Monitor()
     mon.start()
     mon.stage = "stt_load"
-    stt = Stt(args.stt_model)
+    stt = Stt(args.stt_model, dtype=args.stt_dtype)
     load_peak = mon.take("stt_load")
     mon.stage = "llm_load"
     t = time.perf_counter()

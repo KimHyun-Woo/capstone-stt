@@ -7,15 +7,14 @@ speech2text/main.py(팀 STT 코드)를 그대로 불러 쓰고, 출력만 앱 �
 
 - stdin: UTF-8 JSON 요청 1개 / stdout: JSON 응답 1개 / 로그는 전부 stderr
 - 정상·구조화된 오류 모두 종료 코드 0. 오류에는 Boolean retryable
-- 환경 변수(선택): CAPSTONE_STT_MODEL (Whisper 모델 이름·경로), CAPSTONE_NLL_THRESHOLD (저신뢰 절대 임계값)
+- 환경 변수(선택): CAPSTONE_STT_MODEL (Whisper 모델 이름·경로), CAPSTONE_NLL_THRESHOLD (저신뢰 절대 임계값),
+  STT_DTYPE (auto|float32|float16, 기본 auto), STT_THREADS (CPU 스레드, 기본 4)
 """
 from contextlib import redirect_stdout
-import importlib.util
 import json
 import os
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -29,14 +28,6 @@ OPERATIONS = ("transcribe", "merge")
 
 class RequestError(Exception):
     pass
-
-
-def load_stt():
-    """speech2text/main.py를 'stt_main'으로 불러온다 (correction/main.py와 이름이 겹치지 않게)."""
-    spec = importlib.util.spec_from_file_location("stt_main", ROOT / "speech2text" / "main.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def envelope(request):
@@ -63,11 +54,10 @@ def validate(request):
 
 
 def real_transcribe(audio_path, language):
-    stt = load_stt()
-    args = SimpleNamespace(wav=Path(audio_path), language=language if language in ("ko", "en") else "auto",
-                           model=os.environ.get("CAPSTONE_STT_MODEL", stt.DEFAULT_MODEL), word_top_n=1)
+    """팀 STT를 stt_runner로 실행 (GPU VRAM이 작으면 float16 자동 선택 — STT_DTYPE으로 고정 가능)."""
+    from stt_runner import Stt
     with redirect_stdout(sys.stderr):  # 모델 로딩 메시지가 stdout에 섞이지 않게
-        return stt.transcribe(args)
+        return Stt(language=language).transcribe(audio_path)
 
 
 def handle(request, transcribe_fn=real_transcribe):

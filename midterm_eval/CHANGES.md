@@ -79,3 +79,11 @@
 | `midterm_eval/scripts/run_app_real.ps1` (신규) | 실제 모드 실행 스크립트 | |
 
 **앱 담당 팀원 확인 필요**: Kotlin 변경은 이 작업 환경에서 빌드하지 못했다 (Android·Maven 저장소 차단). PC에서 `app\scripts\desktop.ps1 -Verify`로 컴파일·테스트 확인.
+
+## GPU 정밀도 옵션 (GTX 1060 3GB 대응)
+
+| 파일 | 변경 |
+|---|---|
+| `midterm_eval/adapters/stt_runner.py` (신규) | 팀 STT 함수를 모델 1회 로딩으로 실행. 정밀도 auto: VRAM 6GB 미만 GPU면 float16 (팀 기본 float32 모델 약 3.2GB가 3GB VRAM에 안 들어감) |
+| `scripts/run_eval.py` | 위 실행기 사용, `--stt-dtype`, 환경 기록에 실제 정밀도 |
+| `adapters/b_worker.py` | 앱에서도 같은 실행기 사용 (GPU PC에서 앱 실행 가능) |
