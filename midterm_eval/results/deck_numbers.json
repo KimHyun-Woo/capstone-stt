@@ -1,0 +1,445 @@
+{
+  "n_samples": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B4",
+    "label": "샘플 수"
+  },
+  "audio_min": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B5",
+    "label": "총 오디오 길이"
+  },
+  "cer_before": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B6",
+    "label": "CER 교정 전"
+  },
+  "cer_after": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B7",
+    "label": "CER 교정 후"
+  },
+  "cer_delta": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B8",
+    "label": "CER 변화"
+  },
+  "cer_ns_before": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B9",
+    "label": "띄어쓰기 무시 CER 교정 전"
+  },
+  "cer_ns_after": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B10",
+    "label": "띄어쓰기 무시 CER 교정 후"
+  },
+  "wer": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B11",
+    "label": "WER 교정 전 / 후"
+  },
+  "improved": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B12",
+    "label": "교정 개선 샘플 비율"
+  },
+  "same": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B13",
+    "label": "교정 동일 샘플 비율"
+  },
+  "worse": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B14",
+    "label": "교정 악화 샘플 비율"
+  },
+  "lowconf_time": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B15",
+    "label": "저신뢰 비율 (길이"
+  },
+  "lowconf_seg": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B16",
+    "label": "저신뢰 비율 (구간"
+  },
+  "changed": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B18",
+    "label": "교정 변경 구간"
+  },
+  "rtf_stt": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B19",
+    "label": "RTF STT"
+  },
+  "rtf_llm": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B20",
+    "label": "RTF 교정"
+  },
+  "rtf_total": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B21",
+    "label": "RTF 총 (전체"
+  },
+  "stt_load": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B23",
+    "label": "STT 모델 로딩"
+  },
+  "llm_load": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B24",
+    "label": "LLM 워밍업"
+  },
+  "ram_stt": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B25",
+    "label": "피크 RAM — STT"
+  },
+  "ram_llm": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B26",
+    "label": "피크 RAM — LLM"
+  },
+  "vram_stt": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B27",
+    "label": "피크 VRAM"
+  },
+  "gpu_llm": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B28",
+    "label": "GPU 메모리"
+  },
+  "cost_cloud": {
+    "value": 1286.4,
+    "display": "1,286원",
+    "ref": "요약!B29",
+    "label": "1시간당 비용 — 클라우드"
+  },
+  "cost_local": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B30",
+    "label": "1시간당 비용 — 우리 로컬"
+  },
+  "cost_hybrid": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B31",
+    "label": "1시간당 비용 — 하이브리드"
+  },
+  "save_local": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B32",
+    "label": "절감률 — 로컬"
+  },
+  "save_hybrid": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "요약!B33",
+    "label": "절감률 — 하이브리드"
+  },
+  "review_rule": {
+    "value": "STT low_confidence: 파일(클립) 안 NLL 상위 ceil(N/2) 구간 (speech2text 기본 규칙)",
+    "display": "STT low_confidence: 파일(클립) 안 NLL 상위 ceil(N/2) 구간 (speech2text 기본 규칙)",
+    "ref": "요약!B17",
+    "label": "저신뢰 판정 규칙"
+  },
+  "prov0": {
+    "value": 1286.4,
+    "display": "1,286원",
+    "ref": "비용 분석!F27",
+    "label": "Google Cloud STT V2 Standard (0~50만 분/월) 1시간",
+    "name": "Google Cloud STT V2 Standard (0~50만 분/월)",
+    "level": "공식 페이지 확인"
+  },
+  "prov0_month": {
+    "value": 25728,
+    "display": "25,728원",
+    "ref": "비용 분석!I27",
+    "label": "Google Cloud STT V2 Standard (0~50만 분/월) 월"
+  },
+  "prov0_price": {
+    "value": 0.016,
+    "display": "0.016",
+    "ref": "비용 분석!C27",
+    "label": "Google Cloud STT 단가 USD/분"
+  },
+  "prov1": {
+    "value": 1929.6,
+    "display": "1,930원",
+    "ref": "비용 분석!F28",
+    "label": "AWS Transcribe Standard batch Tier 1 (US) 1시간",
+    "name": "AWS Transcribe Standard batch Tier 1 (US)",
+    "level": "2차 출처(공식 페이지 직접 접속 불가)"
+  },
+  "prov1_month": {
+    "value": 38592,
+    "display": "38,592원",
+    "ref": "비용 분석!I28",
+    "label": "AWS Transcribe Standard batch Tier 1 (US) 월"
+  },
+  "prov1_price": {
+    "value": 0.024,
+    "display": "0.024",
+    "ref": "비용 분석!C28",
+    "label": "AWS Transcribe 단가 USD/분"
+  },
+  "prov2": {
+    "value": 1340,
+    "display": "1,340원",
+    "ref": "비용 분석!F29",
+    "label": "Azure AI Speech Standard real-time 1시간",
+    "name": "Azure AI Speech Standard real-time",
+    "level": "2차 출처"
+  },
+  "prov2_month": {
+    "value": 26800,
+    "display": "26,800원",
+    "ref": "비용 분석!I29",
+    "label": "Azure AI Speech Standard real-time 월"
+  },
+  "prov2_price": {
+    "value": 0.0166666666666667,
+    "display": "0.0166666666666667",
+    "ref": "비용 분석!C29",
+    "label": "Azure AI Speech 단가 USD/분"
+  },
+  "prov3": {
+    "value": 241.2,
+    "display": "241원",
+    "ref": "비용 분석!F30",
+    "label": "Azure AI Speech Standard batch 1시간",
+    "name": "Azure AI Speech Standard batch",
+    "level": "2차 출처"
+  },
+  "prov3_month": {
+    "value": 4824,
+    "display": "4,824원",
+    "ref": "비용 분석!I30",
+    "label": "Azure AI Speech Standard batch 월"
+  },
+  "prov3_price": {
+    "value": 0.003,
+    "display": "0.003",
+    "ref": "비용 분석!C30",
+    "label": "Azure AI Speech 단가 USD/분"
+  },
+  "prov4": {
+    "value": 482.4,
+    "display": "482원",
+    "ref": "비용 분석!F31",
+    "label": "OpenAI gpt-4o-transcribe 1시간",
+    "name": "OpenAI gpt-4o-transcribe",
+    "level": "2차 출처(공식 페이지 스냅샷 인용)"
+  },
+  "prov4_month": {
+    "value": 9648,
+    "display": "9,648원",
+    "ref": "비용 분석!I31",
+    "label": "OpenAI gpt-4o-transcribe 월"
+  },
+  "prov4_price": {
+    "value": 0.006,
+    "display": "0.006",
+    "ref": "비용 분석!C31",
+    "label": "OpenAI 단가 USD/분"
+  },
+  "prov5": {
+    "value": 241.2,
+    "display": "241원",
+    "ref": "비용 분석!F32",
+    "label": "OpenAI gpt-4o-mini-transcribe 1시간",
+    "name": "OpenAI gpt-4o-mini-transcribe",
+    "level": "2차 출처"
+  },
+  "prov5_month": {
+    "value": 4824,
+    "display": "4,824원",
+    "ref": "비용 분석!I32",
+    "label": "OpenAI gpt-4o-mini-transcribe 월"
+  },
+  "prov5_price": {
+    "value": 0.003,
+    "display": "0.003",
+    "ref": "비용 분석!C32",
+    "label": "OpenAI 단가 USD/분"
+  },
+  "prov6": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "비용 분석!F33",
+    "label": "NAVER CLOVA Speech 장문 인식 1시간",
+    "name": "NAVER CLOVA Speech 장문 인식",
+    "level": "미확인 — 콘솔 요금 안내 확인 필요"
+  },
+  "prov6_month": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "비용 분석!I33",
+    "label": "NAVER CLOVA Speech 장문 인식 월"
+  },
+  "prov6_price": {
+    "value": null,
+    "display": "TBD",
+    "ref": "비용 분석!C33",
+    "label": "NAVER CLOVA Speech 단가 USD/분"
+  },
+  "providers": [
+    "prov0",
+    "prov1",
+    "prov2",
+    "prov3",
+    "prov4",
+    "prov5",
+    "prov6"
+  ],
+  "cloud_min": {
+    "value": 241.2,
+    "display": "241원",
+    "ref": "비용 분석!B39",
+    "label": "클라우드 최저가 1시간"
+  },
+  "cloud_month": {
+    "value": 25728,
+    "display": "25,728원",
+    "ref": "비용 분석!C38",
+    "label": "Google 월 사용량 비용"
+  },
+  "cloud_min_month": {
+    "value": 4824,
+    "display": "4,824원",
+    "ref": "비용 분석!C39",
+    "label": "최저가 월 비용"
+  },
+  "local_month": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "비용 분석!C40",
+    "label": "로컬 월 비용"
+  },
+  "hybrid_month": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "비용 분석!C41",
+    "label": "하이브리드 월 비용"
+  },
+  "hybrid_seg_aws": {
+    "value": "TBD",
+    "display": "TBD",
+    "ref": "비용 분석!B43",
+    "label": "하이브리드 구간별 AWS 1시간"
+  },
+  "fx": {
+    "value": 1340,
+    "display": "1,340",
+    "ref": "비용 분석!B6",
+    "label": "환율"
+  },
+  "kwh": {
+    "value": 257.6322,
+    "display": "257.6원",
+    "ref": "비용 분석!B12",
+    "label": "실효 전기요금(원/kWh)"
+  },
+  "watt": {
+    "value": 65,
+    "display": "65",
+    "ref": "비용 분석!B13",
+    "label": "소비전력 가정(W)"
+  },
+  "hours_month": {
+    "value": 20,
+    "display": "20",
+    "ref": "비용 분석!B14",
+    "label": "월 사용 시간"
+  },
+  "per_rtf": {
+    "value": 16.746093,
+    "display": "16.7원",
+    "ref": "비용 분석!B55",
+    "label": "RTF 1당 로컬 전기요금"
+  },
+  "breakeven_min": {
+    "value": 14.4033596373793,
+    "display": "14.4",
+    "ref": "비용 분석!B56",
+    "label": "손익분기 RTF(최저가)"
+  },
+  "breakeven_google": {
+    "value": 76.8179180660229,
+    "display": "76.8",
+    "ref": "비용 분석!B57",
+    "label": "손익분기 RTF(Google)"
+  },
+  "local_at_rtf0_5": {
+    "value": 8.3730465,
+    "display": "8.4원",
+    "ref": "비용 분석!B61",
+    "label": "가정 RTF 0.5 로컬 1시간"
+  },
+  "local_at_rtf1": {
+    "value": 16.746093,
+    "display": "16.7원",
+    "ref": "비용 분석!B62",
+    "label": "가정 RTF 1 로컬 1시간"
+  },
+  "clova_free": {
+    "value": 300,
+    "display": "300",
+    "ref": "비용 분석!B46",
+    "label": "클로바노트 기본 무료(분)"
+  },
+  "clova_free_max": {
+    "value": 600,
+    "display": "600",
+    "ref": "비용 분석!B47",
+    "label": "클로바노트 동의 시 무료(분)"
+  },
+  "clova_need": {
+    "value": 1200,
+    "display": "1,200",
+    "ref": "비용 분석!B48",
+    "label": "시나리오 월 사용(분)"
+  },
+  "clova_over": {
+    "value": 600,
+    "display": "600",
+    "ref": "비용 분석!B49",
+    "label": "클로바노트 무료 초과(분)"
+  },
+  "examples": {
+    "개선": [],
+    "악화": []
+  },
+  "has_data": false,
+  "branch": "TBD"
+}

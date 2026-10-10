@@ -23,3 +23,7 @@
 | `adapters/test_contract.py` | 어댑터 검증 | 모델 없이 형식·변환·병합 규칙 확인 (가짜 STT 출력 사용) |
 | `scripts/pipeline.py` | 2단계 스모크 테스트 | WAV 1개를 STT → 변환 → 교정 → 병합까지 프로세스 단위로 실행, 단계별 출력 저장 |
 | `.gitignore` 추가 항목 | AI Hub 데이터 재배포 금지 | `midterm_eval/data/` 제외 |
+| `scripts/normalize.py`, `prepare_dataset.py`, `run_eval.py` | 4~5단계 | 정규화, 클립 생성·샘플링, 측정 (STT는 팀 함수를 import해 모델 1회 로딩) |
+| `scripts/build_results.py`, `make_charts.py`, `export_numbers.py` | 6~7단계 | 수식 기반 결과 시트, 차트, 발표용 숫자 추출 |
+| `scripts/make_deck.js`, `number_check.py` | 8단계 | PPT·발표자 메모 생성, 숫자 대조표 |
+| `deliverables/`, `charts/` | 산출물 | 측정 전 초안 (TBD 포함) |
