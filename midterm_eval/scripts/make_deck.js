@@ -310,15 +310,15 @@ const ATTRIBUTION = "본 결과는 한국지능정보사회진흥원(NIA) AI 허
   const s = pres.addSlide({ masterName: "CONTENT" });
   s.addText("다음 목표: 전문용어를 스스로 찾고, 클라우드와 실측으로 겨룬다", { placeholder: "title" });
   const steps = [
-    ["10/14", "실측 마무리", "AI Hub 샘플로 CER·RTF·비용 확정"],
-    ["10/16", "전체 흐름 연결", "앱에서 실제 STT·교정 호출, 연동 형식 통일"],
-    ["중간발표 이후", "문서 기반 용어 추출", "강의 자료 PDF에서 용어·고유명사 자동 추출(RAG)"],
-    ["최종 발표", "클라우드 모드 + 데모", "클라우드 정확도·비용 실측 비교, 앱 시연"],
+    ["중간발표 (10/16)", "MVP + 첫 실측", "세 파트 단독 동작, 정확도·속도·비용 측정"],
+    ["다음 단계", "앱에서 실제 연결", "STT 출력 형식 통일, 앱이 실제 STT·교정 호출, 저신뢰 기준 개선"],
+    ["그다음", "문서 기반 용어 추출", "강의 자료 PDF에서 용어·고유명사 자동 추출(RAG)"],
+    ["최종 발표", "클라우드 모드 + 데모", "직접 녹음한 강의로 클라우드와 정확도·비용 실측 비교, 앱 시연"],
   ];
   s.addShape(pres.shapes.LINE, { x: 0.9, y: 2.05, w: 8.2, h: 0, line: { color: HEX.accent4, width: 1.5 } });
   steps.forEach(([when, what, detail], i) => {
     const x = 0.5 + i * 2.3;
-    s.addShape(pres.shapes.OVAL, { x: x + 0.3, y: 1.9, w: 0.3, h: 0.3, fill: { color: i < 2 ? HEX.accent1 : HEX.accent2 }, line: { color: HEX.lt1, width: 2 } });
+    s.addShape(pres.shapes.OVAL, { x: x + 0.3, y: 1.9, w: 0.3, h: 0.3, fill: { color: i < 1 ? HEX.accent1 : HEX.accent2 }, line: { color: HEX.lt1, width: 2 } });
     s.addText(when, { x, y: 1.35, w: 2.1, h: 0.4, fontSize: 14, bold: true, color: C.text2, margin: 0, isTextBox: true });
     card(s, x, 2.45, 2.1, 2.1);
     s.addText([{ text: what, options: { bold: true, fontSize: 14, breakLine: true } }, { text: detail, options: { fontSize: 12 } }],
@@ -327,9 +327,10 @@ const ATTRIBUTION = "본 결과는 한국지능정보사회진흥원(NIA) AI 허
   addNotes(s, {
     title: "8. 향후 계획", seconds: 50,
     message: "남은 일은 실제 연결, 문서 기반 용어 추출, 클라우드와의 실측 비교다.",
-    script: "남은 일정입니다. 이번 주에 측정을 마무리하고, 금요일까지 앱에서 실제 모델을 부르는 전체 흐름을 연결합니다. "
-      + "중간발표 이후에는 강의 자료 PDF에서 전문용어와 고유명사를 자동으로 뽑아 교정에 쓰는 기능을 만들고, "
-      + "클라우드 모드를 붙여서 같은 샘플로 클라우드와 정확도·비용을 실제로 비교한 결과를 최종 발표에서 보여드리겠습니다. 감사합니다.",
+    script: "앞으로의 계획입니다. 오늘까지 세 파트가 각자 동작하고, 같은 기준으로 정확도·속도·비용을 처음 측정했습니다. "
+      + "다음 단계는 앱에서 실제 STT와 교정을 부르도록 연결하는 것입니다. STT 출력 형식을 앱 형식으로 맞추고, 오늘 결과를 바탕으로 저신뢰 구간을 고르는 기준도 개선하겠습니다. "
+      + "그다음에는 강의 자료 PDF에서 전문용어와 고유명사를 자동으로 뽑아 교정에 쓰는 기능을 만들고, "
+      + "최종 발표에서는 클라우드 모드를 붙여 직접 녹음한 강의로 클라우드와 정확도·비용을 실제로 비교하고 앱을 시연하겠습니다. 감사합니다.",
     qa: [["최종 발표 일정은?", "최종 발표 날짜는 학과 일정 확정 후 반영합니다 (TBD)."]],
   });
 }
