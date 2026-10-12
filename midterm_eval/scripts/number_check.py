@@ -20,6 +20,10 @@ from export_numbers import fmt  # noqa: E402
 
 # 결과 시트 값이 아닌 숫자 — 이유를 붙여 허용 (측정값·단가가 아님)
 NON_MEASURE = [
+    (r"c0001", "평가 샘플 ID (CER 분석 시트의 사례)"),
+    (r"×\s*100", "CER을 퍼센트로 환산하는 상수"),
+    (r"발표 시간: \d+초", "대본의 목표 시간 배분 (presentation_plan.json, 실측 아님)"),
+    (r"2026-10-10", "단가 조사 시점 (비용 시나리오)"),
     (r"Test01", "사용자가 직접 녹음한 시연 파일 이름 (demo/DEMO.md)"),
     (r"Gemma 4 E4B|E4B|gemma4", "모델 이름"), (r"large-v3", "모델 이름"), (r"gpt-4o", "모델 이름"),
     (r"V2", "API 버전 이름"), (r"10/1[46]", "팀 일정 (README 일정표)"), (r"\b5조\b", "팀 이름"),
@@ -27,11 +31,11 @@ NON_MEASURE = [
     (r"앞뒤 한", "설명"), (r"세 (가지|파트|브랜치|조건)", "설명"), (r"(두|한) (가지|구간|번)", "설명"), (r"\b1차\b", "설명"),
     (r"최소 15초", "AWS 과금 규칙 (비용 분석 시트 E열 입력값)"), (r"float16", "기술 용어"), (r"\d+~\d+분", "발표 조건"),
     (r"--nll-threshold", "옵션 이름"), (r"월 ?\d+ ?시간 녹음", "시나리오 설명 (월 사용량 셀)"),
-    (r"01_repo_status", "파일 이름"), (r"5조입니다", "팀 이름"), (r"\(1회\)", "설명 (모델 로딩은 1회)"),
+    (r"01_repo_status", "파일 이름"), (r"5조(?:입니다|의)", "팀 이름"), (r"\(1회\)", "설명 (모델 로딩은 1회)"),
     (r"1보다", "RTF 정의 (실시간 기준선)"), (r"슬라이드 \d", "슬라이드 번호 언급"), (r"2차 출처", "출처 등급 표기"),
     (r"RTX 4060 Ti|8GB", "측정 장비 사양 (환경·가정·출처!B8 확인)"),
     (r"float32", "측정 정밀도 설정 (환경·가정·출처!B12 확인)"),
-    (r"(?:요약|비용 분석|환경·가정·출처)![A-Z]+\d+", "숫자의 출처 셀 주소"),
+    (r"(?:요약|비용 분석|환경·가정·출처|CER 분석)![A-Z]+\d+", "숫자의 출처 셀 주소"),
 ]
 
 
@@ -56,9 +60,16 @@ def slide_texts(path):
 
 def main():
     N = json.loads((EVAL / "results" / "deck_numbers.json").read_text(encoding="utf-8"))
-    slides = slide_texts(EVAL / "deliverables" / "midterm.pptx")
+    if (EVAL / 'deliverables/cer_statistics.json').exists():
+        N.update(json.loads((EVAL / 'deliverables/cer_statistics.json').read_text(encoding='utf-8')))
+    deck = EVAL / 'deliverables/midterm_CER_revised.pptx'
+    if not deck.exists():
+        deck = EVAL / 'deliverables/midterm_CER.pptx'
+    if not deck.exists():
+        deck = EVAL / 'deliverables/midterm.pptx'
+    slides = slide_texts(deck)
     md_notes = (EVAL / "deliverables" / "speaker_notes.md").read_text(encoding="utf-8")
-    wb = load_workbook(EVAL / "deliverables" / "results.xlsx", data_only=True)
+    wb = load_workbook(EVAL / "deliverables" / "results_share.xlsx", data_only=True)
 
     rows, used_displays = [], set()
     for key, item in N.items():
@@ -79,12 +90,12 @@ def main():
         used_displays.add(disp)
         rows.append((item["label"], disp, item["ref"], live, ", ".join(on_slides) or "—", "O" if in_notes else "—", "일치" if same else "불일치"))
 
-    lines = ["# 숫자 대조표 — 발표 자료 ↔ results.xlsx", "",
-             "자동 생성: `scripts/number_check.py`. 슬라이드·메모의 숫자는 `results/deck_numbers.json`(results.xlsx 셀 값)에서만 가져온다.", "",
+    lines = ["# 숫자 대조표 — 발표 자료 ↔ results_share.xlsx", "",
+             "자동 생성: `scripts/number_check.py`. 기존 집계와 추가 CER 분석은 각각 `results/deck_numbers.json`, `deliverables/cer_statistics.json`에서 읽고 공유용 결과 시트의 출처 셀과 대조한다.", "",
              f"- 측정 데이터: **{'있음' if N['has_data'] else '없음 — 정확도·속도·리소스·로컬 비용은 TBD'}**",
              f"- 슬라이드 7 분기: **{N['branch']}**", "",
              "## 1. 결과 시트 숫자", "",
-             "| 항목 | 발표 표기 | results.xlsx 셀 | 셀 값(재확인) | 슬라이드 | 메모 | 대조 |", "|---|---|---|---|---|---|---|"]
+             "| 항목 | 발표 표기 | results_share.xlsx 셀 | 셀 값(재확인) | 슬라이드 | 메모 | 대조 |", "|---|---|---|---|---|---|---|"]
     for label, disp, ref, live, sl, nt, ok in rows:
         live_s = f"{live:.6g}" if isinstance(live, float) else str(live)
         lines.append(f"| {label} | {disp} | `{ref}` | {live_s} | {sl} | {nt} | {ok} |")
@@ -97,7 +108,9 @@ def main():
     sources = [(f"슬라이드 {s['slide']}", s["text"]) for s in slides] + [(f"슬라이드 {s['slide']} 메모", s["notes"]) for s in slides]
     seen = set()
     for where, text in sources:
-        scrub = text
+        # Protect the recorded date before stripping numeric result displays.
+        # Otherwise a result such as 10 can partially erase 2026-10-10.
+        scrub = text.replace('2026-10-10', '[단가 조사일]')
         for disp in sorted(used_displays, key=len, reverse=True):
             if disp != "TBD":
                 scrub = re.sub(rf"(?<!\d)(?<!\d[,.]){re.escape(disp)}(?!\d)(?![,.]\d)", " ", scrub)
