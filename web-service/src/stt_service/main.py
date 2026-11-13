@@ -1,0 +1,94 @@
+import argparse
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from asyncer import asyncify
+from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
+
+from stt_service.adapters.db.store import Store
+from stt_service.adapters.files import ManagedFiles
+from stt_service.adapters.media import FFprobeInspector
+from stt_service.api import health, jobs, pages, settings
+from stt_service.api.errors import error_response, install_handlers
+from stt_service.application.jobs import JobService
+from stt_service.application.results import ResultService
+from stt_service.config import RuntimeConfig
+from stt_service.domain.ports import MediaInspector
+
+
+def create_app(
+    config: RuntimeConfig | None = None, inspector: MediaInspector | None = None
+) -> FastAPI:
+    config = config or RuntimeConfig.from_env()
+    store = Store(config.data_dir)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            await asyncify(config.prepare)()
+            await asyncify(store.initialize)()
+            yield
+        finally:
+            await asyncify(store.close)()
+
+    app = FastAPI(
+        title="Capstone STT 접수·조회 API",
+        version="0.1.0",
+        lifespan=lifespan,
+        description="파일 접수·별도 워커·저장 결과·웹 UI. 기본 Mock이며 서버에 설정한 v1 로컬 전사도 선택할 수 있습니다. 실제 모델 품질 검증은 별도입니다.",
+        openapi_tags=[
+            {
+                "name": "jobs",
+                "description": "POST로 접수 → ID로 상태 확인 → 완료 후 전사문·구간 조회. 웹 화면도 같은 API를 사용합니다.",
+            },
+            {
+                "name": "settings",
+                "description": "설정 변경은 신규 작업부터 적용됩니다. 로컬 v1은 서버 실행체 설정이 있을 때만 선택할 수 있으며 외부 STT·LLM을 호출하지 않습니다.",
+            },
+            {"name": "health", "description": "API와 별도 워커의 연결 상태를 구분합니다."},
+        ],
+    )
+    app.state.config = config
+    app.state.store = store
+    app.state.jobs = JobService(config, store, inspector or FFprobeInspector(config))
+    app.state.results = ResultService(store, ManagedFiles(config.data_dir))
+    install_handlers(app)
+
+    @app.middleware("http")
+    async def local_origin(request: Request, call_next):
+        try:
+            allowed_host = request.url.hostname in ("127.0.0.1", "localhost", "::1")
+        except ValueError:
+            allowed_host = False
+        if not allowed_host:
+            return error_response("INVALID_REQUEST", "허용하지 않는 Host입니다.", status_code=400)
+        origin = request.headers.get("origin")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and origin is not None:
+            if origin != str(request.base_url).rstrip("/"):
+                return error_response("INVALID_REQUEST", "같은 서버 화면에서 요청해 주세요.")
+        return await call_next(request)
+
+    app.include_router(jobs.router)
+    app.include_router(settings.router)
+    app.include_router(health.router)
+    app.include_router(pages.router)
+    assets = Path(__file__).parent
+    app.mount("/static", StaticFiles(directory=assets / "static"), name="static")
+
+    return app
+
+
+app = create_app()
+
+
+def run() -> None:
+    parser = argparse.ArgumentParser(description="Loopback-only Capstone STT API")
+    parser.add_argument("--port", type=int, default=8000)
+    options = parser.parse_args()
+    uvicorn.run(app, host="127.0.0.1", port=options.port)
+
+
+if __name__ == "__main__":
+    run()

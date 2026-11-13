@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">CONFIGURATION</p><h1>서버 설정</h1><p class="muted">새 작업에 사용할 제공사와 재전사 예산을 관리합니다.</p></div></div>
+<p id="settings-error" class="alert error" role="alert" hidden></p><p id="settings-success" class="alert success" role="status" hidden></p>
+<div class="settings-layout">
+<form id="settings-form" class="panel settings-panel">
+  <div class="panel-heading"><h2>전사 설정</h2><span class="mock-tag" id="settings-mode-tag">확인 중</span></div>
+  <div class="form-fields">
+    <label for="local-provider">로컬 STT 제공사</label><select id="local-provider" name="local_stt_provider" disabled></select>
+    <label for="llm-provider">텍스트 LLM 제공사</label><select id="llm-provider" name="llm_provider" disabled></select>
+    <label for="cloud-provider">외부 STT 제공사</label><select id="cloud-provider" name="cloud_stt_provider" disabled></select>
+    <p class="muted small" id="provider-note">지원 제공사를 확인하고 있습니다.</p>
+    <div class="field-divider"></div>
+    <label for="budget-percent">클라우드 STT 비용 예산 비율</label><div class="percent-input"><input id="budget-percent" name="budget_percent" type="number" min="0" max="100" step="any" inputmode="decimal" aria-describedby="budget-help" required disabled><span>%</span></div>
+    <p id="budget-help" class="muted small">전체 음성을 클라우드 STT로 처리할 때의 비용 대비 예산입니다. 0%는 로컬 전사만 사용합니다. LLM 비용은 별도이며 Mock에서는 실제 과금이 발생하지 않습니다.</p>
+  </div>
+  <div class="form-actions"><button id="reload-settings" class="button secondary" type="button">다시 불러오기</button><button id="save-settings" class="button primary" type="submit" disabled>변경 저장</button></div>
+</form>
+<aside class="settings-notes">
+  <section class="panel note-panel"><h2>적용 시점</h2><p>변경한 설정은 <strong>저장 후 새로 접수하는 작업</strong>부터 적용됩니다.</p><p class="muted small">대기 중이거나 처리 중인 작업은 접수 당시 설정을 유지합니다.</p></section>
+  <section class="panel note-panel"><h2>업로드 제한</h2><dl class="limits-list"><div><dt>지원 형식</dt><dd id="settings-formats">확인 중…</dd></div><div><dt>파일 크기</dt><dd id="settings-size">—</dd></div><div><dt>음성 길이</dt><dd id="settings-duration">—</dd></div></dl><p class="muted fine">서버에서 파일의 실제 형식과 길이를 다시 확인합니다.</p></section>
+</aside>
+</div>
+{% endblock %}

@@ -1,0 +1,37 @@
+from uuid import uuid4
+
+import pytest
+
+
+@pytest.mark.parametrize("path", ["/", "/settings", f"/jobs/{uuid4()}"])
+def test_web_shell_and_same_api(client, path):
+    response = client.get(path)
+    assert response.status_code == 200
+    assert 'lang="ko"' in response.text
+    if path.startswith("/jobs/"):
+        assert "작업의 실행 모드를 확인하고 있습니다" in response.text
+    else:
+        assert "모의 전사 모드" in response.text
+        assert "실제 음성 인식 결과가 아닙니다" in response.text
+    assert "/static/app.js" in response.text
+    assert 'aria-label="주 메뉴"' in response.text
+    assert client.get("/docs").status_code == 200
+    assert "/settings" not in client.get("/openapi.json").json()["paths"]
+
+
+def test_invalid_job_address_is_html_404(client):
+    response = client.get("/jobs/not-a-uuid")
+    assert response.status_code == 404
+    assert "작업을 찾을 수 없습니다" in response.text
+    assert "text/html" in response.headers["content-type"]
+
+
+@pytest.mark.parametrize(
+    "asset", ["app.js", "common.js", "jobs.js", "job.js", "settings.js", "style.css"]
+)
+def test_web_assets_are_served(client, asset):
+    response = client.get(f"/static/{asset}")
+    assert response.status_code == 200
+    if asset.endswith(".js"):
+        assert "javascript" in response.headers["content-type"]
+        assert ".innerHTML" not in response.text

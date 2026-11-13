@@ -1,0 +1,59 @@
+from pydantic import ValidationError
+
+from stt_service.adapters.db.models import JobRow
+from stt_service.adapters.db.store import Store
+from stt_service.adapters.files import ManagedFiles
+from stt_service.config import RuntimeConfig
+from stt_service.domain.models import ExecutionSettings, ServiceError
+from stt_service.domain.ports import MediaInspector
+from stt_service.domain.results import Pipeline, PipelineContext, PipelineResult
+
+
+class JobProcessor:
+    def __init__(
+        self,
+        config: RuntimeConfig,
+        store: Store,
+        files: ManagedFiles,
+        inspector: MediaInspector,
+        pipeline: Pipeline,
+    ):
+        self.config, self.store, self.files = config, store, files
+        self.inspector, self.pipeline = inspector, pipeline
+
+    def process(self, job: JobRow) -> PipelineResult:
+        file = self.store.file(job.job_id, "input")
+        path = self.files.resolve(job.job_id, file.relative_path)
+        if not path.is_file() or path.stat().st_size != file.size_bytes:
+            raise ServiceError(
+                "TRANSCRIPTION_FAILED", "입력 음성 파일이 없거나 크기가 변경됐습니다."
+            )
+        duration = job.duration_ms
+        if duration is None:
+            inspection = self.inspector.inspect(path, path.suffix.lower())
+            if inspection.error:
+                raise ServiceError(**inspection.error.model_dump())
+            duration = inspection.media.duration_ms if inspection.media else None
+        if duration is None or duration <= 0:
+            raise ServiceError("DURATION_UNAVAILABLE", "음성 길이를 확인할 수 없습니다.")
+        if duration > self.config.max_duration_ms:
+            raise ServiceError("DURATION_LIMIT_EXCEEDED", "음성 길이가 상한을 넘었습니다.")
+        try:
+            context = PipelineContext(
+                job_id=job.job_id,
+                input_path=path,
+                duration_ms=duration,
+                settings_revision=job.settings_revision,
+                settings=ExecutionSettings.model_validate_json(job.settings_snapshot_json),
+            )
+            # Revalidate even an existing model instance: an adapter may have mutated it.
+            result = self.pipeline.process(context)
+            if not isinstance(result, PipelineResult):
+                raise ValueError("엔진이 PipelineResult를 반환하지 않았습니다.")
+            result = PipelineResult.model_validate(result.model_dump(mode="json"))
+            result.validate_context(context)
+            return result
+        except (ValidationError, ValueError) as exc:
+            raise ServiceError(
+                "MERGE_FAILED", "엔진의 결과·구간·예산 계약이 일치하지 않습니다."
+            ) from exc

@@ -1,0 +1,377 @@
+"""Own-app browser integration; all audio/model results are synthetic/Mock."""
+
+import os
+import socket
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from conftest import wave_bytes
+from fastapi.testclient import TestClient
+from playwright.sync_api import Error, expect, sync_playwright
+from test_local_v1 import profile
+from test_media_integration import FFPROBE, live_server
+from test_worker import LongInspector
+from test_worker_process import blocking_worker, wait_for, worker_command
+
+from stt_service.adapters.engines.mock import MockPipeline
+from stt_service.config import RuntimeConfig
+from stt_service.main import create_app
+from stt_service.worker import Worker
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(ROOT / "var/browsers"))
+pytestmark = [pytest.mark.browser, pytest.mark.skipif(not FFPROBE, reason="ffprobe required")]
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch()
+        except Error as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Install Playwright Chromium headless shell first")
+            raise
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def web(tmp_path, browser):
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = candidate.getsockname()[1]
+    data = tmp_path / "data"
+    context = browser.new_context(viewport={"width": 1440, "height": 1080}, locale="ko-KR")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    with live_server(data, port) as api:
+        yield page, api, data
+    context.close()
+    assert errors == []
+
+
+def screenshot(page, name):
+    if directory := os.environ.get("STT_UI_ARTIFACTS"):
+        target = Path(directory)
+        target.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=target / f"{name}.png", full_page=True)
+
+
+def select_audio(page, name="회의 녹음.wav"):
+    expect(page.locator("#upload-limits")).to_contain_text("WAV")
+    page.locator("#audio-file").set_input_files(
+        {"name": name, "mimeType": "audio/wav", "buffer": wave_bytes()}
+    )
+    expect(page.locator("#submit-upload")).to_be_enabled()
+
+
+def seed(data, pipeline=None, filename="회의 녹음.wav"):
+    config = RuntimeConfig(data_dir=data)
+    with TestClient(create_app(config, LongInspector()), base_url="http://127.0.0.1") as client:
+        response = client.post("/v1/jobs", files={"file": (filename, b"mock")})
+        assert response.status_code == 202
+        job_id = response.json()["job_id"]
+        with Worker(config, pipeline=pipeline) as worker:
+            assert worker.run_once()
+    return job_id
+
+
+def test_browser_upload_running_result_download_and_reload(web, tmp_path):
+    page, api, data = web
+    page.goto(str(api.base_url))
+    expect(page.locator("#worker-label")).to_have_text("처리기 연결 안 됨")
+    select_audio(page)
+    page.locator("#submit-upload").click()
+    page.wait_for_url("**/jobs/*")
+    job_id = page.url.rsplit("/", 1)[1]
+    expect(page.locator("#job-state")).to_have_text("대기")
+    expect(page.locator("#processing-description")).to_contain_text(
+        "처리기가 연결되어 있지 않습니다"
+    )
+    marker, release = tmp_path / "started", tmp_path / "release"
+    with blocking_worker(data, marker, release):
+        wait_for(marker.exists)
+        expect(page.locator("#job-state")).to_have_text("처리 중", timeout=10000)
+        expect(page.locator("#worker-label")).to_have_text("처리기 연결됨")
+        assert page.locator("#processing-progress").get_attribute("value") is None
+        release.touch()
+        expect(page.locator("#job-state")).to_have_text("성공", timeout=10000)
+        expect(page.locator("#transcript-text")).to_contain_text("모의")
+    expect(page.locator("#job-cost")).to_have_text("미설정")
+    screenshot(page, "result-desktop")
+    with page.expect_download() as download:
+        page.locator("#download-txt").click()
+    result = download.value
+    assert result.suggested_filename == f"{job_id}.mock.txt"
+    assert (
+        Path(result.path()).read_text(encoding="utf-8")
+        == api.get(f"/v1/jobs/{job_id}/transcript").json()["text"]
+    )
+    page.reload()
+    expect(page.locator("#job-result")).to_be_visible()
+    calls = []
+    page.on(
+        "request",
+        lambda request: (
+            calls.append(request.url) if request.url.endswith(f"/v1/jobs/{job_id}") else None
+        ),
+    )
+    page.clock.install()
+    page.clock.run_for(5000)
+    assert calls == []  # Terminal result polling stopped; health may still refresh.
+
+
+def test_browser_validation_and_single_post(web):
+    page, api, _ = web
+    page.goto(str(api.base_url))
+    expect(page.locator("#upload-limits")).to_contain_text("WAV")
+    page.locator("#audio-file").set_input_files(
+        {"name": "bad.txt", "mimeType": "text/plain", "buffer": b"x"}
+    )
+    expect(page.locator("#upload-error")).to_contain_text("지원하지 않는")
+    expect(page.locator("#submit-upload")).to_be_disabled()
+    select_audio(page)
+    held = []
+    page.route(
+        "**/v1/jobs",
+        lambda route: held.append(route) if route.request.method == "POST" else route.continue_(),
+    )
+    page.locator("#submit-upload").click()
+    expect(page.locator("#submit-upload")).to_be_disabled()
+    page.locator("#upload-form").evaluate("form => { form.requestSubmit(); form.requestSubmit(); }")
+    assert len(held) == 1
+    held[0].continue_()
+    page.wait_for_url("**/jobs/*")
+    assert len(api.get("/v1/jobs").json()["items"]) == 1
+
+
+def test_browser_settings_conflict_and_new_job_only(web):
+    page, api, _ = web
+    before = api.post("/v1/jobs", files={"file": ("before.wav", wave_bytes())}).json()["job_id"]
+    page.goto(str(api.base_url) + "/settings")
+    expect(page.locator("#budget-percent")).to_have_value("50")
+    expect(page.locator("#local-provider option")).to_have_count(1)
+    page.locator("#budget-percent").fill("20.5")
+    assert (
+        api.patch(
+            "/v1/admin/settings", json={"expected_revision": 1, "budget_ratio": 0.3}
+        ).status_code
+        == 200
+    )
+    page.locator("#save-settings").click()
+    expect(page.locator("#settings-error")).to_contain_text("다른 화면")
+    expect(page.locator("#budget-percent")).to_have_value("20.5")
+    expect(page.locator("#save-settings")).to_be_disabled()
+    page.locator("#reload-settings").click()
+    expect(page.locator("#budget-percent")).to_have_value("30")
+    page.locator("#budget-percent").fill("20.5")
+    page.locator("#save-settings").click()
+    expect(page.locator("#settings-success")).to_contain_text("새로 접수")
+    assert api.get("/v1/admin/settings").json()["budget_ratio"] == 0.205
+    after = api.post("/v1/jobs", files={"file": ("after.wav", wave_bytes())}).json()["job_id"]
+    assert api.get(f"/v1/jobs/{before}").json()["settings_revision"] == 1
+    assert api.get(f"/v1/jobs/{after}").json()["settings_revision"] == 3
+    screenshot(page, "settings-desktop")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot(page, "settings-narrow")
+
+
+def test_browser_partial_failure_safe_text_and_narrow_layout(web):
+    page, api, data = web
+    filename = "<img src=x onerror=alert(1)>.wav"
+    job_id = seed(data, MockPipeline(failed_windows=frozenset({"w0001"})), filename)
+    page.goto(str(api.base_url) + f"/jobs/{job_id}")
+    expect(page.locator("#job-state")).to_have_text("부분 성공")
+    expect(page.locator("#job-partial")).to_be_visible()
+    expect(page.locator("#job-filename")).to_have_text(filename)
+    assert page.locator("h1 img").count() == 0
+    job_id = seed(data, MockPipeline(failed_windows=frozenset({"w0001"})), "주간 회의 녹음.wav")
+    page.goto(str(api.base_url) + f"/jobs/{job_id}")
+    expect(page.locator("#job-state")).to_have_text("부분 성공")
+    page.locator(".segments-panel summary").first.click()
+    expect(page.locator("#segments-list")).to_contain_text("재전사 실패 · 원문 유지")
+    original = api.get(f"/v1/jobs/{job_id}/segments").json()["segments"][1]
+    assert original["text"] == original["local_text"]
+    expect(page.locator("#transcript-text")).to_contain_text(original["text"])
+    screenshot(page, "partial-desktop")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot(page, "result-narrow")
+    page.goto(str(api.base_url))
+    expect(page.locator(".filename-link")).to_have_text(["주간 회의 녹음.wav", filename])
+    assert page.locator("td img").count() == 0
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot(page, "jobs-narrow")
+    page.set_viewport_size({"width": 1440, "height": 1080})
+    screenshot(page, "jobs-desktop")
+    page.keyboard.press("Tab")
+    expect(page.locator(".skip-link")).to_be_focused()
+
+
+def test_browser_failure_not_found_and_read_recovery(web):
+    page, api, data = web
+    job_id = seed(data, MockPipeline(fail_stage="transcribe"))
+    page.goto(str(api.base_url) + f"/jobs/{job_id}")
+    expect(page.locator("#job-state")).to_have_text("실패")
+    expect(page.locator("#job-failure")).to_contain_text("모의 로컬 전사에 실패")
+    expect(page.locator("#download-txt")).to_be_hidden()
+    page.goto(str(api.base_url) + f"/jobs/{uuid4()}")
+    expect(page.locator("#job-filename")).to_have_text("작업을 찾을 수 없습니다")
+    page.route("**/v1/jobs?*", lambda route: route.abort())
+    page.goto(str(api.base_url))
+    expect(page.locator("#jobs-error")).to_contain_text("목록을 갱신하지 못했습니다")
+    page.unroute("**/v1/jobs?*")
+    page.locator("#refresh-jobs").click()
+    expect(page.locator(".filename-link")).to_have_text("회의 녹음.wav")
+    expect(page.locator("#jobs-error")).to_be_hidden()
+
+
+def test_browser_result_read_failure_is_retryable(web):
+    page, api, data = web
+    job_id = seed(data)
+    page.route(
+        "**/transcript",
+        lambda route: route.fulfill(status=500, json={"error": {"message": "결과 조회 실패"}}),
+    )
+    page.goto(str(api.base_url) + f"/jobs/{job_id}")
+    expect(page.locator("#job-fetch-error")).to_contain_text("결과 조회 실패")
+    expect(page.locator("#job-state")).to_have_text("성공")
+    expect(page.locator("#job-failure")).to_be_hidden()
+    page.unroute("**/transcript")
+    page.locator("#retry-job").click()
+    expect(page.locator("#job-result")).to_be_visible()
+    page.route(
+        "**/transcript",
+        lambda route: route.fulfill(status=500, json={"error": {"message": "재조회 실패"}}),
+    )
+    page.locator("#retry-job").click()
+    expect(page.locator("#job-fetch-error")).to_contain_text("재조회 실패")
+    page.unroute("**/transcript")
+    page.locator("#retry-job").click()
+    expect(page.locator("#job-fetch-error")).to_be_hidden()
+    expect(page.locator("#job-result")).to_be_visible()
+
+
+def test_browser_pagination_keeps_current_page_after_read_failure(web):
+    page, api, _ = web
+    for index in range(21):
+        assert (
+            api.post(
+                "/v1/jobs", files={"file": (f"회의-{index:02d}.wav", wave_bytes())}
+            ).status_code
+            == 202
+        )
+    page.goto(str(api.base_url))
+    expect(page.locator(".filename-link")).to_have_count(20)
+    expect(page.locator("#next-page")).to_be_enabled()
+    page.route("**/v1/jobs?limit=21&offset=20", lambda route: route.abort())
+    page.locator("#next-page").click()
+    expect(page.locator("#jobs-error")).to_be_visible()
+    expect(page.locator("#page-label")).to_have_text("1 페이지")
+    expect(page.locator(".filename-link")).to_have_count(20)
+    page.unroute("**/v1/jobs?limit=21&offset=20")
+    page.locator("#next-page").click()
+    expect(page.locator("#page-label")).to_have_text("2 페이지")
+    expect(page.locator(".filename-link")).to_have_count(1)
+    expect(page.locator("#next-page")).to_be_disabled()
+    page.locator("#previous-page").click()
+    expect(page.locator("#page-label")).to_have_text("1 페이지")
+
+
+@pytest.mark.skipif(
+    os.environ.get("STT_TEST_DOCS") != "1", reason="opt-in: Swagger UI assets require Internet"
+)
+def test_browser_swagger_submit_status_result_and_txt(web):
+    page, api, data = web
+    page.goto(str(api.base_url) + "/docs")
+    submit = page.locator(".opblock-post")
+    submit.locator(".opblock-summary").click()
+    submit.get_by_role("button", name="Try it out").click()
+    submit.locator('input[type="file"]').set_input_files(
+        {"name": "docs.wav", "mimeType": "audio/wav", "buffer": wave_bytes()}
+    )
+    with page.expect_response(
+        lambda response: response.request.method == "POST" and response.url.endswith("/v1/jobs")
+    ) as accepted:
+        submit.get_by_role("button", name="Execute", exact=True).click()
+    assert accepted.value.status == 202
+    job_id = accepted.value.json()["job_id"]
+    assert worker_command(data, "--once").returncode == 0
+    for endpoint in ("/v1/jobs/{job_id}", "/v1/jobs/{job_id}/transcript"):
+        operation = page.locator(".opblock-get").filter(
+            has=page.locator(f'.opblock-summary-path[data-path="{endpoint}"]')
+        )
+        operation.locator(".opblock-summary").click()
+        operation.get_by_role("button", name="Try it out").click()
+        operation.locator('input[placeholder="job_id"]').fill(job_id)
+        with page.expect_response(
+            lambda response: response.url.endswith(
+                endpoint.replace("{job_id}", job_id)
+                + ("?format=json" if endpoint.endswith("transcript") else "")
+            )
+        ) as result:
+            operation.get_by_role("button", name="Execute", exact=True).click()
+        assert result.value.status == 200
+        if endpoint.endswith("transcript"):
+            assert "모의" in result.value.json()["text"]
+            operation.locator("select").first.select_option("txt")
+            with page.expect_response(lambda response: response.url.endswith("?format=txt")) as txt:
+                operation.get_by_role("button", name="Execute", exact=True).click()
+            assert txt.value.status == 200
+            assert "모의" in txt.value.text()
+        else:
+            assert result.value.json()["outcome"] == "success"
+
+
+def test_browser_local_mode_download_and_historical_mock(browser, tmp_path, monkeypatch):
+    from test_media_integration import FFMPEG
+
+    if not FFMPEG:
+        pytest.skip("FFmpeg required for local normalization")
+    path = tmp_path / "engine.json"
+    path.write_text(profile(tmp_path, "many").model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(path))
+    monkeypatch.setenv("STT_FFMPEG", FFMPEG)
+    data = tmp_path / "data"
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = candidate.getsockname()[1]
+    with live_server(data, port) as api:
+        mock = api.post("/v1/jobs", files={"file": ("old-mock.wav", wave_bytes())}).json()["job_id"]
+        context = browser.new_context(viewport={"width": 1440, "height": 1080}, locale="ko-KR")
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            page.goto(str(api.base_url) + "/settings")
+            expect(page.locator("#local-provider option")).to_have_count(2)
+            page.locator("#local-provider").select_option("v1")
+            expect(page.locator("#cloud-provider")).to_have_value("none")
+            expect(page.locator("#budget-percent")).to_be_disabled()
+            page.locator("#save-settings").click()
+            expect(page.locator("#settings-mode-tag")).to_have_text("LOCAL")
+            page.goto(str(api.base_url))
+            expect(page.locator("#mode-tag")).to_have_text("LOCAL")
+            select_audio(page, "local-fixture.wav")
+            page.locator("#submit-upload").click()
+            page.wait_for_url("**/jobs/*")
+            job_id = page.url.rsplit("/", 1)[1]
+            assert worker_command(data, "--once").returncode == 0
+            assert worker_command(data, "--once").returncode == 0
+            expect(page.locator("#job-state")).to_have_text("성공", timeout=10000)
+            expect(page.locator("#result-mode-tag")).to_have_text("LOCAL")
+            expect(page.locator("#result-note")).to_contain_text("로컬 전사 원문")
+            with page.expect_download() as result:
+                page.locator("#download-txt").click()
+            assert result.value.suggested_filename == f"{job_id}.local.txt"
+            screenshot(page, "p6-local-result")
+            page.goto(str(api.base_url) + f"/jobs/{mock}")
+            expect(page.locator("#result-mode-tag")).to_have_text("MOCK")
+            expect(page.locator("#mode-tag")).to_have_text("MOCK")
+            assert errors == []
+        finally:
+            context.close()

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{ page_title }} · Capstone STT</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+  <script type="module" src="{{ url_for('static', path='app.js') }}"></script>
+</head>
+<body data-page="{{ page }}"{% if job_id is defined %} data-job-id="{{ job_id }}"{% endif %}>
+<a class="skip-link" href="#main-content">본문으로 이동</a>
+<svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4m4-8v12m4-16v20m4-16v12m4-8v4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8l-5-5v5h5M8 12h8M8 16h6"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="m7 9 5-5 5 5M12 4v12M4 15v5h16v-5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="m7 11 5 5 5-5M12 3v13M4 16v5h16v-5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></symbol>
+</svg>
+<aside class="sidebar">
+  <a class="brand" href="/"><span class="brand-mark"><svg class="icon"><use href="#i-wave"/></svg></span><span>Capstone <b>STT</b></span></a>
+  <p class="nav-caption">워크스페이스</p>
+  <nav aria-label="주 메뉴">
+    <a class="nav-link{% if active_nav == 'jobs' %} active{% endif %}" href="/"{% if active_nav == 'jobs' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>전사 작업</a>
+    <a class="nav-link{% if active_nav == 'settings' %} active{% endif %}" href="/settings"{% if active_nav == 'settings' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>서버 설정</a>
+  </nav>
+  <div class="sidebar-bottom"><span class="local-label">로컬 워크스페이스</span><a href="/docs" target="_blank" rel="noopener">API 문서 ↗</a></div>
+</aside>
+<div class="workspace">
+  <header class="topbar"><span>음성 전사 관리</span><span id="worker-status" class="worker-status" role="status"><span class="status-dot" aria-hidden="true"></span><span id="worker-label">처리기 확인 중</span></span></header>
+  <main id="main-content">
+    <div class="mock-notice" id="mode-notice"><span class="mock-tag" id="mode-tag">{{ 'LOCAL' if current_mode == 'local' else 'MOCK' if current_mode == 'mock' else '확인 중' }}</span><span id="mode-description">{{ '로컬 전사 모드 · 설정한 v1 실행체를 사용하며 외부 STT를 호출하지 않습니다.' if current_mode == 'local' else '모의 전사 모드 · 실제 음성 인식 결과가 아닙니다.' if current_mode == 'mock' else '작업의 실행 모드를 확인하고 있습니다.' }}</span></div>
+    <noscript><p class="alert error">파일 제출과 결과 조회를 위해 JavaScript를 켜 주세요.</p></noscript>
+    {% block content %}{% endblock %}
+    <footer>Capstone STT <span aria-hidden="true">·</span> 파일 접수부터 결과 확인까지</footer>
+  </main>
+</div>
+</body>
+</html>

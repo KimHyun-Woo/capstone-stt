@@ -1,0 +1,255 @@
+from pathlib import Path
+from typing import Literal, Protocol
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .models import ErrorInfo, ExecutionSettings, mock_allowed_units
+
+
+class Metrics(BaseModel):
+    attempted_window_count: int = 0
+    failed_window_count: int = 0
+    retranscription_ratio: float | None = None
+    successful_retranscription_ratio: float | None = None
+
+
+class Cost(BaseModel):
+    kind: Literal["mock", "unavailable"] = "mock"
+    currency: None = None
+    cloud_only_estimated_amount: None = None
+    hybrid_estimated_amount: None = None
+    savings_ratio: None = None
+    estimated_billable_seconds: int | None = None
+    actual_external_request_count: Literal[0] = 0
+
+
+class Confidence(BaseModel):
+    kind: str
+    value: float = Field(allow_inf_nan=False)
+    higher_is_better: bool | None
+
+
+class Review(BaseModel):
+    required: bool = Field(strict=True)
+    reasons: list[str]
+
+
+class LocalProvenance(BaseModel):
+    request_id: UUID
+    model_version: str = Field(min_length=1)
+    config_version: str = Field(min_length=1)
+    engine_revision: str = Field(min_length=64, max_length=64)
+    source_duration_ms: int = Field(gt=0, strict=True)
+    normalized_duration_ms: int = Field(gt=0, strict=True)
+    normalization: Literal["pcm-s16le-16khz-mono-v1"] = "pcm-s16le-16khz-mono-v1"
+
+
+class Segment(BaseModel):
+    segment_id: str = Field(min_length=1)
+    start_ms: int = Field(ge=0, strict=True)
+    end_ms: int = Field(gt=0, strict=True)
+    original_text: str
+    local_text: str
+    retranscribed_text: str | None
+    text: str
+    source: Literal["local", "retranscribed", "retranscription_failed"]
+    confidence: Confidence | None
+    error: ErrorInfo | None
+    review: Review | None = None
+
+
+class TimelinePiece(BaseModel):
+    clip_start_ms: int = Field(ge=0, strict=True)
+    clip_end_ms: int = Field(gt=0, strict=True)
+    source_start_ms: int = Field(ge=0, strict=True)
+    source_end_ms: int = Field(gt=0, strict=True)
+
+
+class Window(BaseModel):
+    window_id: str = Field(min_length=1)
+    target_segment_ids: list[str]
+    clip_duration_ms: int = Field(gt=0, le=15000, strict=True)
+    timeline: list[TimelinePiece]
+    status: Literal["success", "failed"]
+    error: ErrorInfo | None
+    policy_version: Literal["mock-single-segment-v1"] = "mock-single-segment-v1"
+    provider_request_id: None = None
+
+
+class PipelineContext(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    job_id: UUID
+    input_path: Path
+    duration_ms: int = Field(gt=0)
+    settings_revision: int = Field(ge=1)
+    settings: ExecutionSettings
+
+
+class PipelineResult(BaseModel):
+    """Persisted Mock or local-only output; hybrid mapping remains a separate contract."""
+
+    schema_version: Literal["web-result-0.1", "web-result-0.2"] = "web-result-0.1"
+    job_id: UUID
+    pipeline_mode: Literal["mock", "local"] = "mock"
+    settings_revision: int = Field(ge=1)
+    duration_ms: int = Field(gt=0)
+    outcome: Literal["success", "partial_success"]
+    segments: list[Segment]
+    windows: list[Window]
+    metrics: Metrics
+    cost: Cost
+    producer: Literal["mock-pipeline-v1", "v1-local-pipeline-v1"] = "mock-pipeline-v1"
+    local_engine: LocalProvenance | None = None
+
+    @property
+    def text(self) -> str:
+        return "\n".join(segment.text for segment in self.segments)
+
+    @model_validator(mode="after")
+    def validate_result(self) -> "PipelineResult":
+        if self.pipeline_mode == "local":
+            return self.validate_local()
+        if (
+            self.producer != "mock-pipeline-v1"
+            or self.local_engine is not None
+            or self.schema_version != "web-result-0.1"
+            or self.cost.kind != "mock"
+        ):
+            raise ValueError("Mock provenance mismatch")
+        segments = {s.segment_id: s for s in self.segments}
+        if not 1 <= len(segments) <= 4 or len(segments) != len(self.segments):
+            raise ValueError("구간은 비어 있거나 중복될 수 없습니다.")
+        previous_end = 0
+        for s in self.segments:
+            if not previous_end <= s.start_ms < s.end_ms <= self.duration_ms:
+                raise ValueError("잘못된 구간 시각·순서입니다.")
+            if s.end_ms - s.start_ms > 15000:
+                raise ValueError("Mock 구간은 15초 이하여야 합니다.")
+            previous_end = s.end_ms
+            if s.original_text != s.local_text:
+                raise ValueError("Mock은 로컬 원문을 변경하지 않습니다.")
+            if s.source == "retranscribed":
+                valid = (
+                    s.retranscribed_text is not None
+                    and s.text == s.retranscribed_text
+                    and s.error is None
+                )
+            else:
+                valid = s.retranscribed_text is None and s.text == s.local_text
+                valid = valid and ((s.error is not None) == (s.source == "retranscription_failed"))
+            if not valid:
+                raise ValueError("교체 결과·원문 유지·오류가 일치하지 않습니다.")
+        targets = set()
+        windows = set()
+        sent_ms = successful_ms = failed = 0
+        for w in self.windows:
+            if w.window_id in windows or len(w.target_segment_ids) != 1 or len(w.timeline) != 1:
+                raise ValueError("잘못된 Mock 요청 창입니다.")
+            windows.add(w.window_id)
+            segment_id = w.target_segment_ids[0]
+            if segment_id not in segments or segment_id in targets:
+                raise ValueError("중복되거나 존재하지 않는 교체 구간입니다.")
+            targets.add(segment_id)
+            s = segments[segment_id]
+            p = w.timeline[0]
+            if (p.clip_start_ms, p.clip_end_ms, p.source_start_ms, p.source_end_ms) != (
+                0,
+                w.clip_duration_ms,
+                s.start_ms,
+                s.end_ms,
+            ) or w.clip_duration_ms != s.end_ms - s.start_ms:
+                raise ValueError("전송·원본 시각 대응이 일치하지 않습니다.")
+            is_failed = w.status == "failed"
+            if is_failed != (w.error is not None) or is_failed != (
+                s.source == "retranscription_failed"
+            ):
+                raise ValueError("요청 창과 구간 실패가 일치하지 않습니다.")
+            if not is_failed and s.source != "retranscribed":
+                raise ValueError("성공 창에는 교체 구간이 필요합니다.")
+            if w.error != s.error:
+                raise ValueError("요청 창과 구간 오류가 일치하지 않습니다.")
+            sent_ms += w.clip_duration_ms
+            successful_ms += 0 if is_failed else w.clip_duration_ms
+            failed += int(is_failed)
+        if any(s.source != "local" and s.segment_id not in targets for s in self.segments):
+            raise ValueError("요청 없이 구간을 교체할 수 없습니다.")
+        expected_metrics = Metrics(
+            attempted_window_count=len(self.windows),
+            failed_window_count=failed,
+            retranscription_ratio=sent_ms / self.duration_ms,
+            successful_retranscription_ratio=successful_ms / self.duration_ms,
+        )
+        if self.metrics != expected_metrics or self.cost.estimated_billable_seconds != 15 * len(
+            self.windows
+        ):
+            raise ValueError("처리 기록과 지표·모의 과금이 일치하지 않습니다.")
+        if self.outcome != ("partial_success" if failed else "success"):
+            raise ValueError("완료 결과와 구간 실패가 일치하지 않습니다.")
+        return self
+
+    def validate_local(self) -> "PipelineResult":
+        if (
+            self.schema_version != "web-result-0.2"
+            or self.producer != "v1-local-pipeline-v1"
+            or self.local_engine is None
+        ):
+            raise ValueError("Local engine provenance missing")
+        if self.local_engine.normalized_duration_ms != self.duration_ms:
+            raise ValueError("Normalized duration mismatch")
+        if (
+            self.outcome != "success"
+            or self.windows
+            or self.cost != Cost(kind="unavailable", estimated_billable_seconds=0)
+        ):
+            raise ValueError("Local-only output must not contain retranscription or Mock cost")
+        if self.metrics != Metrics(retranscription_ratio=0, successful_retranscription_ratio=0):
+            raise ValueError("Local-only metrics mismatch")
+        seen, previous_start = set(), -1
+        for segment in self.segments:
+            if (
+                segment.segment_id in seen
+                or not previous_start <= segment.start_ms < segment.end_ms <= self.duration_ms
+            ):
+                raise ValueError("Invalid local segment identity/time")
+            seen.add(segment.segment_id)
+            previous_start = segment.start_ms
+            if (
+                segment.source != "local"
+                or segment.review is None
+                or segment.retranscribed_text is not None
+                or segment.error is not None
+                or segment.text != segment.local_text
+                or segment.text != segment.original_text
+            ):
+                raise ValueError("Local baseline was modified")
+        return self
+
+    def validate_context(self, context: PipelineContext) -> None:
+        if self.pipeline_mode != context.settings.pipeline_mode:
+            raise ValueError("Result execution mode mismatch")
+        source_duration = (
+            self.local_engine.source_duration_ms
+            if self.pipeline_mode == "local" and self.local_engine
+            else self.duration_ms
+        )
+        if (self.job_id, self.settings_revision, source_duration) != (
+            context.job_id,
+            context.settings_revision,
+            context.duration_ms,
+        ):
+            raise ValueError("엔진 응답이 작업 실행 문맥과 일치하지 않습니다.")
+        if self.pipeline_mode == "local":
+            if (
+                self.local_engine is None
+                or self.local_engine.engine_revision != context.settings.local_engine_revision
+            ):
+                raise ValueError("Local engine profile changed")
+        elif len(self.windows) > mock_allowed_units(
+            context.duration_ms, context.settings.budget_ratio
+        ):
+            raise ValueError("모의 재전사 비용 한도를 초과했습니다.")
+
+
+class Pipeline(Protocol):
+    def process(self, context: PipelineContext) -> PipelineResult: ...

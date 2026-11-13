@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<a class="back-link" href="/">← 전사 작업으로</a>
+<div class="page-heading"><div class="heading-copy"><p class="eyebrow">TRANSCRIPT</p><h1 id="job-filename">작업 확인 중…</h1></div><button id="download-txt" class="button primary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>TXT 저장</button></div>
+<p id="job-fetch-error" class="alert error" role="alert" hidden></p>
+<section class="panel job-overview" aria-label="작업 정보">
+  <div class="job-state-row"><span id="job-state" class="badge">조회 중</span><button id="retry-job" class="button quiet small" type="button">다시 조회</button></div>
+  <dl class="metadata"><div><dt>음성 길이</dt><dd id="job-duration">—</dd></div><div><dt>접수 일시</dt><dd id="job-created">—</dd></div><div class="job-id"><dt>작업 ID</dt><dd>{{ job_id }}</dd></div></dl>
+</section>
+<section id="job-processing" class="panel processing-panel" aria-live="polite"><h2 id="processing-title">작업을 확인하고 있습니다</h2><p id="processing-description" class="muted">저장된 처리 상태를 불러옵니다.</p><progress id="processing-progress" max="100" aria-label="전사 처리 진행"></progress></section>
+<p id="job-failure" class="alert error" role="alert" hidden></p>
+<p id="job-partial" class="alert warning" hidden>일부 구간의 재전사에 실패해 해당 구간의 로컬 원문을 유지했습니다. 구간 상세에서 확인할 수 있습니다.</p>
+<div id="job-result" hidden>
+  <dl class="metrics"><div><dt>재전사 비율</dt><dd id="job-ratio">—</dd></div><div><dt>재전사 실패 요청</dt><dd id="job-failed-count">—</dd></div><div><dt>예상 비용</dt><dd id="job-cost">미설정</dd></div><div><dt>예상 과금 음성</dt><dd id="job-billing">—</dd></div></dl>
+  <section class="panel transcript-panel" aria-labelledby="transcript-heading"><div class="panel-heading"><h2 id="transcript-heading">최종 전사문</h2><span class="mock-tag" id="result-mode-tag">확인 중</span></div><pre id="transcript-text" class="transcript" tabindex="0"></pre><p class="result-note muted small" id="result-note"></p></section>
+  <details class="panel segments-panel"><summary>구간 상세 <span id="segment-count" class="muted small"></span></summary><ol id="segments-list" class="segments-list"></ol></details>
+</div>
+{% endblock %}

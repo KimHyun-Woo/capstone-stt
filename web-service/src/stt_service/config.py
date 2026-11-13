@@ -1,0 +1,37 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from stt_service.domain.local_engine import V1EngineConfig
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    data_dir: Path
+    ffprobe: str = "ffprobe"
+    max_file_bytes: int = 8 * 1024**3
+    max_duration_ms: int = 43_200_000
+    probe_timeout_seconds: float = 15
+    chunk_bytes: int = 64 * 1024
+    multipart_overhead_bytes: int = 64 * 1024
+    ffmpeg: str = "ffmpeg"
+    local_engine: V1EngineConfig | None = None
+
+    @classmethod
+    def from_env(cls) -> "RuntimeConfig":
+        data_dir = Path(os.environ.get("STT_DATA_DIR", "var")).resolve()
+        local_probe = data_dir / "tools" / "ffprobe.exe"
+        probe = os.environ.get("STT_FFPROBE") or (
+            str(local_probe) if local_probe.is_file() else "ffprobe"
+        )
+        local_ffmpeg = data_dir / "tools" / "ffmpeg.exe"
+        ffmpeg = os.environ.get("STT_FFMPEG") or (
+            str(local_ffmpeg) if local_ffmpeg.is_file() else "ffmpeg"
+        )
+        profile = os.environ.get("STT_LOCAL_ENGINE_CONFIG")
+        engine = V1EngineConfig.model_validate_json(Path(profile).read_bytes()) if profile else None
+        return cls(data_dir=data_dir, ffprobe=probe, ffmpeg=ffmpeg, local_engine=engine)
+
+    def prepare(self) -> None:
+        for name in ("uploads", "jobs", "runtime"):
+            (self.data_dir / name).mkdir(parents=True, exist_ok=True)

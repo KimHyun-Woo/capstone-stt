@@ -1,0 +1,114 @@
+import { $, api, json, poll, message, badge, duration, timestamp, timecode, percent, cost, workerAvailable, showMode } from "./common.js";
+
+export function initJob() {
+  const id = document.body.dataset.jobId, path = `/v1/jobs/${encodeURIComponent(id)}`;
+  let currentJob, resultReady = false, downloading = false;
+  function waiting() {
+    if (currentJob?.status !== "queued") return;
+    $("processing-title").textContent = "처리 순서를 기다리고 있습니다";
+    $("processing-description").textContent = workerAvailable === false
+      ? "처리기가 연결되어 있지 않습니다. 서버에서 별도 워커를 실행하면 순서대로 처리합니다."
+      : "다른 작업이 끝나면 별도 처리기가 전사를 시작합니다.";
+  }
+  window.addEventListener("worker-status-change", waiting);
+  function renderJob(job) {
+    currentJob = job;
+    showMode(job.pipeline_mode);
+    document.title = `${job.original_filename} · Capstone STT`;
+    $("job-filename").textContent = job.original_filename;
+    $("job-duration").textContent = duration(job.duration_ms);
+    $("job-created").textContent = timestamp(job.created_at);
+    badge($("job-state"), job);
+    $("job-processing").hidden = job.status === "completed";
+    $("job-failure").hidden = true;
+    $("job-partial").hidden = job.outcome !== "partial_success";
+    if (job.status === "queued") {
+      $("processing-progress").value = 0;
+      waiting();
+    } else if (job.status === "running") {
+      $("processing-title").textContent = job.pipeline_mode === "local" ? "로컬 전사를 처리하고 있습니다" : "모의 전사를 처리하고 있습니다";
+      $("processing-description").textContent = "진행 상태를 자동으로 확인합니다. 이 페이지를 닫아도 서버의 작업은 계속됩니다.";
+      if (job.progress_percent == null) $("processing-progress").removeAttribute("value");
+      else $("processing-progress").value = job.progress_percent;
+    }
+    if (job.outcome === "failure") {
+      message("job-failure", `처리에 실패했습니다. ${job.error?.message || "작업을 다시 제출해 주세요."}`);
+      $("job-result").hidden = true;
+      $("download-txt").hidden = true;
+    }
+  }
+  function renderSegments(segments) {
+    const fragment = document.createDocumentFragment();
+    const sources = { local: ["로컬", ""], retranscribed: ["재전사", "working"], retranscription_failed: ["재전사 실패 · 원문 유지", "partial"] };
+    for (const segment of segments) {
+      const item = document.createElement("li"); item.className = "segment";
+      const header = document.createElement("div"); header.className = "segment-header";
+      const time = document.createElement("span"); time.className = "segment-time";
+      time.textContent = `${timecode(segment.start_ms)} – ${timecode(segment.end_ms)}`;
+      const source = document.createElement("span"), display = sources[segment.source] || ["출처 미확인", ""];
+      source.className = `badge ${display[1]}`; source.textContent = display[0];
+      header.append(time, source);
+      const text = document.createElement("p"); text.textContent = segment.text;
+      item.append(header, text);
+      if (segment.original_text !== segment.text || segment.local_text !== segment.original_text) {
+        const details = document.createElement("details"), summary = document.createElement("summary"), original = document.createElement("p");
+        summary.textContent = "로컬 원문 보기"; original.textContent = segment.local_text;
+        details.append(summary, original); item.append(details);
+      }
+      if (segment.error) {
+        const error = document.createElement("p"); error.className = "muted small";
+        error.textContent = segment.error.message; item.append(error);
+      }
+      fragment.append(item);
+    }
+    $("segments-list").replaceChildren(fragment);
+    $("segment-count").textContent = `${segments.length}개`;
+  }
+  const watcher = poll(async (signal) => {
+    const job = await json(path, { signal });
+    if (signal.aborted) return;
+    renderJob(job); message("job-fetch-error");
+    if (job.status !== "completed") return;
+    if (job.outcome === "failure") return false;
+    const [transcript, collection] = await Promise.all([
+      json(`${path}/transcript`, { signal }), json(`${path}/segments`, { signal }),
+    ]);
+    if (signal.aborted) return;
+    $("transcript-text").textContent = transcript.text;
+    $("result-mode-tag").textContent = job.pipeline_mode === "local" ? "LOCAL" : "MOCK";
+    $("result-note").textContent = job.pipeline_mode === "local" ? "설정한 v1 실행체의 로컬 전사 원문입니다. 외부 재전사·LLM 교정은 적용하지 않았습니다." : "Mock 예시 구간으로 생성한 결과이며 전체 음성을 인식한 전사문이 아닙니다.";
+    if (!transcript.text) $("result-note").textContent = "로컬 실행체가 빈 전사 결과를 반환했습니다. 무음일 수 있습니다.";
+    $("job-ratio").textContent = percent(job.metrics.retranscription_ratio);
+    $("job-failed-count").textContent = `${job.metrics.failed_window_count}건`;
+    $("job-cost").textContent = cost(job.cost);
+    $("job-billing").textContent = job.cost.estimated_billable_seconds == null ? "미설정" : duration(job.cost.estimated_billable_seconds * 1000);
+    renderSegments(collection.segments);
+    $("job-result").hidden = false; $("download-txt").hidden = false;
+    resultReady = true;
+    message("job-fetch-error");
+    return false;
+  }, (error) => {
+    if (error.status === 404) {
+      $("job-filename").textContent = "작업을 찾을 수 없습니다";
+      $("job-processing").hidden = true;
+      $("job-state").textContent = "작업 없음";
+    }
+    message("job-fetch-error", `${error.message} ‘다시 조회’로 확인할 수 있습니다.`);
+    // A terminal job must not repeatedly re-fetch missing/corrupt result files.
+    if (currentJob?.status === "completed" || error.status === 404) watcher.halt();
+  });
+  $("retry-job").addEventListener("click", () => watcher.refresh());
+  $("download-txt").addEventListener("click", async () => {
+    if (!resultReady || downloading) return;
+    downloading = true; $("download-txt").disabled = true;
+    try {
+      const response = await api(`${path}/transcript?format=txt`), blob = await response.blob();
+      const url = URL.createObjectURL(blob), link = document.createElement("a");
+      link.href = url; link.download = `${id}.${currentJob.pipeline_mode}.txt`;
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      message("job-fetch-error");
+    } catch (error) { message("job-fetch-error", `TXT를 저장하지 못했습니다. ${error.message}`); }
+    finally { downloading = false; $("download-txt").disabled = false; }
+  });
+}

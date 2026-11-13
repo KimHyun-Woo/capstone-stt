@@ -1,0 +1,76 @@
+import { $, json, message, bytes, duration, showMode } from "./common.js";
+
+export function initSettings() {
+  const providers = { local_stt_provider: "local-provider", llm_provider: "llm-provider", cloud_stt_provider: "cloud-provider" };
+  let loaded, baselinePercent, busy = false, conflict = false;
+  function changes() {
+    const patch = {};
+    if (!loaded) return patch;
+    for (const [key, id] of Object.entries(providers)) if ($(id).value !== loaded[key]) patch[key] = $(id).value;
+    if ($("budget-percent").value !== baselinePercent) patch.budget_ratio = Number($("budget-percent").value) / 100;
+    return patch;
+  }
+  function controls() {
+    for (const id of [...Object.values(providers), "budget-percent"]) $(id).disabled = busy || !loaded;
+    const local = $("local-provider").value === "v1";
+    if (loaded) {
+      $("cloud-provider").value = local ? "none" : "mock";
+      $("cloud-provider").disabled = true;
+      $("budget-percent").disabled = busy || local;
+      $("budget-help").textContent = local ? "로컬 전사만 실행하므로 클라우드 예산을 적용하지 않습니다. 외부 STT·LLM 호출은 없습니다." : "전체 음성을 클라우드 STT로 처리할 때의 비용 대비 예산입니다. 0%는 로컬 전사만 사용합니다. LLM 비용은 별도이며 Mock에서는 실제 과금이 발생하지 않습니다.";
+    }
+    $("save-settings").disabled = busy || conflict || !loaded || !$("settings-form").checkValidity() || !Object.keys(changes()).length;
+    $("reload-settings").disabled = busy;
+  }
+  function render(value) {
+    loaded = value; conflict = false;
+    for (const [key, id] of Object.entries(providers)) {
+      const role = key.replace("_provider", "");
+      const options = value.supported_providers[role].map(provider => {
+        const option = document.createElement("option");
+        option.value = provider; option.textContent = provider === "none" ? "사용 안 함" : provider === "mock" ? "Mock · 모의 제공사" : provider === "v1" ? "로컬 STT · v1 실행체" : provider;
+        return option;
+      });
+      if (!options.some(option => option.value === value[key])) {
+        const unavailable = document.createElement("option"); unavailable.value = value[key]; unavailable.textContent = "현재 제공사 · 실행체 설정 없음"; unavailable.disabled = true; options.push(unavailable);
+      }
+      $(id).replaceChildren(...options); $(id).value = value[key];
+    }
+    $("budget-percent").value = String(value.budget_ratio * 100);
+    baselinePercent = $("budget-percent").value;
+    showMode(value.pipeline_mode);
+    $("settings-mode-tag").textContent = value.pipeline_mode === "local" ? "LOCAL" : "MOCK";
+    $("provider-note").textContent = value.local_engine_configured ? "로컬 전사 실행체가 설정되어 있습니다. 로컬 모드는 외부 재전사·LLM 교정 없이 원문만 반환합니다." : "현재 Mock 제공사만 실행할 수 있습니다. 서버에 로컬 실행체 설정 파일을 지정하면 로컬 전사를 선택할 수 있습니다.";
+    $("settings-formats").textContent = value.limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ");
+    $("settings-size").textContent = `최대 ${bytes(value.limits.max_file_bytes)}`;
+    $("settings-duration").textContent = `최대 ${duration(value.limits.max_duration_ms)}`;
+  }
+  async function load() {
+    if (busy) return;
+    busy = true; controls(); message("settings-success");
+    try { render(await json("/v1/admin/settings")); message("settings-error"); }
+    catch (error) { message("settings-error", error.message); }
+    finally { busy = false; controls(); }
+  }
+  $("settings-form").addEventListener("input", () => { message("settings-success"); controls(); });
+  $("settings-form").addEventListener("change", controls);
+  $("reload-settings").addEventListener("click", load);
+  $("settings-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const patch = changes();
+    if (busy || conflict || !loaded || !Object.keys(patch).length || !$("settings-form").reportValidity()) return;
+    busy = true; controls(); message("settings-success");
+    try {
+      const value = await json("/v1/admin/settings", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...patch, expected_revision: loaded.revision }),
+      });
+      render(value); message("settings-error");
+      message("settings-success", "설정을 저장했습니다. 새로 접수하는 작업부터 적용됩니다.");
+    } catch (error) {
+      conflict = error.status === 409;
+      message("settings-error", conflict ? "다른 화면에서 설정이 변경되었습니다. 입력값을 확인한 후 ‘다시 불러오기’로 최신 설정을 불러와 주세요." : error.message);
+    } finally { busy = false; controls(); }
+  });
+  load();
+}

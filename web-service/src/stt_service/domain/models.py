@@ -1,0 +1,90 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+SUPPORTED_EXTENSIONS = (".wav", ".flac", ".mp3", ".aac", ".m4a")
+JobStatus = Literal["queued", "running", "completed"]
+Outcome = Literal["success", "partial_success", "failure"]
+
+
+def utc_timestamp(moment: datetime) -> str:
+    if moment.utcoffset() is None:
+        raise ValueError("시각에는 시간대가 필요합니다.")
+    return moment.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def utc_now() -> str:
+    return utc_timestamp(datetime.now(timezone.utc))
+
+
+class ErrorInfo(BaseModel):
+    code: str
+    message: str
+    retryable: bool = Field(strict=True)
+
+
+class ServiceError(Exception):
+    def __init__(self, code: str, message: str, retryable: bool = False):
+        super().__init__(message)
+        self.info = ErrorInfo(code=code, message=message, retryable=retryable)
+
+
+class ExecutionSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    pipeline_mode: Literal["mock", "local"] = "mock"
+    local_stt_provider: Literal["mock", "v1"] = "mock"
+    llm_provider: Literal["none"] = "none"
+    cloud_stt_provider: Literal["mock", "none"] = "mock"
+    budget_ratio: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
+    budget_basis: Literal["cloud_stt_cost_ratio"] = "cloud_stt_cost_ratio"
+    billing_policy_version: Literal["mock-15s-v1", "no-external-v1"] = "mock-15s-v1"
+    local_engine_revision: str | None = None
+
+    @model_validator(mode="after")
+    def consistent_mode(self):
+        expected = (
+            ("local", "none", "no-external-v1")
+            if self.local_stt_provider == "v1"
+            else ("mock", "mock", "mock-15s-v1")
+        )
+        if (self.pipeline_mode, self.cloud_stt_provider, self.billing_policy_version) != expected:
+            raise ValueError("Inconsistent pipeline/provider/billing configuration")
+        return self
+
+
+class SettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=1, strict=True)
+    budget_ratio: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, strict=True)
+    local_stt_provider: Literal["mock", "v1"] | None = None
+    llm_provider: Literal["none"] | None = None
+    cloud_stt_provider: Literal["mock", "none"] | None = None
+
+    @model_validator(mode="after")
+    def validate_changes(self) -> "SettingsPatch":
+        changes = self.model_fields_set - {"expected_revision"}
+        if not changes or any(getattr(self, name) is None for name in changes):
+            raise ValueError("변경할 설정을 하나 이상 지정해야 하며 null은 허용하지 않습니다.")
+        return self
+
+    def changes(self) -> dict:
+        return self.model_dump(exclude_unset=True, exclude={"expected_revision"})
+
+
+class MediaInfo(BaseModel):
+    format_name: str
+    duration_ms: int | None = Field(ge=0)
+
+
+class MediaInspection(BaseModel):
+    media: MediaInfo | None = None
+    error: ErrorInfo | None = None
+
+
+def mock_allowed_units(duration_ms: int, budget_ratio: float) -> int:
+    if duration_ms <= 0:
+        return 0
+    baseline_units = (duration_ms + 14_999) // 15_000
+    return int(Decimal(baseline_units) * Decimal(str(budget_ratio)))

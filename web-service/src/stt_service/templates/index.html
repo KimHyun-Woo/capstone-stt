@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">TRANSCRIPTION</p><h1>전사 작업</h1><p class="muted">음성 파일을 제출하고 처리 상태와 저장된 결과를 확인하세요.</p></div></div>
+<section class="panel upload-panel" aria-labelledby="upload-heading">
+  <div class="panel-heading"><div><h2 id="upload-heading">새 전사</h2><p class="muted small">한 번에 파일 하나를 제출할 수 있습니다.</p></div></div>
+  <form id="upload-form" action="/v1/jobs" method="post" enctype="multipart/form-data">
+    <div id="dropzone" class="dropzone">
+      <div class="upload-symbol"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></div>
+      <p class="drop-title">음성 파일을 여기에 놓으세요</p><p class="muted small">또는 기기에서 파일을 선택하세요.</p>
+      <input id="audio-file" class="sr-only" type="file" name="file" accept=".wav,.flac,.mp3,.aac,.m4a" tabindex="-1" aria-label="음성 파일">
+      <button id="choose-file" class="button secondary" type="button">파일 선택</button>
+      <p id="upload-limits" class="muted fine">업로드 제한 확인 중…</p>
+    </div>
+    <div id="selected-file" class="selected-file" hidden><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><div class="file-summary"><strong id="selected-name"></strong><span id="selected-size" class="muted small"></span></div><button id="remove-file" class="button quiet small" type="button">선택 해제</button></div>
+    <p id="upload-error" class="alert error" role="alert" hidden></p>
+    <button id="retry-upload-config" class="button quiet small" type="button" hidden>업로드 설정 다시 확인</button>
+    <div id="upload-progress-area" class="upload-progress" hidden><span id="upload-progress-label" class="small" role="status">전송 중…</span><progress id="upload-progress" max="100" aria-label="파일 전송 진행률"></progress></div>
+    <div class="upload-actions"><span class="muted small">접수 후 처리기가 순서대로 실행합니다.</span><button id="submit-upload" class="button primary" type="submit" disabled>전사 시작 <span aria-hidden="true">→</span></button></div>
+  </form>
+</section>
+<section class="panel jobs-panel" aria-labelledby="jobs-heading">
+  <div class="panel-heading"><div><h2 id="jobs-heading">최근 작업</h2><p class="muted small">처리 상태는 자동으로 갱신됩니다.</p></div><button id="refresh-jobs" class="button quiet small" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>새로고침</button></div>
+  <p id="jobs-error" class="alert error inset" role="alert" hidden></p>
+  <p id="jobs-loading" class="empty-state">작업을 불러오는 중입니다…</p>
+  <div id="jobs-empty" class="empty-state" hidden><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><p>아직 제출한 작업이 없습니다.</p><span class="muted small">음성 파일을 선택해 첫 작업을 시작하세요.</span></div>
+  <div id="jobs-table-wrapper" class="table-scroll" hidden><table><caption class="sr-only">최근 전사 작업 목록</caption><thead><tr><th scope="col">파일명</th><th scope="col">접수 일시</th><th scope="col">상태</th><th scope="col">재전사 비율</th><th scope="col">예상 비용</th></tr></thead><tbody id="jobs-body"></tbody></table></div>
+  <div class="pagination"><button id="previous-page" class="button quiet small" type="button" disabled>← 이전</button><span id="page-label" class="muted small">1 페이지</span><button id="next-page" class="button quiet small" type="button" disabled>다음 →</button></div>
+</section>
+<template id="job-row-template"><tr><td><a data-field="filename" class="filename-link"></a><span data-field="mode" class="muted fine"></span></td><td data-field="created" class="muted small"></td><td><span data-field="status" class="badge"></span></td><td data-field="ratio"></td><td data-field="cost" class="muted"></td></tr></template>
+{% endblock %}
