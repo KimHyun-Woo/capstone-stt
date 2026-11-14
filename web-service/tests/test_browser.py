@@ -449,3 +449,65 @@ def test_browser_selects_local_llm_and_shows_unicode_risk_spans(tmp_path, browse
     finally:
         context.close()
     assert errors == []
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
+    tmp_path, browser, monkeypatch, failed
+):
+    import httpx
+    from test_llm import select, selected_client
+    from test_vertex import configured_worker, vertex_profile, vertex_response
+
+    data = tmp_path / "data"
+    config = RuntimeConfig(
+        data_dir=data, local_engine=profile(tmp_path), vertex_llm=vertex_profile()
+    )
+
+    def respond(request):
+        value = vertex_response(request)
+        if failed:
+            value.pop("candidates")
+        return httpx.Response(200, json=value)
+
+    with selected_client(config) as client:
+        select(client, "vertex_gemini")
+        job_id = client.post("/v1/jobs", files={"file": ("fixture.wav", b"synthetic")}).json()[
+            "job_id"
+        ]
+        with configured_worker(config, respond) as worker:
+            assert worker.run_once()
+    (data / "vertex.json").write_text(config.vertex_llm.model_dump_json(), encoding="utf-8")
+    engine_file = tmp_path / "engine.json"
+    engine_file.write_text(config.local_engine.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(engine_file))
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = candidate.getsockname()[1]
+    context = browser.new_context()
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        with live_server(data, port) as api:
+            page.goto(str(api.base_url) + "/settings")
+            expect(page.locator("#llm-provider")).to_have_value("vertex_gemini")
+            expect(page.locator("#provider-note")).to_contain_text("Google Cloud로 전송")
+            page.locator("#llm-provider").select_option("none")
+            page.locator("#save-settings").click()
+            expect(page.locator("#settings-success")).to_be_visible()
+            page.locator("#llm-provider").select_option("vertex_gemini")
+            page.locator("#save-settings").click()
+            expect(page.locator("#settings-success")).to_be_visible()
+            assert api.get("/v1/admin/settings").json()["llm_provider"] == "vertex_gemini"
+            page.goto(str(api.base_url) + f"/jobs/{job_id}")
+            expect(page.locator("#job-llm-usage")).to_contain_text("요청 시도 1회")
+            expect(page.locator("#job-llm-usage")).to_contain_text("보고된 총 토큰 57")
+            expect(page.locator("#job-llm-usage")).to_contain_text("크레딧 적용은 Google Cloud")
+            if failed:
+                expect(page.locator("#job-failure")).to_be_visible()
+            else:
+                expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
+    finally:
+        context.close()
+    assert errors == []

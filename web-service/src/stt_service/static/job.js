@@ -19,6 +19,13 @@ export function initJob() {
     $("job-duration").textContent = duration(job.duration_ms);
     $("job-created").textContent = timestamp(job.created_at);
     badge($("job-state"), job);
+    const usage = job.cost.llm_usage;
+    $("job-llm-usage").hidden = !usage;
+    if (usage) {
+      const reported = usage.requests.filter(request => request.total_tokens != null);
+      const tokens = reported.reduce((sum, request) => sum + request.total_tokens, 0);
+      $("job-llm-usage").textContent = `Vertex 요청 시도 ${usage.requests.length}회 · 보고된 총 토큰 ${reported.length ? tokens : "미보고"}${reported.length && reported.length !== usage.requests.length ? " (일부 응답)" : ""} · 금액·크레딧 적용은 Google Cloud 결제 내역에서 확인`;
+    }
     $("job-processing").hidden = job.status === "completed";
     $("job-failure").hidden = true;
     $("job-partial").hidden = job.outcome !== "partial_success";

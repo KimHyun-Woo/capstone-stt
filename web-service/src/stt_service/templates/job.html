@@ -6,6 +6,7 @@
 <section class="panel job-overview" aria-label="작업 정보">
   <div class="job-state-row"><span id="job-state" class="badge">조회 중</span><button id="retry-job" class="button quiet small" type="button">다시 조회</button></div>
   <dl class="metadata"><div><dt>음성 길이</dt><dd id="job-duration">—</dd></div><div><dt>접수 일시</dt><dd id="job-created">—</dd></div><div class="job-id"><dt>작업 ID</dt><dd>{{ job_id }}</dd></div></dl>
+  <p id="job-llm-usage" class="muted small" hidden></p>
 </section>
 <section id="job-processing" class="panel processing-panel" aria-live="polite"><h2 id="processing-title">작업을 확인하고 있습니다</h2><p id="processing-description" class="muted">저장된 처리 상태를 불러옵니다.</p><progress id="processing-progress" max="100" aria-label="전사 처리 진행"></progress></section>
 <p id="job-failure" class="alert error" role="alert" hidden></p>

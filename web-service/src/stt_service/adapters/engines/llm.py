@@ -39,6 +39,24 @@ def _parse_json(value):
     return json.loads(value, object_pairs_hook=_strict_object)
 
 
+def build_batches(inputs: list[dict], config) -> list[list[dict]]:
+    batches, batch = [], []
+    for item in inputs:
+        proposed = batch + [item]
+        if batch and (
+            len(proposed) > config.batch_size
+            or len(json.dumps(proposed, ensure_ascii=False)) > config.max_input_chars
+        ):
+            batches.append(batch)
+            batch = []
+        batch.append(item)
+        if len(json.dumps(batch, ensure_ascii=False)) > config.max_input_chars:
+            raise ServiceError("SELECTION_FAILED", "LLM 입력이 설정한 요청 크기를 넘었습니다.")
+    if batch:
+        batches.append(batch)
+    return batches
+
+
 class OllamaRiskAssessor:
     def __init__(self, config: OllamaRiskConfig, *, transport=None):
         self.config, self.transport = config, transport
@@ -46,20 +64,7 @@ class OllamaRiskAssessor:
     def assess(self, transcript_id: UUID, inputs: list[dict]) -> RiskEvaluation:
         config = self.config
         originals = {item["segment_id"]: item["local_text"] for item in inputs}
-        batches, batch = [], []
-        for item in inputs:
-            proposed = batch + [item]
-            if batch and (
-                len(proposed) > config.batch_size
-                or len(json.dumps(proposed, ensure_ascii=False)) > config.max_input_chars
-            ):
-                batches.append(batch)
-                batch = []
-            batch.append(item)
-            if len(json.dumps(batch, ensure_ascii=False)) > config.max_input_chars:
-                raise ServiceError("SELECTION_FAILED", "LLM 입력이 설정한 요청 크기를 넘었습니다.")
-        if batch:
-            batches.append(batch)
+        batches = build_batches(inputs, config)
         assessments = []
         deadline = time.monotonic() + config.total_timeout_seconds
         try:

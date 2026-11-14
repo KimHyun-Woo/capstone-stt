@@ -30,6 +30,7 @@ def fresh_checkout(tmp_path):
         "README.md",
         "local-engine.example.json",
         "llm.example.json",
+        "vertex.example.json",
         "setup.bat",
         "run.bat",
         "stop.bat",

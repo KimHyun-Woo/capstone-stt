@@ -95,12 +95,12 @@ class Settings(ExecutionSettings):
             revision=revision,
             supported_providers={
                 "local_stt": ["mock", "v1"] if config.local_engine else ["mock"],
-                "llm": ["none", "ollama"] if config.local_engine and config.local_llm else ["none"],
+                "llm": ["none", *config.llm_profiles] if config.local_engine else ["none"],
                 "cloud_stt": ["mock", "none"] if config.local_engine else ["mock"],
             },
             local_engine_configured=config.local_engine is not None,
             credentials_configured={},
-            llm_models={"ollama": config.local_llm.model} if config.local_llm else {},
+            llm_models={name: profile.model for name, profile in config.llm_profiles.items()},
             limits=Limits(
                 supported_extensions=list(SUPPORTED_EXTENSIONS),
                 max_file_bytes=config.max_file_bytes,

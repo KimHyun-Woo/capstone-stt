@@ -1,0 +1,222 @@
+"""Vertex Gemini REST + ADC. No AI Studio key, model retries, or credit assumptions."""
+
+import json
+import time
+from uuid import UUID
+
+import google.auth
+import httpx
+import requests
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request
+
+from stt_service.domain.llm import (
+    ExternalLlmUsage,
+    ExternalRequestUsage,
+    RiskEvaluation,
+    RiskResponse,
+    RiskRun,
+    VertexRiskConfig,
+)
+from stt_service.domain.models import ServiceError
+
+from .llm import SYSTEM_PROMPT, _parse_json, build_batches
+
+
+class AdcHeaders:
+    def __init__(self):
+        self.credentials = None
+
+    def __call__(self, url: str, project_id: str) -> dict[str, str]:
+        with requests.Session() as session:
+            session.trust_env = False
+            request = Request(session=session)
+            if self.credentials is None:
+                self.credentials, _ = google.auth.default(
+                    scopes=["https://www.googleapis.com/auth/cloud-platform"],
+                    request=request,
+                    quota_project_id=project_id,
+                )
+            headers = {}
+            self.credentials.before_request(request, "POST", url, headers)
+        return headers
+
+
+def response_schema() -> dict:
+    """Resolve Pydantic refs and retain the documented Vertex schema subset."""
+    schema = RiskResponse.model_json_schema()
+    definitions = schema.get("$defs", {})
+
+    def convert(node):
+        if "$ref" in node:
+            return convert(definitions[node["$ref"].rsplit("/", 1)[-1]])
+        output = {}
+        if "type" in node:
+            output["type"] = node["type"].upper()
+        for key in ("required", "minimum", "maximum", "minItems", "maxItems", "description"):
+            if key in node:
+                output[key] = node[key]
+        if "properties" in node:
+            output["properties"] = {
+                name: convert(value) for name, value in node["properties"].items()
+            }
+            output["propertyOrdering"] = list(output["properties"])
+        if "items" in node:
+            output["items"] = convert(node["items"])
+        return output
+
+    return convert(schema)
+
+
+class VertexRiskAssessor:
+    def __init__(self, config: VertexRiskConfig, *, transport=None, headers_factory=None):
+        self.config, self.transport = config, transport
+        self.headers_factory = headers_factory if headers_factory is not None else AdcHeaders()
+
+    def assess(self, transcript_id: UUID, inputs: list[dict], *, on_usage=None) -> RiskEvaluation:
+        config = self.config
+        if not config.allow_text_export:
+            raise ServiceError(
+                "LLM_EXPORT_DISABLED", "Vertex로 텍스트를 전송하도록 허용되지 않았습니다."
+            )
+        batches = build_batches(inputs, config)
+        if len(batches) > config.max_requests_per_job:
+            raise ServiceError(
+                "LLM_REQUEST_LIMIT",
+                "예상 LLM 요청 수가 작업별 한도를 넘었습니다. 외부 요청은 시작하지 않았습니다.",
+            )
+        usage = ExternalLlmUsage(model=config.model)
+
+        def notify():
+            if on_usage is not None:
+                on_usage(usage.model_copy(deep=True))
+
+        notify()
+        assessments = []
+        deadline = time.monotonic() + config.total_timeout_seconds
+        with httpx.Client(
+            transport=self.transport, trust_env=False, follow_redirects=False
+        ) as client:
+            for number, batch in enumerate(batches, 1):
+                try:
+                    headers = self.headers_factory(config.endpoint, config.project_id)
+                except (GoogleAuthError, requests.RequestException, OSError, ValueError) as exc:
+                    raise ServiceError(
+                        "LLM_AUTH_FAILED",
+                        "Vertex ADC 인증을 확인해 주세요. 인증 원문은 공개하지 않습니다.",
+                    ) from exc
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ServiceError(
+                        "SELECTION_FAILED", "Vertex 판별의 전체 시간 제한을 넘었습니다.", True
+                    )
+                record = ExternalRequestUsage(attempt=number, state="prepared")
+                usage.requests.append(record)
+                # Persist before any billable request; if this fails, do not send.
+                notify()
+                body = {
+                    "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "transcript_id": str(transcript_id),
+                                            "segments": batch,
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                }
+                            ],
+                        }
+                    ],
+                    "generationConfig": {
+                        "temperature": 0,
+                        "candidateCount": 1,
+                        "maxOutputTokens": config.max_output_tokens,
+                        "responseMimeType": "application/json",
+                        "responseSchema": response_schema(),
+                    },
+                }
+                try:
+                    with client.stream(
+                        "POST",
+                        config.endpoint,
+                        headers=headers,
+                        json=body,
+                        timeout=min(config.timeout_seconds, remaining),
+                    ) as response:
+                        record.http_status = response.status_code
+                        record.state = "response_received"
+                        notify()
+                        response.raise_for_status()
+                        output = bytearray()
+                        for chunk in response.iter_bytes():
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("Vertex total deadline")
+                            if len(output) + len(chunk) > config.max_response_bytes:
+                                raise ValueError("Vertex response limit")
+                            output.extend(chunk)
+                    envelope = _parse_json(output)
+                    raw_usage = envelope.get("usageMetadata", {})
+                    fields = {
+                        "prompt_tokens": "promptTokenCount",
+                        "output_tokens": "candidatesTokenCount",
+                        "thoughts_tokens": "thoughtsTokenCount",
+                        "total_tokens": "totalTokenCount",
+                    }
+                    parsed_usage = ExternalRequestUsage.model_validate(
+                        record.model_dump()
+                        | {
+                            "response_id": envelope.get("responseId"),
+                            **{target: raw_usage.get(source) for target, source in fields.items()},
+                        }
+                    )
+                    record = parsed_usage
+                    usage.requests[-1] = record
+                    notify()  # Usage survives blocked or contract-invalid model output.
+                    candidates = envelope["candidates"]
+                    if len(candidates) != 1 or candidates[0].get("finishReason") not in {
+                        "STOP",
+                        "FINISH_REASON_STOP",
+                    }:
+                        raise ValueError("Blocked/incomplete Vertex response")
+                    parts = candidates[0]["content"]["parts"]
+                    content = "".join(
+                        part["text"] for part in parts if not part.get("thought", False)
+                    )
+                    result = RiskResponse.model_validate(_parse_json(content))
+                    result.validate_inputs(
+                        {item["segment_id"]: item["local_text"] for item in batch}
+                    )
+                    assessments.extend(result.assessments)
+                except (httpx.HTTPError, TimeoutError) as exc:
+                    record.state = "failed"
+                    notify()
+                    raise ServiceError(
+                        "SELECTION_FAILED",
+                        "Vertex 요청에 실패했습니다. 자동 재시도하지 않으며 비용 적용 여부는 결제 내역을 확인해 주세요.",
+                        True,
+                    ) from exc
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+                    record.state = "failed"
+                    notify()
+                    raise ServiceError(
+                        "SELECTION_FAILED",
+                        "Vertex의 응답·위험 위치가 판별 계약과 일치하지 않습니다.",
+                    ) from exc
+        result = RiskResponse(assessments=assessments)
+        result.validate_inputs({item["segment_id"]: item["local_text"] for item in inputs})
+        return RiskEvaluation(
+            transcript_id=transcript_id,
+            response=result,
+            run=RiskRun(
+                provider="vertex_gemini",
+                model=config.model,
+                profile_revision=config.fingerprint,
+                request_count=len(batches),
+                external_usage=usage,
+            ),
+        )

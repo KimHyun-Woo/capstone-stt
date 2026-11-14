@@ -2,7 +2,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from stt_service.domain.llm import OllamaRiskConfig
+from stt_service.domain.llm import OllamaRiskConfig, VertexRiskConfig
 from stt_service.domain.local_engine import V1EngineConfig
 
 
@@ -18,6 +18,18 @@ class RuntimeConfig:
     ffmpeg: str = "ffmpeg"
     local_engine: V1EngineConfig | None = None
     local_llm: OllamaRiskConfig | None = None
+    vertex_llm: VertexRiskConfig | None = None
+
+    @property
+    def llm_profiles(self) -> dict:
+        profiles = {"ollama": self.local_llm} if self.local_llm else {}
+        if self.vertex_llm and self.vertex_llm.allow_text_export:
+            profiles["vertex_gemini"] = self.vertex_llm
+        return profiles
+
+    @property
+    def llm_revisions(self) -> dict[str, str]:
+        return {name: profile.fingerprint for name, profile in self.llm_profiles.items()}
 
     @classmethod
     def from_env(cls) -> "RuntimeConfig":
@@ -40,8 +52,21 @@ class RuntimeConfig:
         )
         if os.environ.get("STT_LLM_CONFIG") and not llm_path.is_file():
             raise ValueError("STT_LLM_CONFIG file missing")
+        vertex_path = Path(os.environ.get("STT_VERTEX_CONFIG", str(data_dir / "vertex.json")))
+        vertex = (
+            VertexRiskConfig.model_validate_json(vertex_path.read_bytes())
+            if vertex_path.is_file()
+            else None
+        )
+        if os.environ.get("STT_VERTEX_CONFIG") and not vertex_path.is_file():
+            raise ValueError("STT_VERTEX_CONFIG file missing")
         return cls(
-            data_dir=data_dir, ffprobe=probe, ffmpeg=ffmpeg, local_engine=engine, local_llm=llm
+            data_dir=data_dir,
+            ffprobe=probe,
+            ffmpeg=ffmpeg,
+            local_engine=engine,
+            local_llm=llm,
+            vertex_llm=vertex,
         )
 
     def prepare(self) -> None:

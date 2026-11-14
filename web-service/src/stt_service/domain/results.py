@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .llm import RiskAssessment, RiskRun
+from .llm import ExternalLlmUsage, RiskAssessment, RiskRun
 from .models import ErrorInfo, ExecutionSettings, mock_allowed_units
 
 
@@ -22,7 +22,17 @@ class Cost(BaseModel):
     hybrid_estimated_amount: None = None
     savings_ratio: None = None
     estimated_billable_seconds: int | None = None
-    actual_external_request_count: Literal[0] = 0
+    actual_external_request_count: int | None = Field(default=0, ge=0, strict=True)
+    llm_usage: ExternalLlmUsage | None = None
+
+    @classmethod
+    def for_external_usage(cls, usage: ExternalLlmUsage) -> "Cost":
+        return cls(
+            kind="unavailable",
+            estimated_billable_seconds=0,
+            actual_external_request_count=usage.confirmed_request_count,
+            llm_usage=usage,
+        )
 
 
 class Confidence(BaseModel):
@@ -120,6 +130,8 @@ class PipelineResult(BaseModel):
             or self.local_engine is not None
             or self.schema_version != "web-result-0.1"
             or self.cost.kind != "mock"
+            or self.cost.actual_external_request_count != 0
+            or self.cost.llm_usage is not None
         ):
             raise ValueError("Mock provenance mismatch")
         segments = {s.segment_id: s for s in self.segments}
@@ -194,6 +206,29 @@ class PipelineResult(BaseModel):
         return self
 
     def validate_local(self) -> "PipelineResult":
+        usage = self.llm.external_usage if self.llm else None
+        if self.llm and self.llm.provider == "vertex_gemini":
+            if (
+                usage is None
+                or usage.provider != self.llm.provider
+                or usage.model != self.llm.model
+                or len(usage.requests) != self.llm.request_count
+            ):
+                raise ValueError("External LLM usage missing/inconsistent")
+            if any(
+                r.state != "response_received"
+                or r.http_status is None
+                or not 200 <= r.http_status < 300
+                for r in usage.requests
+            ):
+                raise ValueError("Incomplete external LLM request in successful output")
+        elif usage is not None:
+            raise ValueError("Unexpected external LLM usage")
+        expected_cost = (
+            Cost.for_external_usage(usage)
+            if usage is not None
+            else Cost(kind="unavailable", estimated_billable_seconds=0)
+        )
         if (
             self.schema_version != ("web-result-0.3" if self.llm else "web-result-0.2")
             or self.producer != "v1-local-pipeline-v1"
@@ -202,11 +237,7 @@ class PipelineResult(BaseModel):
             raise ValueError("Local engine provenance missing")
         if self.local_engine.normalized_duration_ms != self.duration_ms:
             raise ValueError("Normalized duration mismatch")
-        if (
-            self.outcome != "success"
-            or self.windows
-            or self.cost != Cost(kind="unavailable", estimated_billable_seconds=0)
-        ):
+        if self.outcome != "success" or self.windows or self.cost != expected_cost:
             raise ValueError("Local-only output must not contain retranscription or Mock cost")
         if self.metrics != Metrics(retranscription_ratio=0, successful_retranscription_ratio=0):
             raise ValueError("Local-only metrics mismatch")

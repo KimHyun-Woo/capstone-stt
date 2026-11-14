@@ -35,18 +35,24 @@ class ExecutionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     pipeline_mode: Literal["mock", "local"] = "mock"
     local_stt_provider: Literal["mock", "v1"] = "mock"
-    llm_provider: Literal["none", "ollama"] = "none"
+    llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
     llm_profile_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     cloud_stt_provider: Literal["mock", "none"] = "mock"
     budget_ratio: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
     budget_basis: Literal["cloud_stt_cost_ratio"] = "cloud_stt_cost_ratio"
-    billing_policy_version: Literal["mock-15s-v1", "no-external-v1"] = "mock-15s-v1"
+    billing_policy_version: Literal["mock-15s-v1", "no-external-v1", "vertex-llm-v1"] = (
+        "mock-15s-v1"
+    )
     local_engine_revision: str | None = None
 
     @model_validator(mode="after")
     def consistent_mode(self):
         expected = (
-            ("local", "none", "no-external-v1")
+            (
+                "local",
+                "none",
+                "vertex-llm-v1" if self.llm_provider == "vertex_gemini" else "no-external-v1",
+            )
             if self.local_stt_provider == "v1"
             else ("mock", "mock", "mock-15s-v1")
         )
@@ -64,7 +70,7 @@ class SettingsPatch(BaseModel):
     expected_revision: int = Field(ge=1, strict=True)
     budget_ratio: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, strict=True)
     local_stt_provider: Literal["mock", "v1"] | None = None
-    llm_provider: Literal["none", "ollama"] | None = None
+    llm_provider: Literal["none", "ollama", "vertex_gemini"] | None = None
     cloud_stt_provider: Literal["mock", "none"] | None = None
 
     @model_validator(mode="after")

@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import event, insert, inspect, text, update
 from sqlmodel import Session, SQLModel, create_engine, select
 
+from stt_service.domain.llm import ExternalLlmUsage
 from stt_service.domain.models import (
     ErrorInfo,
     ExecutionSettings,
@@ -15,7 +16,7 @@ from stt_service.domain.models import (
     utc_now,
     utc_timestamp,
 )
-from stt_service.domain.results import PipelineResult
+from stt_service.domain.results import Cost, PipelineResult
 
 from .models import JobFileRow, JobRow, SegmentRow, SettingsRow, WindowRow, WorkerRuntimeRow
 
@@ -154,6 +155,12 @@ class Store:
                 if not local and "llm_provider" not in patch.changes():
                     values["llm_provider"] = "none"
             values["llm_profile_revision"] = None
+            if values["local_stt_provider"] == "v1":
+                values["billing_policy_version"] = (
+                    "vertex-llm-v1"
+                    if values["llm_provider"] == "vertex_gemini"
+                    else "no-external-v1"
+                )
             try:
                 updated = ExecutionSettings.model_validate(values)
             except ValidationError as exc:
@@ -174,6 +181,7 @@ class Store:
         *,
         local_engine_revision: str | None = None,
         llm_profile_revision: str | None = None,
+        llm_profile_revisions: dict[str, str] | None = None,
     ) -> JobRow:
         with Session(self.engine, expire_on_commit=False) as session:
             session.exec(text("BEGIN IMMEDIATE"))
@@ -191,6 +199,8 @@ class Store:
                     update={"local_engine_revision": local_engine_revision}
                 )
             if execution.llm_provider != "none":
+                if llm_profile_revisions is not None:
+                    llm_profile_revision = llm_profile_revisions.get(execution.llm_provider)
                 if not llm_profile_revision:
                     raise ServiceError(
                         "LLM_UNAVAILABLE", "선택한 LLM 실행체가 설정되지 않았습니다.", True
@@ -351,5 +361,17 @@ class Store:
             row.cost_json = result.cost.model_dump_json()
             row.status, row.outcome = "completed", result.outcome
             row.completed_at, row.progress_percent, row.error_json = utc_now(), 100, None
+            session.add(row)
+            session.commit()
+
+    def record_external_usage(self, job_id: str, worker_id: str, usage: ExternalLlmUsage) -> None:
+        with Session(self.engine) as session:
+            session.exec(text("BEGIN IMMEDIATE"))
+            row = session.get(JobRow, job_id)
+            if row is None or row.status != "running" or row.worker_id != worker_id:
+                raise ServiceError(
+                    "STORAGE_ERROR", "외부 요청 사용 기록을 저장할 작업 소유권이 없습니다."
+                )
+            row.cost_json = Cost.for_external_usage(usage).model_dump_json()
             session.add(row)
             session.commit()

@@ -18,6 +18,7 @@ from .llm import OllamaRiskAssessor
 from .mock import MockPipeline
 from .process import exchange
 from .v1 import V1Transcriber
+from .vertex import VertexRiskAssessor
 
 
 class LocalPipeline:
@@ -136,15 +137,22 @@ class LocalPipeline:
 
 class ConfiguredPipeline:
     def __init__(
-        self, config: RuntimeConfig, *, risk_providers: dict[str, RiskAssessor] | None = None
+        self,
+        config: RuntimeConfig,
+        *,
+        risk_providers: dict[str, RiskAssessor] | None = None,
+        external_usage_sink=None,
     ):
         self.mock, self.local = MockPipeline(), LocalPipeline(config)
-        self.llm_profiles = {"ollama": config.local_llm.fingerprint} if config.local_llm else {}
+        self.llm_profiles = config.llm_revisions
+        self.external_usage_sink = external_usage_sink
         self.risk_providers = risk_providers
         if self.risk_providers is None:
             self.risk_providers = (
                 {"ollama": OllamaRiskAssessor(config.local_llm)} if config.local_llm else {}
             )
+            if "vertex_gemini" in self.llm_profiles:
+                self.risk_providers["vertex_gemini"] = VertexRiskAssessor(config.vertex_llm)
 
     def process(self, context: PipelineContext) -> PipelineResult:
         provider = context.settings.llm_provider
@@ -174,13 +182,26 @@ class ConfiguredPipeline:
                     else None,
                 }
             )
-        evaluation = self.risk_providers[provider].assess(context.job_id, inputs)
+        if provider == "vertex_gemini":
+            if self.external_usage_sink is None:
+                raise ServiceError("STORAGE_ERROR", "외부 LLM 사용 기록 저장소가 필요합니다.")
+            evaluation = self.risk_providers[provider].assess(
+                context.job_id,
+                inputs,
+                on_usage=lambda usage: self.external_usage_sink(str(context.job_id), usage),
+            )
+        else:
+            evaluation = self.risk_providers[provider].assess(context.job_id, inputs)
         if evaluation.transcript_id != context.job_id:
             raise ServiceError("SELECTION_FAILED", "LLM 판별 결과의 작업 ID가 일치하지 않습니다.")
         evaluation.response.validate_inputs({s.segment_id: s.local_text for s in result.segments})
         by_id = {a.segment_id: a for a in evaluation.response.assessments}
         updated = result.model_dump(mode="json")
         updated.update(schema_version="web-result-0.3", llm=evaluation.run.model_dump(mode="json"))
+        if evaluation.run.external_usage is not None:
+            updated["cost"] = Cost.for_external_usage(evaluation.run.external_usage).model_dump(
+                mode="json"
+            )
         for segment in updated["segments"]:
             segment["llm_assessment"] = by_id[segment["segment_id"]].model_dump(mode="json")
         return PipelineResult.model_validate(updated)

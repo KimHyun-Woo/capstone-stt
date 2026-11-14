@@ -80,9 +80,7 @@ class JobService:
                 local_engine_revision=self.config.local_engine.fingerprint
                 if self.config.local_engine
                 else None,
-                llm_profile_revision=self.config.local_llm.fingerprint
-                if self.config.local_llm
-                else None,
+                llm_profile_revisions=self.config.llm_revisions,
             )
         except BaseException:
             if temp_path:

@@ -19,6 +19,7 @@ dependencies = [
   "portalocker>=3,<4",
   "pywin32>=312; sys_platform == 'win32'",
   "httpx>=0.28,<1",
+  "google-auth[requests]>=2,<3",
 ]
 
 [dependency-groups]
@@ -38,7 +39,7 @@ stt-worker = "stt_service.worker:run"
 packages = ["src/stt_service"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["src", "tests", "windows", "setup.bat", "run.bat", "stop.bat", "pyproject.toml", "uv.lock", "README.md", ".python-version", "local-engine.example.json", "llm.example.json"]
+only-include = ["src", "tests", "windows", "setup.bat", "run.bat", "stop.bat", "pyproject.toml", "uv.lock", "README.md", ".python-version", "local-engine.example.json", "llm.example.json", "vertex.example.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

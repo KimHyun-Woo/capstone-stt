@@ -5,9 +5,9 @@
 | 모드 | 하는 일 | 검증 상태 |
 | --- | --- | --- |
 | **Mock** · 기본 | 가짜 전사·구간 재처리 결과로 접수·대기·완료·TXT 흐름 시험 | API·영속성·브라우저 검증 완료. 음성 인식 아님 |
-| **LOCAL / v1** | FFmpeg 정규화 → 팀 Whisper → 원문·구간·NLL 보존, 선택적으로 로컬 LLM 위험 위치 판별 | 어댑터·추론 대역 검증 완료. 실제 GPU 품질·속도·VRAM은 별도 검증 |
+| **LOCAL / v1** | FFmpeg 정규화 → 팀 Whisper → 원문·구간·NLL 보존, 선택적으로 LLM 위험 위치 판별 | 어댑터·추론 대역 검증 완료. 실제 GPU 품질·속도·VRAM은 별도 검증 |
 
-로컬 LLM은 의심 위치·위험도 판별까지 연결했습니다. 문장 교정·클라우드 재전사·실제 외부 비용 계산은 후속 범위입니다. 외부 LLM 제공사는 미정이며 어댑터는 아직 없습니다. 외부 STT API를 호출하지 않습니다. LAN 접속은 후속 목표이며 현재 실행 도구로 공개하지 않습니다.
+로컬 LLM은 의심 위치·위험도 판별까지 연결했습니다. 문장 교정·클라우드 재전사·실제 외부 비용 계산은 후속 범위입니다. 외부 LLM은 Vertex Gemini 어댑터를 연결했으며 실제 인증·크레딧 적용·모델 호출은 별도 검증 대상입니다. 외부 STT API를 호출하지 않습니다. LAN 접속은 후속 목표이며 현재 실행 도구로 공개하지 않습니다.
 
 ## 1. Windows 빠른 시작
 
@@ -44,7 +44,7 @@ cd web-service
 
 설치 다운로드의 URL·버전·SHA-256은 [`windows/tools.json`](windows/tools.json)에 고정하며 ZIP을 검사한 뒤 실행 파일만 추출합니다. uv는 [Astral 릴리스](https://github.com/astral-sh/uv/releases/tag/0.11.28), FFmpeg는 [Gyan 릴리스](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2)를 사용합니다. 실행 파일은 Git에 포함하지 않습니다.
 
-최초 설치에는 인터넷이 필요합니다. 설치와 모델 준비 후 앱 UI·전사는 원격 자원을 요구하지 않습니다. `/docs`의 Swagger UI는 기본 CDN을 사용하므로 화면 로딩에 인터넷이 필요할 수 있습니다. 고급 사용자의 `setup.bat -Offline`은 검증된 ZIP·Python·uv 의존성 캐시가 **이미 있는 경우만** 지원합니다. 캐시 경로는 `STT_SETUP_DOWNLOADS_DIR`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`로 지정할 수 있습니다.
+최초 설치에는 인터넷이 필요합니다. 설치와 모델 준비 후 Mock·로컬 STT/Ollama는 원격 추론을 요구하지 않습니다. Vertex를 선택하면 인터넷과 Google Cloud 인증이 필요합니다. `/docs`의 Swagger UI는 기본 CDN을 사용하므로 화면 로딩에 인터넷이 필요할 수 있습니다. 고급 사용자의 `setup.bat -Offline`은 검증된 ZIP·Python·uv 의존성 캐시가 **이미 있는 경우만** 지원합니다. 캐시 경로는 `STT_SETUP_DOWNLOADS_DIR`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`로 지정할 수 있습니다.
 
 ## 2. 실제 로컬 GPU 전사 준비
 
@@ -78,11 +78,15 @@ cd web-service
 
 ### LLM을 선택해서 사용하기
 
-로컬 STT 검증 후 LLM은 **사용 안 함 / 로컬 Ollama 모델**로 선택합니다. 외부 LLM도 같은 판별 계약으로 추가할 수 있게 분리했으며, 제공사는 아직 정하지 않았습니다.
+로컬 STT 검증 후 LLM은 **사용 안 함 / 로컬 Ollama / Vertex Gemini** 중 등록된 제공사를 선택합니다. 원문은 유지하고 의심 위치·위험도만 저장합니다.
 
 1. 앱을 종료하고 `llm.example.json`을 `var/llm.json`으로 복사합니다.
 2. `model`을 로컬 Ollama에 설치한 모델명으로 바꾸고 `run.bat`로 실행합니다.
 3. `/settings`에서 로컬 STT v1과 텍스트 LLM을 선택해 저장합니다. 이후 새 작업의 구간 상세에서 위험 위치·점수를 확인합니다.
+
+Vertex는 Google Cloud 프로젝트·지역·Gemini 모델과 ADC 인증을 준비하고, `vertex.example.json`을 `var/vertex.json`으로 복사해 설정합니다. **$300 체험 크레딧의 잔액·만료일·Vertex 적용 여부는 계정에서 먼저 확인**해야 합니다. `allow_text_export` 기본값은 `false`이며, 허용 후 웹에서 Vertex를 선택하면 전사 텍스트·문맥을 Google Cloud로 전송합니다. 음성은 보내지 않습니다.
+
+설치·인증·크레딧 조건과 요청 1회로 제한한 합성 문장 점검 명령은 [Vertex 연결 안내](VERTEX.md)를 따릅니다. 앱은 사용량을 기록하지만 무료 적용이나 계정 지출 한도를 보장하지 않습니다.
 
 LLM은 원문을 수정하지 않습니다. 대기 작업의 LLM 설정도 접수 시 고정하며, 필수 판별 실패는 `SELECTION_FAILED`로 기록합니다. **실제 LLM 품질·속도·VRAM은 미검증**입니다. 모델 준비·설정 항목·외부 어댑터 경계는 [LLM 안내](LLM.md)를 따릅니다.
 
@@ -134,7 +138,7 @@ uv sync --locked
 - `STT_TEST_TEAM_V1`: 팀 `b_worker.py` 경로. 실제 추론을 대역으로 교체해 계약만 시험.
 - `STT_TEST_WINDOWS_BOOTSTRAP=1`: 검증된 도구 ZIP·Python·의존성 캐시가 있을 때 새 폴더에서 offline 설치·배치 실행을 시험. `STT_SETUP_DOWNLOADS_DIR`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`를 준비.
 
-2026-11-14 Windows·Python 3.13.13·SQLite 3.53.1에서 팀 브랜치의 **198개 시험을 통과**했습니다. 검증된 캐시를 사용한 한글·공백·`&` 경로의 새 폴더 offline 설치·Mock 전사·TXT·중복 실행·종료를 포함합니다. 실행 창 강제 종료, 소속 추론 자식 종료, 중단 작업 복구, 다른 포트·워커 보호와 로컬 LLM 선택·판별 계약·원문 보존·재조회도 확인했습니다. **실제 모델 품질·속도·VRAM·장시간 부하·LAN은 미검증**입니다.
+2026-11-14 Windows·Python 3.13.13·SQLite 3.53.1에서 팀 브랜치의 **230개 시험을 통과**했습니다. 검증된 캐시를 사용한 한글·공백·`&` 경로의 새 폴더 offline 설치·Mock 전사·TXT·중복 실행·종료를 포함합니다. 실행 창 강제 종료, 소속 추론 자식 종료, 중단 작업 복구, 다른 포트·워커 보호와 LLM 선택·판별 계약·원문 보존·재조회와 Vertex ADC/HTTP 대역·요청 전후 사용기록·실패 및 중단 시 기록 보존도 확인했습니다. **실제 모델 품질·속도·VRAM·장시간 부하·LAN은 미검증**입니다.
 
 개별 실행·문제 분석이 필요하면 같은 데이터·미디어·profile 환경 변수를 설정한 두 터미널에서 `.venv/Scripts/stt-api.exe`와 `stt-worker.exe`를 실행할 수 있습니다. 원클릭 실행과 수동 실행을 섞지 않습니다. 상세 환경 변수와 결과 계약은 [로컬 어댑터 문서](../docs/web-local-stt-adapter.md)에 있습니다.
 

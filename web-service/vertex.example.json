@@ -1,0 +1,13 @@
+{
+  "project_id": "replace-with-project-id",
+  "location": "global",
+  "model": "gemini-replace-with-enabled-model-id",
+  "allow_text_export": false,
+  "max_requests_per_job": 3,
+  "max_output_tokens": 2048,
+  "timeout_seconds": 120,
+  "total_timeout_seconds": 1800,
+  "batch_size": 8,
+  "max_input_chars": 24000,
+  "max_response_bytes": 262144
+}

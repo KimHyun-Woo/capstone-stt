@@ -22,7 +22,12 @@ def get_settings(request: Request) -> Settings:
 def patch_settings(request: Request, patch: SettingsPatch) -> Settings:
     if patch.local_stt_provider == "v1" and not request.app.state.config.local_engine:
         raise ServiceError("ENGINE_UNAVAILABLE", "서버에 로컬 전사 실행체를 먼저 설정해 주세요.")
-    if patch.llm_provider == "ollama" and not request.app.state.config.local_llm:
-        raise ServiceError("LLM_UNAVAILABLE", "서버에 로컬 LLM 실행 설정을 먼저 등록해 주세요.")
+    if (
+        patch.llm_provider not in {None, "none"}
+        and patch.llm_provider not in request.app.state.config.llm_profiles
+    ):
+        raise ServiceError(
+            "LLM_UNAVAILABLE", "서버에 선택한 LLM 실행 설정과 전송 허용 여부를 먼저 확인해 주세요."
+        )
     revision, settings = request.app.state.store.patch_settings(patch)
     return Settings.build(revision, settings, request.app.state.config)

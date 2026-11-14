@@ -43,7 +43,13 @@ class Worker:
             self.store,
             self.files,
             inspector or FFprobeInspector(config),
-            pipeline or ConfiguredPipeline(config),
+            pipeline
+            or ConfiguredPipeline(
+                config,
+                external_usage_sink=lambda job_id, usage: self.store.record_external_usage(
+                    job_id, self.worker_id, usage
+                ),
+            ),
         )
         self.lock = WorkerLock(config.data_dir)
         self.stop = threading.Event()
