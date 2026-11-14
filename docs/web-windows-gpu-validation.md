@@ -1,109 +1,60 @@
 # Windows GPU PC 검증 순서
 
-대상은 현재 로컬 v1 웹 서비스다. 개발 PC에서는 합성 음성·추론 대역으로 검증했다. **GPU PC의 실제 Python·모델·CUDA 실행은 아직 확인하지 않았다.** 모델·드라이버 설치 버전은 GPU PC의 기존 환경을 확인한 뒤 맞춘다.
+대상은 `feature/web-service-mvp`의 웹 서비스·로컬 v1 어댑터입니다. 개발 PC의 Mock·합성 음성·추론 대역 시험과 **GPU PC의 실제 모델 검증을 구분**합니다. 아래 준비·설정 성공만으로 전사 품질이나 성능을 확인한 것은 아닙니다.
 
-## 1. 가져올 코드와 별도 준비물
-
-웹 서비스가 포함된 `feature/web-service-mvp` 브랜치를 clone/pull하고 저장소 루트에서 시작한다. 이 브랜치는 `integration/midterm`을 기준으로 웹 서비스를 별도 추가한 것이다.
+## 1. 브랜치 가져오기
 
 ```powershell
 git clone --branch feature/web-service-mvp https://github.com/KimHyun-Woo/capstone-stt.git
-Set-Location capstone-stt
+cd capstone-stt\web-service
 ```
 
-이미 저장소가 있으면 현재 변경을 확인한 뒤 `git fetch origin`, `git switch --track origin/feature/web-service-mvp`를 사용한다. 로컬 브랜치가 이미 있으면 `git switch feature/web-service-mvp` 후 `git pull --ff-only`한다. 기존 작업을 강제로 초기화하지 않는다.
+기존 clone은 변경을 확인하고 해당 브랜치에서 `git pull --ff-only`합니다. 기존 작업을 강제로 초기화하지 않습니다. 다른 PC의 가상환경·개인 설정·음성·모델·DB·전사 결과는 복사하지 않습니다.
 
-Git 대상은 웹 소스·테스트·잠금 파일·가짜 설정 예제와 관련 문서다. 다음은 PC별로 별도 준비한다.
+## 2. 먼저 Mock 확인
 
-- uv와 Python 3.13.13: 웹 실행 환경. `.python-version`과 `uv.lock` 사용.
-- FFmpeg·ffprobe: `web-service/var/tools/ffmpeg.exe`, `ffprobe.exe` 등에 둔다. 실행 파일은 Git에 포함하지 않는다.
-- 실제 추론 Python: 팀 STT 의존성이 설치된 별도 환경. 웹 `.venv`에 torch 등을 함께 설치하지 않는다.
-- 로컬 모델 폴더와 짧은 시험 음성. 모델·음성은 Git에 추가하지 않는다.
+이 폴더의 `setup.bat`에서 **1 Mock**을 고르고 `run.bat`를 실행합니다. 웹 Python·의존성·FFmpeg/ffprobe는 설치 도구가 준비합니다. 인터넷은 최초 설치에 필요합니다.
 
-개인 지침·키·가상환경·DB·결과도 옮기지 않는다. GPU PC의 새 `var/`에서 시작한다.
+브라우저에서 짧은 WAV·M4A 제출 → `MOCK` 표시 → 완료 → TXT 저장 → `stop.bat` → 재실행 후 같은 작업 조회를 확인합니다. 이 단계는 모델·GPU를 사용하지 않으며 전사문은 가짜입니다. 명령 옵션과 문제 해결은 [웹 README](../web-service/README.md)를 따릅니다.
 
-## 2. 먼저 웹 Mock 확인
+## 3. 추론 환경·모델 준비
 
-저장소 루트에서 실행한다. uv 설치와 미디어 도구 준비는 [서비스 안내](../web-service/README.md)를 따른다.
+- 기존 추론용 Python 3.13 실행 파일. `speech2text/requirements.txt`의 torch 2.11.0·Transformers 5.17.0 및 STT 의존성이 필요합니다. 웹 `.venv`에 추론 패키지를 함께 설치하지 않습니다.
+- 해당 Python에서 CUDA를 사용할 수 있는 GPU·드라이버·PyTorch 환경.
+- Transformers Whisper 로컬 모델 폴더. 설정·전처리 설정·가중치를 갖춰야 하며 GGUF 형식이 아닙니다.
+- 시험에 사용할 발화가 있는 짧은 WAV·M4A. 개인 음성의 공유 여부는 별도로 판단합니다.
+
+`setup.bat`를 다시 실행해 **2 로컬 GPU**를 선택하고 추론 Python·모델·팀 저장소 경로를 입력합니다. 팀 저장소 기본값은 보통 현재 폴더의 상위 경로입니다. 경로를 명령으로 전달할 수도 있습니다. 아래는 가짜 경로입니다.
 
 ```powershell
-$repoRoot = (Get-Location).Path
-Set-Location (Join-Path $repoRoot 'web-service')
-uv sync --locked --no-dev
-New-Item -ItemType Directory -Force var/tools | Out-Null
+.\setup.bat -Mode local -NoPrompt -InferencePython 'C:\Path\To\Inference\python.exe' -ModelPath 'D:\Path\To\Whisper' -RepoRoot 'D:\Path\To\capstone-stt'
 ```
 
-FFmpeg·ffprobe를 준비한 뒤 두 터미널에서 같은 `web-service/` 폴더를 연다. 터미널 1은 `.\.venv\Scripts\stt-api.exe`, 터미널 2는 `.\.venv\Scripts\stt-worker.exe`를 실행한다.
+설치 도구는 package import·주요 버전·CUDA 인식과 모델 폴더 구조를 확인하고 `var/local-engine.json`·`launcher.json`을 만듭니다. **드라이버·torch·모델 다운로드나 가중치 로딩·실제 전사는 수행하지 않습니다.** `var/setup-result.json`의 GPU 확인 결과는 환경 확인 자료입니다.
 
-GPU PC의 브라우저에서 `http://127.0.0.1:8000`을 열고 짧은 WAV를 제출해 MOCK·처리기 연결·완료·TXT 저장을 확인한다. 여기까지는 모델·GPU를 사용하지 않는다. 완료 후 두 프로세스를 종료하고 다음 설정을 준비한다.
+기존 실험은 Python 3.13.13·torch 2.11.0+cu128·Transformers 5.17.0이었습니다. GPU PC가 같은 환경이라는 뜻은 아니므로 해당 PC의 실제 버전과 드라이버를 기록합니다. beam/NLL 추출은 Transformers 버전에 영향을 받으므로 임의의 최신 버전으로 바꾸지 않습니다.
 
-## 3. GPU 추론 환경 확인
+## 4. 실제 전사 시험
 
-추론 Python과 이미 준비한 모델의 실제 경로를 입력한다. 아래 경로는 가짜다.
+`run.bat`를 실행하면 같은 profile이 API·워커에 적용되고 기본 제공사가 v1으로 설정됩니다. `LOCAL` 표시와 처리기 연결을 확인합니다. **처리기 연결은 모델 로딩 성공을 뜻하지 않습니다.**
 
-```powershell
-$inferencePython = 'C:\Path\To\Inference\python.exe'
-$modelPath = 'D:\Path\To\LocalModel'
-nvidia-smi
-& $inferencePython -c "import sys,torch,transformers; print(sys.version); print('torch',torch.__version__,'CUDA',torch.version.cuda); print('transformers',transformers.__version__); ok=torch.cuda.is_available(); print('cuda_available',ok); print(torch.cuda.get_device_name(0) if ok else 'no CUDA device'); sys.exit(0 if ok else 1)"
-if ($LASTEXITCODE -ne 0) { throw 'GPU 추론 환경부터 확인해야 합니다.' }
-```
-
-Python 경로, CUDA True, 기대한 GPU 이름인지 확인한다. 기존 실험 기록은 Python 3.13.13·torch 2.11.0+cu128·Transformers 5.17.0이지만 GPU PC가 같은 환경이라는 뜻은 아니다. 팀 코드의 beam/NLL 추출은 Transformers 버전에 영향을 받으므로 임의의 최신 버전으로 일괄 갱신하지 않는다.
-
-로컬 어댑터는 Hugging Face offline 변수를 적용하므로 실제 모델 파일과 추론 환경을 먼저 준비해야 한다. 이번 안내로 실제 모델 실행이 확인됐다고 보지 않는다.
-
-## 4. 개인 실행 profile 만들기
-
-`web-service/`에서 실행한다. 3절의 두 변수를 같은 터미널에서 사용한다. 저장소 위치는 현재 폴더로부터 구한다.
-
-```powershell
-$serviceRoot = (Get-Location).Path
-$repoRoot = Split-Path $serviceRoot -Parent
-$bridgePath = Join-Path $repoRoot 'midterm_eval/adapters/b_worker.py'
-if (-not (Test-Path -LiteralPath $bridgePath)) { throw '팀 v1 bridge가 포함된 브랜치인지 확인하세요.' }
-if (-not (Test-Path -LiteralPath $inferencePython)) { throw '추론 Python 경로를 확인하세요.' }
-if (-not (Test-Path -LiteralPath $modelPath)) { throw '로컬 모델 경로를 확인하세요.' }
-New-Item -ItemType Directory -Force var | Out-Null
-$engineProfile = Get-Content -LiteralPath local-engine.example.json -Raw | ConvertFrom-Json
-$engineProfile.command = @($inferencePython, '-X', 'utf8', $bridgePath)
-$engineProfile.working_directory = Join-Path $repoRoot 'speech2text'
-$engineProfile.environment.CAPSTONE_STT_MODEL = $modelPath
-$profilePath = Join-Path $serviceRoot 'var/local-engine.json'
-$profileJson = $engineProfile | ConvertTo-Json -Depth 6
-[System.IO.File]::WriteAllText($profilePath, $profileJson, [System.Text.UTF8Encoding]::new($false))
-```
-
-마지막 명령은 Windows PowerShell에서도 BOM 없는 UTF-8로 저장하기 위한 것이다.
-
-실제 profile은 `var/`에만 둔다. 예제의 30분·3600초 한도는 성능 보장값이 아니므로 최초에는 짧은 파일로 시험한다. profile 변경 후 API·워커를 같은 설정으로 다시 실행한다. 대기 작업의 profile 해시와 달라지면 다른 설정으로 대신 실행하지 않고 실패한다.
-
-## 5. API·워커에 같은 설정 적용
-
-두 터미널 각각에서 `web-service/`로 이동하고 다음 변수를 설정한다.
-
-```powershell
-$env:STT_DATA_DIR = Join-Path $PWD 'var'
-$env:STT_LOCAL_ENGINE_CONFIG = Join-Path $PWD 'var/local-engine.json'
-$env:STT_FFPROBE = Join-Path $PWD 'var/tools/ffprobe.exe'
-$env:STT_FFMPEG = Join-Path $PWD 'var/tools/ffmpeg.exe'
-```
-
-터미널 1은 `.\.venv\Scripts\stt-api.exe`, 터미널 2는 `.\.venv\Scripts\stt-worker.exe`를 실행한다. 브라우저 서버 설정에서 **로컬 STT · v1 실행체**를 선택해 저장하고 새 작업이 LOCAL인지 확인한다. 처리기 연결 표시가 모델 로딩 성공을 뜻하지는 않는다.
-
-## 6. 실제 검증과 기록
-
-먼저 발화가 있는 10~30초 WAV·M4A를 각각 제출한다. 무음 통과만으로 음성 인식 품질을 판정하지 않는다.
+발화가 있는 10~30초 WAV·M4A를 각각 제출합니다. 무음 통과만으로 음성 인식 품질을 판정하지 않습니다. 다음을 기록합니다.
 
 | 확인할 것 | 남길 기록 |
 | --- | --- |
 | 환경 | 코드 커밋, Python·torch·CUDA·Transformers, GPU·드라이버, 모델·dtype |
 | 기본 동작 | 작업 ID, LOCAL 표시, 완료/오류 코드, JSON·구간·TXT 본문 일치 |
 | 내용 | 실제 발화와 원문 비교, 구간 시각·순서, NLL·review 보존 |
-| 시간 | 파일 길이, 업로드·대기를 포함한 전체 소요시간. 순수 모델 시간과 구분 |
-| GPU | 실행 중 사용 여부와 메모리 관측값. 전체 GPU 메모리와 작업별 최고치를 구분 |
-| 영속성 | API 재시작 후 같은 작업·TXT 재조회 |
+| 시간 | 파일 길이, 업로드·대기·정규화·모델 로딩을 포함한 전체 소요시간. 순수 추론 시간과 구분 |
+| GPU | 실행 중 GPU 사용과 메모리 관측값. 전체 GPU 메모리와 작업별 최고치를 구분 |
+| 영속성 | 종료·재실행 후 같은 작업·TXT 재조회 |
 
-짧은 파일 통과 후 1~5분으로 늘린다. 현재 팀 v1은 작업마다 실행체·모델을 다시 올리므로 모델 로딩도 전체 소요시간에 포함된다. 8 GiB·12시간, 품질 개선, LLM·클라우드·구간 병합은 최초 GPU 시험의 통과로 보고하지 않는다.
+짧은 파일을 통과한 뒤 1~5분으로 늘립니다. 현재 v1은 작업마다 실행체·모델을 다시 올리므로 모델 로딩도 전체 소요시간에 포함됩니다. 30분 profile 한도·3600초 timeout은 성능 보장값이 아닙니다. 웹의 8 GiB·12시간 상한도 실측 통과로 해석하지 않습니다.
 
-개인 음성·결과·로그는 `var/gpu-validation/` 등에 보관하고 공유할 측정 조건·요약만 별도로 고른다. 자세한 계약·실패 의미는 [로컬 어댑터 안내](web-local-stt-adapter.md)를 따른다.
+실행 도구를 종료하면 진행 중 작업도 중단됩니다. 다음 실행에서 `WORKER_INTERRUPTED`로 기록하고 자동 재실행하지 않습니다. 저장된 완료 결과와 대기 작업은 유지합니다. 대기 로컬 작업이 있으면 모드·profile 변경을 거절하므로 접수 당시 설정으로 작업을 먼저 마칩니다.
+
+## 5. 결과 공유
+
+개인 음성·원시 결과·로그는 `var/gpu-validation/` 같은 Git 제외 경로에 둡니다. 측정 조건·오류·시간·관측값의 요약만 선별해 공유하고 API 키·개인 경로가 섞이지 않았는지 확인합니다. 실제 시험하지 않은 품질·지연·VRAM·LLM·클라우드·LAN은 통과했다고 기록하지 않습니다.
+
+로컬 결과는 현재 원문 전사만 제공합니다. 후보 교정·CLOVA 구간 재전사·병합 정책·실제 과금 검증은 후속 작업입니다. 실패 의미와 profile 계약은 [로컬 어댑터 안내](web-local-stt-adapter.md)를 참고합니다.

@@ -5,6 +5,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
@@ -75,6 +76,7 @@ def exchange(
     body: bytes,
     timeout: float,
     max_stdout: int,
+    cancelled: Callable[[], bool] | None = None,
 ) -> bytes:
     process = None
     group = None
@@ -131,6 +133,8 @@ def exchange(
             thread.start()
         deadline = time.monotonic() + timeout
         while process.poll() is None or any(thread.is_alive() for thread in threads):
+            if cancelled and cancelled():
+                raise ServiceError("ENGINE_CANCELLED", "실행을 중지했습니다.")
             if exceeded.is_set():
                 raise ServiceError(
                     "ENGINE_OUTPUT_LIMIT", "로컬 전사 응답 크기가 제한을 넘었습니다."
