@@ -12,6 +12,8 @@ build/
 !.env.example
 local-engine*.json
 !local-engine.example.json
+llm*.json
+!llm.example.json
 AGENTS.md
 AGENTS.override.md
 .agents/

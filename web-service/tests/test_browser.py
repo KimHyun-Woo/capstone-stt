@@ -375,3 +375,77 @@ def test_browser_local_mode_download_and_historical_mock(browser, tmp_path, monk
             assert errors == []
         finally:
             context.close()
+
+
+def test_browser_selects_local_llm_and_shows_unicode_risk_spans(tmp_path, browser, monkeypatch):
+    import httpx
+    from conftest import StubInspector
+    from test_llm import baseline, envelope, select, selected_client
+
+    from stt_service.adapters.engines.llm import OllamaRiskAssessor
+    from stt_service.adapters.engines.local import ConfiguredPipeline
+    from stt_service.domain.llm import OllamaRiskConfig
+
+    data = tmp_path / "data"
+    config = RuntimeConfig(
+        data_dir=data,
+        local_engine=profile(tmp_path),
+        local_llm=OllamaRiskConfig(model="TEST DOUBLE"),
+    )
+    pipeline = ConfiguredPipeline(
+        config,
+        risk_providers={
+            "ollama": OllamaRiskAssessor(
+                config.local_llm,
+                transport=httpx.MockTransport(
+                    lambda request: httpx.Response(200, json=envelope(request))
+                ),
+            )
+        },
+    )
+    pipeline.local.process = baseline
+    with selected_client(config) as client:
+        select(client, "ollama")
+        job_id = client.post("/v1/jobs", files={"file": ("fixture.wav", b"synthetic")}).json()[
+            "job_id"
+        ]
+        with Worker(config, inspector=StubInspector(), pipeline=pipeline) as worker:
+            assert worker.run_once()
+    (data / "llm.json").write_text(config.local_llm.model_dump_json(), encoding="utf-8")
+    engine_file = tmp_path / "engine.json"
+    engine_file.write_text(config.local_engine.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(engine_file))
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = candidate.getsockname()[1]
+    context = browser.new_context()
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        with live_server(data, port) as api:
+            page.goto(str(api.base_url) + "/settings")
+            expect(page.locator("#llm-provider")).to_have_value("ollama")
+            expect(page.locator("#llm-provider")).to_be_enabled()
+            page.locator("#llm-provider").select_option("none")
+            page.locator("#save-settings").click()
+            expect(page.locator("#settings-success")).to_be_visible()
+            assert api.get("/v1/admin/settings").json()["llm_provider"] == "none"
+            page.locator("#llm-provider").select_option("ollama")
+            page.locator("#save-settings").click()
+            expect(page.locator("#llm-provider")).to_have_value("ollama")
+            expect(page.locator("#settings-success")).to_be_visible()
+            page.goto(str(api.base_url) + f"/jobs/{job_id}")
+            expect(page.locator("#result-note")).to_contain_text("TEST DOUBLE")
+            expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
+            page.locator(".segments-panel > summary").click()
+            details = page.locator("#segments-list details").filter(has_text="LLM 의심 위치")
+            details.locator("summary").click()
+            expect(details).to_contain_text("“원문” · 위험도 0.80")
+            page.goto(str(api.base_url) + "/settings")
+            page.locator("#local-provider").select_option("mock")
+            expect(page.locator("#llm-provider")).to_have_value("none")
+            expect(page.locator("#llm-provider")).to_be_disabled()
+    finally:
+        context.close()
+    assert errors == []

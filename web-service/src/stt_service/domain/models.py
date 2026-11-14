@@ -35,7 +35,8 @@ class ExecutionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     pipeline_mode: Literal["mock", "local"] = "mock"
     local_stt_provider: Literal["mock", "v1"] = "mock"
-    llm_provider: Literal["none"] = "none"
+    llm_provider: Literal["none", "ollama"] = "none"
+    llm_profile_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     cloud_stt_provider: Literal["mock", "none"] = "mock"
     budget_ratio: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
     budget_basis: Literal["cloud_stt_cost_ratio"] = "cloud_stt_cost_ratio"
@@ -51,6 +52,10 @@ class ExecutionSettings(BaseModel):
         )
         if (self.pipeline_mode, self.cloud_stt_provider, self.billing_policy_version) != expected:
             raise ValueError("Inconsistent pipeline/provider/billing configuration")
+        if self.pipeline_mode == "mock" and self.llm_provider != "none":
+            raise ValueError("Mock jobs must not call an LLM")
+        if self.llm_provider == "none" and self.llm_profile_revision is not None:
+            raise ValueError("Disabled LLM must not pin a profile")
         return self
 
 
@@ -59,7 +64,7 @@ class SettingsPatch(BaseModel):
     expected_revision: int = Field(ge=1, strict=True)
     budget_ratio: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, strict=True)
     local_stt_provider: Literal["mock", "v1"] | None = None
-    llm_provider: Literal["none"] | None = None
+    llm_provider: Literal["none", "ollama"] | None = None
     cloud_stt_provider: Literal["mock", "none"] | None = None
 
     @model_validator(mode="after")

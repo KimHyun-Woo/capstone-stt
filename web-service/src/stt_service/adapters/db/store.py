@@ -151,6 +151,9 @@ class Store:
                     billing_policy_version="no-external-v1" if local else "mock-15s-v1",
                     local_engine_revision=None,
                 )
+                if not local and "llm_provider" not in patch.changes():
+                    values["llm_provider"] = "none"
+            values["llm_profile_revision"] = None
             try:
                 updated = ExecutionSettings.model_validate(values)
             except ValidationError as exc:
@@ -165,7 +168,12 @@ class Store:
             return revision, updated
 
     def register(
-        self, job: JobRow, file: JobFileRow, *, local_engine_revision: str | None = None
+        self,
+        job: JobRow,
+        file: JobFileRow,
+        *,
+        local_engine_revision: str | None = None,
+        llm_profile_revision: str | None = None,
     ) -> JobRow:
         with Session(self.engine, expire_on_commit=False) as session:
             session.exec(text("BEGIN IMMEDIATE"))
@@ -181,6 +189,14 @@ class Store:
                     )
                 execution = execution.model_copy(
                     update={"local_engine_revision": local_engine_revision}
+                )
+            if execution.llm_provider != "none":
+                if not llm_profile_revision:
+                    raise ServiceError(
+                        "LLM_UNAVAILABLE", "선택한 LLM 실행체가 설정되지 않았습니다.", True
+                    )
+                execution = execution.model_copy(
+                    update={"llm_profile_revision": llm_profile_revision}
                 )
             job.pipeline_mode = execution.pipeline_mode
             job.settings_snapshot_json = execution.model_dump_json()

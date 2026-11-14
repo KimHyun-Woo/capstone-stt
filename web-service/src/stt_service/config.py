@@ -2,6 +2,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from stt_service.domain.llm import OllamaRiskConfig
 from stt_service.domain.local_engine import V1EngineConfig
 
 
@@ -16,6 +17,7 @@ class RuntimeConfig:
     multipart_overhead_bytes: int = 64 * 1024
     ffmpeg: str = "ffmpeg"
     local_engine: V1EngineConfig | None = None
+    local_llm: OllamaRiskConfig | None = None
 
     @classmethod
     def from_env(cls) -> "RuntimeConfig":
@@ -30,7 +32,17 @@ class RuntimeConfig:
         )
         profile = os.environ.get("STT_LOCAL_ENGINE_CONFIG")
         engine = V1EngineConfig.model_validate_json(Path(profile).read_bytes()) if profile else None
-        return cls(data_dir=data_dir, ffprobe=probe, ffmpeg=ffmpeg, local_engine=engine)
+        llm_path = Path(os.environ.get("STT_LLM_CONFIG", str(data_dir / "llm.json")))
+        llm = (
+            OllamaRiskConfig.model_validate_json(llm_path.read_bytes())
+            if llm_path.is_file()
+            else None
+        )
+        if os.environ.get("STT_LLM_CONFIG") and not llm_path.is_file():
+            raise ValueError("STT_LLM_CONFIG file missing")
+        return cls(
+            data_dir=data_dir, ffprobe=probe, ffmpeg=ffmpeg, local_engine=engine, local_llm=llm
+        )
 
     def prepare(self) -> None:
         for name in ("uploads", "jobs", "runtime"):

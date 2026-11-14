@@ -4,6 +4,7 @@ import wave
 from pathlib import Path
 
 from stt_service.config import RuntimeConfig
+from stt_service.domain.llm import RiskAssessor
 from stt_service.domain.models import ServiceError
 from stt_service.domain.results import (
     Cost,
@@ -13,6 +14,7 @@ from stt_service.domain.results import (
     PipelineResult,
 )
 
+from .llm import OllamaRiskAssessor
 from .mock import MockPipeline
 from .process import exchange
 from .v1 import V1Transcriber
@@ -133,10 +135,52 @@ class LocalPipeline:
 
 
 class ConfiguredPipeline:
-    def __init__(self, config: RuntimeConfig):
+    def __init__(
+        self, config: RuntimeConfig, *, risk_providers: dict[str, RiskAssessor] | None = None
+    ):
         self.mock, self.local = MockPipeline(), LocalPipeline(config)
+        self.llm_profiles = {"ollama": config.local_llm.fingerprint} if config.local_llm else {}
+        self.risk_providers = risk_providers
+        if self.risk_providers is None:
+            self.risk_providers = (
+                {"ollama": OllamaRiskAssessor(config.local_llm)} if config.local_llm else {}
+            )
 
     def process(self, context: PipelineContext) -> PipelineResult:
-        return (self.local if context.settings.pipeline_mode == "local" else self.mock).process(
+        provider = context.settings.llm_provider
+        if provider != "none" and (
+            provider not in self.risk_providers
+            or self.llm_profiles.get(provider) != context.settings.llm_profile_revision
+        ):
+            raise ServiceError(
+                "LLM_CONFIGURATION_CHANGED",
+                "접수 당시 LLM 실행 설정을 유지하거나 새 작업으로 제출해 주세요.",
+            )
+        result = (self.local if context.settings.pipeline_mode == "local" else self.mock).process(
             context
         )
+        if provider == "none":
+            return result
+        inputs = []
+        for index, segment in enumerate(result.segments):
+            inputs.append(
+                {
+                    "segment_id": segment.segment_id,
+                    "local_text": segment.local_text,
+                    "confidence": segment.confidence.model_dump() if segment.confidence else None,
+                    "context_before": result.segments[index - 1].local_text if index else None,
+                    "context_after": result.segments[index + 1].local_text
+                    if index + 1 < len(result.segments)
+                    else None,
+                }
+            )
+        evaluation = self.risk_providers[provider].assess(context.job_id, inputs)
+        if evaluation.transcript_id != context.job_id:
+            raise ServiceError("SELECTION_FAILED", "LLM 판별 결과의 작업 ID가 일치하지 않습니다.")
+        evaluation.response.validate_inputs({s.segment_id: s.local_text for s in result.segments})
+        by_id = {a.segment_id: a for a in evaluation.response.assessments}
+        updated = result.model_dump(mode="json")
+        updated.update(schema_version="web-result-0.3", llm=evaluation.run.model_dump(mode="json"))
+        for segment in updated["segments"]:
+            segment["llm_assessment"] = by_id[segment["segment_id"]].model_dump(mode="json")
+        return PipelineResult.model_validate(updated)

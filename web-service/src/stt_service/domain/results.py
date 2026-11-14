@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .llm import RiskAssessment, RiskRun
 from .models import ErrorInfo, ExecutionSettings, mock_allowed_units
 
 
@@ -57,6 +58,7 @@ class Segment(BaseModel):
     confidence: Confidence | None
     error: ErrorInfo | None
     review: Review | None = None
+    llm_assessment: RiskAssessment | None = None
 
 
 class TimelinePiece(BaseModel):
@@ -89,7 +91,7 @@ class PipelineContext(BaseModel):
 class PipelineResult(BaseModel):
     """Persisted Mock or local-only output; hybrid mapping remains a separate contract."""
 
-    schema_version: Literal["web-result-0.1", "web-result-0.2"] = "web-result-0.1"
+    schema_version: Literal["web-result-0.1", "web-result-0.2", "web-result-0.3"] = "web-result-0.1"
     job_id: UUID
     pipeline_mode: Literal["mock", "local"] = "mock"
     settings_revision: int = Field(ge=1)
@@ -101,6 +103,7 @@ class PipelineResult(BaseModel):
     cost: Cost
     producer: Literal["mock-pipeline-v1", "v1-local-pipeline-v1"] = "mock-pipeline-v1"
     local_engine: LocalProvenance | None = None
+    llm: RiskRun | None = None
 
     @property
     def text(self) -> str:
@@ -110,6 +113,8 @@ class PipelineResult(BaseModel):
     def validate_result(self) -> "PipelineResult":
         if self.pipeline_mode == "local":
             return self.validate_local()
+        if self.llm is not None or any(s.llm_assessment is not None for s in self.segments):
+            raise ValueError("Mock jobs must not contain real LLM assessments")
         if (
             self.producer != "mock-pipeline-v1"
             or self.local_engine is not None
@@ -190,7 +195,7 @@ class PipelineResult(BaseModel):
 
     def validate_local(self) -> "PipelineResult":
         if (
-            self.schema_version != "web-result-0.2"
+            self.schema_version != ("web-result-0.3" if self.llm else "web-result-0.2")
             or self.producer != "v1-local-pipeline-v1"
             or self.local_engine is None
         ):
@@ -214,6 +219,13 @@ class PipelineResult(BaseModel):
                 raise ValueError("Invalid local segment identity/time")
             seen.add(segment.segment_id)
             previous_start = segment.start_ms
+            assessment = segment.llm_assessment
+            if (self.llm is None) != (assessment is None):
+                raise ValueError("Incomplete LLM assessment")
+            if assessment is not None:
+                if assessment.segment_id != segment.segment_id:
+                    raise ValueError("LLM assessment identity mismatch")
+                assessment.validate_text(segment.local_text)
             if (
                 segment.source != "local"
                 or segment.review is None
@@ -245,6 +257,14 @@ class PipelineResult(BaseModel):
                 or self.local_engine.engine_revision != context.settings.local_engine_revision
             ):
                 raise ValueError("Local engine profile changed")
+            if context.settings.llm_provider == "none":
+                if self.llm is not None:
+                    raise ValueError("Unexpected LLM run")
+            elif self.llm is None or (
+                self.llm.provider != context.settings.llm_provider
+                or self.llm.profile_revision != context.settings.llm_profile_revision
+            ):
+                raise ValueError("LLM execution configuration mismatch")
         elif len(self.windows) > mock_allowed_units(
             context.duration_ms, context.settings.budget_ratio
         ):

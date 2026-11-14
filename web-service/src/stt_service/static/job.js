@@ -50,6 +50,18 @@ export function initJob() {
       header.append(time, source);
       const text = document.createElement("p"); text.textContent = segment.text;
       item.append(header, text);
+      if (segment.llm_assessment) {
+        const details = document.createElement("details"), summary = document.createElement("summary");
+        summary.textContent = `LLM 의심 위치 · ${segment.llm_assessment.spans.length}곳`;
+        details.append(summary);
+        for (const span of segment.llm_assessment.spans) {
+          const description = document.createElement("p"); description.className = "muted small";
+          const original = Array.from(segment.local_text).slice(span.start_char, span.end_char).join("");
+          description.textContent = `“${original}” · 위험도 ${span.risk_score.toFixed(2)} · ${span.reasons.join(", ")}`;
+          details.append(description);
+        }
+        item.append(details);
+      }
       if (segment.original_text !== segment.text || segment.local_text !== segment.original_text) {
         const details = document.createElement("details"), summary = document.createElement("summary"), original = document.createElement("p");
         summary.textContent = "로컬 원문 보기"; original.textContent = segment.local_text;
@@ -77,6 +89,7 @@ export function initJob() {
     $("transcript-text").textContent = transcript.text;
     $("result-mode-tag").textContent = job.pipeline_mode === "local" ? "LOCAL" : "MOCK";
     $("result-note").textContent = job.pipeline_mode === "local" ? "설정한 v1 실행체의 로컬 전사 원문입니다. 외부 재전사·LLM 교정은 적용하지 않았습니다." : "Mock 예시 구간으로 생성한 결과이며 전체 음성을 인식한 전사문이 아닙니다.";
+    if (collection.llm) $("result-note").textContent = `로컬 전사 원문입니다. ${collection.llm.model}의 의심 위치·위험도를 구간 상세에서 확인할 수 있습니다. 문장 교정·외부 재전사는 적용하지 않았습니다.`;
     if (!transcript.text) $("result-note").textContent = "로컬 실행체가 빈 전사 결과를 반환했습니다. 무음일 수 있습니다.";
     $("job-ratio").textContent = percent(job.metrics.retranscription_ratio);
     $("job-failed-count").textContent = `${job.metrics.failed_window_count}건`;

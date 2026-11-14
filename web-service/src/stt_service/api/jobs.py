@@ -101,5 +101,5 @@ def get_transcript(
 def get_segments(request: Request, job_id: UUID) -> SegmentCollection:
     result = request.app.state.results.load(str(job_id))
     return SegmentCollection(
-        job_id=job_id, pipeline_mode=result.pipeline_mode, segments=result.segments
+        job_id=job_id, pipeline_mode=result.pipeline_mode, segments=result.segments, llm=result.llm
     )

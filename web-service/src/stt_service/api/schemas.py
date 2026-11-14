@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from stt_service.adapters.db.models import JobRow
 from stt_service.config import RuntimeConfig
+from stt_service.domain.llm import RiskRun
 from stt_service.domain.models import (
     SUPPORTED_EXTENSIONS,
     ErrorInfo,
@@ -70,6 +71,7 @@ class SegmentCollection(BaseModel):
     job_id: UUID
     pipeline_mode: Literal["mock", "local"]
     segments: list[Segment]
+    llm: RiskRun | None = None
 
 
 class Limits(BaseModel):
@@ -84,6 +86,7 @@ class Settings(ExecutionSettings):
     credentials_configured: dict[str, bool]
     limits: Limits
     local_engine_configured: bool = False
+    llm_models: dict[str, str] = Field(default_factory=dict)
 
     @classmethod
     def build(cls, revision: int, value: ExecutionSettings, config: RuntimeConfig) -> "Settings":
@@ -92,11 +95,12 @@ class Settings(ExecutionSettings):
             revision=revision,
             supported_providers={
                 "local_stt": ["mock", "v1"] if config.local_engine else ["mock"],
-                "llm": ["none"],
+                "llm": ["none", "ollama"] if config.local_engine and config.local_llm else ["none"],
                 "cloud_stt": ["mock", "none"] if config.local_engine else ["mock"],
             },
             local_engine_configured=config.local_engine is not None,
             credentials_configured={},
+            llm_models={"ollama": config.local_llm.model} if config.local_llm else {},
             limits=Limits(
                 supported_extensions=list(SUPPORTED_EXTENSIONS),
                 max_file_bytes=config.max_file_bytes,

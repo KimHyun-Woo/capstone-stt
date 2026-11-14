@@ -29,6 +29,7 @@ def fresh_checkout(tmp_path):
         ".python-version",
         "README.md",
         "local-engine.example.json",
+        "llm.example.json",
         "setup.bat",
         "run.bat",
         "stop.bat",

@@ -1,0 +1,9 @@
+{
+  "base_url": "http://127.0.0.1:11434",
+  "model": "REPLACE_WITH_INSTALLED_LOCAL_MODEL",
+  "timeout_seconds": 120,
+  "total_timeout_seconds": 1800,
+  "batch_size": 8,
+  "max_input_chars": 24000,
+  "max_response_bytes": 262144
+}
