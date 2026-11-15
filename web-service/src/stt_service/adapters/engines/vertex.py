@@ -19,6 +19,7 @@ from stt_service.domain.llm import (
     VertexRiskConfig,
 )
 from stt_service.domain.models import ServiceError
+from stt_service.domain.timing import timed
 
 from .llm import SYSTEM_PROMPT, _parse_json, build_batches
 
@@ -73,6 +74,7 @@ class VertexRiskAssessor:
         self.config, self.transport = config, transport
         self.headers_factory = headers_factory if headers_factory is not None else AdcHeaders()
 
+    @timed("llm_risk")
     def assess(self, transcript_id: UUID, inputs: list[dict], *, on_usage=None) -> RiskEvaluation:
         config = self.config
         if not config.allow_text_export:

@@ -15,6 +15,7 @@ from stt_service.domain.models import (
     utc_now,
 )
 from stt_service.domain.ports import MediaInspector
+from stt_service.domain.timing import JobTimings
 
 
 class JobService:
@@ -67,6 +68,7 @@ class JobService:
                 created_at=utc_now(),
                 completed_at=utc_now() if error else None,
                 error_json=error.model_dump_json() if error else None,
+                timings_json=JobTimings().model_dump_json(),
             )
             return self.store.register(
                 job,

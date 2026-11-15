@@ -7,6 +7,7 @@ from stt_service.config import RuntimeConfig
 from stt_service.domain.models import ExecutionSettings, ServiceError
 from stt_service.domain.ports import MediaInspector
 from stt_service.domain.results import Pipeline, PipelineContext, PipelineResult
+from stt_service.domain.timing import timed, timing_stage
 
 
 class JobProcessor:
@@ -21,7 +22,8 @@ class JobProcessor:
         self.config, self.store, self.files = config, store, files
         self.inspector, self.pipeline = inspector, pipeline
 
-    def process(self, job: JobRow) -> PipelineResult:
+    @timed("input_check")
+    def _input(self, job: JobRow):
         file = self.store.file(job.job_id, "input")
         path = self.files.resolve(job.job_id, file.relative_path)
         if not path.is_file() or path.stat().st_size != file.size_bytes:
@@ -38,6 +40,10 @@ class JobProcessor:
             raise ServiceError("DURATION_UNAVAILABLE", "음성 길이를 확인할 수 없습니다.")
         if duration > self.config.max_duration_ms:
             raise ServiceError("DURATION_LIMIT_EXCEEDED", "음성 길이가 상한을 넘었습니다.")
+        return path, duration
+
+    def process(self, job: JobRow) -> PipelineResult:
+        path, duration = self._input(job)
         try:
             context = PipelineContext(
                 job_id=job.job_id,
@@ -48,10 +54,11 @@ class JobProcessor:
             )
             # Revalidate even an existing model instance: an adapter may have mutated it.
             result = self.pipeline.process(context)
-            if not isinstance(result, PipelineResult):
-                raise ValueError("엔진이 PipelineResult를 반환하지 않았습니다.")
-            result = PipelineResult.model_validate(result.model_dump(mode="json"))
-            result.validate_context(context)
+            with timing_stage("result_validation"):
+                if not isinstance(result, PipelineResult):
+                    raise ValueError("엔진이 PipelineResult를 반환하지 않았습니다.")
+                result = PipelineResult.model_validate(result.model_dump(mode="json"))
+                result.validate_context(context)
             return result
         except (ValidationError, ValueError) as exc:
             raise ServiceError(

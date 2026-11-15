@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from stt_service.domain.local_engine import V1EngineConfig
 from stt_service.domain.models import ServiceError
 from stt_service.domain.results import Confidence, Review, Segment
+from stt_service.domain.timing import timed
 
 from .process import exchange
 
@@ -69,6 +70,7 @@ class V1Transcriber:
     def __init__(self, profile: V1EngineConfig):
         self.profile = profile
 
+    @timed("local_transcription")
     def transcribe(self, audio: Path, job_id: str, duration_ms: int):
         request_id = str(uuid4())
         request = {

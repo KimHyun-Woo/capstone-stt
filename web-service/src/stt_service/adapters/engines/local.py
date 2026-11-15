@@ -13,6 +13,7 @@ from stt_service.domain.results import (
     PipelineContext,
     PipelineResult,
 )
+from stt_service.domain.timing import timed_call
 
 from .llm import OllamaRiskAssessor
 from .mock import MockPipeline
@@ -73,7 +74,9 @@ class LocalPipeline:
                 str(normalized),
             ]
             try:
-                exchange(
+                timed_call(
+                    "audio_normalization",
+                    exchange,
                     command,
                     cwd=parent,
                     environment=os.environ.copy(),

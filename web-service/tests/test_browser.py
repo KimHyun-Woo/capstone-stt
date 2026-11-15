@@ -524,17 +524,42 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
 def test_browser_shows_all_llm_modes_setup_status_and_180_minute_limit(web):
     page, api, _ = web
     page.goto(str(api.base_url))
-    expect(page.locator('#upload-limits')).to_contain_text('최대 180분')
-    expect(page.locator('#upload-llm')).to_have_text('새 작업 LLM: 사용 안 함')
-    page.get_by_role('link', name='모드 설정', exact=True).click()
-    expect(page.locator('#llm-provider option')).to_have_count(3)
-    expect(page.locator('#llm-provider option[value="ollama"]')).to_have_attribute('disabled', '')
-    expect(page.locator('#llm-provider option[value="vertex_gemini"]')).to_have_attribute('disabled', '')
-    expect(page.locator('#llm-availability')).to_contain_text('로컬 LLM · Ollama')
-    expect(page.locator('#llm-availability')).to_contain_text('외부 LLM · Vertex Gemini')
-    expect(page.locator('#llm-availability')).to_contain_text('연결 설정이 필요')
-    expect(page.locator('#llm-mode-help')).to_contain_text('Mock에서는 호출하지 않습니다')
-    expect(page.locator('#settings-duration')).to_have_text('최대 180분')
-    page.get_by_text('LLM 모드 준비 방법', exact=True).click()
-    expect(page.get_by_text('var/llm.json', exact=True)).to_be_visible()
-    screenshot(page, 'settings-llm-unconfigured')
+    expect(page.locator("#upload-limits")).to_contain_text("최대 180분")
+    expect(page.locator("#upload-llm")).to_have_text("새 작업 LLM: 사용 안 함")
+    page.get_by_role("link", name="모드 설정", exact=True).click()
+    expect(page.locator("#llm-provider option")).to_have_count(3)
+    expect(page.locator('#llm-provider option[value="ollama"]')).to_have_attribute("disabled", "")
+    expect(page.locator('#llm-provider option[value="vertex_gemini"]')).to_have_attribute(
+        "disabled", ""
+    )
+    expect(page.locator("#llm-availability")).to_contain_text("로컬 LLM · Ollama")
+    expect(page.locator("#llm-availability")).to_contain_text("외부 LLM · Vertex Gemini")
+    expect(page.locator("#llm-availability")).to_contain_text("연결 설정이 필요")
+    expect(page.locator("#llm-mode-help")).to_contain_text("Mock에서는 호출하지 않습니다")
+    expect(page.locator("#settings-duration")).to_have_text("최대 180분")
+    page.get_by_text("LLM 모드 준비 방법", exact=True).click()
+    expect(page.get_by_text("var/llm.json", exact=True)).to_be_visible()
+    screenshot(page, "settings-llm-unconfigured")
+
+
+def test_browser_phase_timings_and_json_download_survive_reload(web):
+    import json
+
+    page, api, data = web
+    job_id = seed(data)
+    page.goto(str(api.base_url) + f"/jobs/{job_id}")
+    expect(page.locator("#timings-body tr")).to_have_count(4)
+    expect(page.locator("#timings-body")).to_contain_text("Mock 처리")
+    expect(page.locator("#timings-body")).not_to_contain_text("로컬 전사")
+    expect(page.locator("#timings-body")).not_to_contain_text("LLM 위험도 판별")
+    expect(page.locator("#timing-worker")).not_to_have_text("미확인")
+    with page.expect_download() as download:
+        page.locator("#download-timings").click()
+    artifact = download.value
+    assert artifact.suggested_filename == f"{job_id}.timings.json"
+    recorded = json.loads(Path(artifact.path()).read_text(encoding="utf-8"))
+    assert recorded["job_id"] == job_id
+    assert recorded["timings"] == api.get(f"/v1/jobs/{job_id}").json()["timings"]
+    page.reload()
+    expect(page.locator("#timings-body tr")).to_have_count(4)
+    screenshot(page, "job-phase-timings")

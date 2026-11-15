@@ -363,6 +363,8 @@ def test_failed_required_llm_stage_does_not_publish_a_successful_transcript(tmp_
             assert worker.run_once()
         job = api.get(location).json()
         assert job["outcome"] == "failure" and job["error"]["code"] == "SELECTION_FAILED"
+        llm_time = next(t for t in job["timings"]["stages"] if t["stage"] == "llm_risk")
+        assert llm_time["elapsed_ms"] >= 0
         assert api.get(location + "/transcript").status_code == 409
 
 

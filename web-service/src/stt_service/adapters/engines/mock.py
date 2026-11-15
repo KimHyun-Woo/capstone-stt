@@ -9,6 +9,7 @@ from stt_service.domain.results import (
     TimelinePiece,
     Window,
 )
+from stt_service.domain.timing import timed
 
 
 class MockPipeline:
@@ -19,6 +20,7 @@ class MockPipeline:
         self.failed_windows = failed_windows
         self.fail_stage = fail_stage
 
+    @timed("mock_pipeline")
     def process(self, context: PipelineContext) -> PipelineResult:
         if self.fail_stage == "transcribe":
             raise ServiceError("TRANSCRIPTION_FAILED", "모의 로컬 전사에 실패했습니다.")

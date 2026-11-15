@@ -144,6 +144,15 @@ def test_local_worker_persists_original_and_profile_snapshot(tmp_path):
             assert worker.run_once()
         assert client.get(mock).json()["pipeline_mode"] == "mock"
         assert client.get(local).json()["outcome"] == "success"
+        timings = client.get(local).json()["timings"]["stages"]
+        assert {t["stage"] for t in timings} == {
+            "input_check",
+            "audio_normalization",
+            "local_transcription",
+            "result_validation",
+            "result_save",
+        }
+        assert all(t["elapsed_ms"] >= 0 and t["status"] == "completed" for t in timings)
         assert len(client.get(local + "/segments").json()["segments"]) == 6
         transcript = client.get(local + "/transcript").json()
         txt = client.get(local + "/transcript?format=txt")

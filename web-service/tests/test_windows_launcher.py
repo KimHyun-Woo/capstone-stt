@@ -435,4 +435,8 @@ def test_launcher_stop_closes_nested_engine_and_recovers_interrupted_job(tmp_pat
         httpx.Client(base_url=f"http://127.0.0.1:{config.port}", trust_env=False) as api,
     ):
         assert api.get(path).json()["error"]["code"] == "WORKER_INTERRUPTED"
+        timing = api.get(path).json()["timings"]
+        stage = next(s for s in timing["stages"] if s["stage"] == "local_transcription")
+        assert stage["status"] == "interrupted" and stage["elapsed_ms"] is None
+        assert timing["worker_elapsed_ms"] is None
         assert marker.stat().st_mtime_ns == marker_time

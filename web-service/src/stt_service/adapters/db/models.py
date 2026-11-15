@@ -34,6 +34,7 @@ class JobRow(SQLModel, table=True):
     metrics_json: str | None = None
     cost_json: str | None = None
     worker_id: str | None = None
+    timings_json: str | None = None
 
 
 class JobFileRow(SQLModel, table=True):

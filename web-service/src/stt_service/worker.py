@@ -17,6 +17,7 @@ from stt_service.config import RuntimeConfig
 from stt_service.domain.models import ErrorInfo, ServiceError
 from stt_service.domain.ports import MediaInspector
 from stt_service.domain.results import Pipeline
+from stt_service.domain.timing import JobTimings, TimingRecorder, timing_stage
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,20 @@ class Worker:
         job = self.store.claim(self.worker_id)
         if job is None:
             return False
+
+        def save_timings(report):
+            try:
+                self.store.record_timings(job.job_id, self.worker_id, report)
+            except Exception as exc:
+                raise WorkerStorageError("작업 시간 기록을 저장할 수 없습니다.") from exc
+
+        report = (
+            JobTimings.model_validate_json(job.timings_json) if job.timings_json else JobTimings()
+        )
+        with TimingRecorder(save_timings, report).bind():
+            return self._process_claimed(job)
+
+    def _process_claimed(self, job) -> bool:
         try:
             result = self.processor.process(job)
         except ServiceError as exc:
@@ -130,6 +145,8 @@ class Worker:
                 ),
             )
             raise WorkerStorageError("작업 저장소 처리 실패") from exc
+        except WorkerStorageError:
+            raise
         except Exception:
             self._fail(
                 job.job_id,
@@ -144,8 +161,9 @@ class Worker:
         if self._heartbeat_failed.is_set():
             raise WorkerStorageError("워커 상태 저장 불가; 실행 중 작업은 재시작 시 복구합니다.")
         try:
-            files = self.files.publish(result)
-            self.store.complete(self.worker_id, result, files)
+            with timing_stage("result_save"):
+                files = self.files.publish(result)
+                self.store.complete(self.worker_id, result, files)
         except Exception as exc:
             # Never overwrite a completed result after an ambiguous commit failure.
             current = self.store.get_job(job.job_id)

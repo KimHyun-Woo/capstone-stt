@@ -14,6 +14,7 @@ from stt_service.domain.models import (
     Outcome,
 )
 from stt_service.domain.results import Cost, Metrics, Segment
+from stt_service.domain.timing import JobTimings, public_timings
 
 
 class JobAccepted(BaseModel):
@@ -41,10 +42,17 @@ class Job(BaseModel):
     metrics: Metrics = Field(default_factory=Metrics)
     cost: Cost = Field(default_factory=Cost)
     error: ErrorInfo | None
+    timings: JobTimings | None = None
 
     @classmethod
     def from_row(cls, row: JobRow) -> "Job":
-        public_fields = cls.model_fields.keys() - {"metrics", "cost", "error", "llm_provider"}
+        public_fields = cls.model_fields.keys() - {
+            "metrics",
+            "cost",
+            "error",
+            "llm_provider",
+            "timings",
+        }
         return cls(
             **{name: getattr(row, name) for name in public_fields},
             llm_provider=ExecutionSettings.model_validate_json(
@@ -55,6 +63,13 @@ class Job(BaseModel):
             if row.metrics_json
             else Metrics(),
             cost=Cost.model_validate_json(row.cost_json) if row.cost_json else Cost(),
+            timings=public_timings(
+                row.timings_json,
+                created_at=row.created_at,
+                started_at=row.started_at,
+                completed_at=row.completed_at,
+                status=row.status,
+            ),
         )
 
 

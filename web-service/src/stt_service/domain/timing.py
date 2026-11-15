@@ -1,0 +1,152 @@
+"""Job phase measurements. Per-phase elapsed time uses the monotonic clock."""
+
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime
+from functools import wraps
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .models import utc_now
+
+StageName = Literal[
+    "input_check",
+    "audio_normalization",
+    "local_transcription",
+    "llm_risk",
+    "mock_pipeline",
+    "result_validation",
+    "result_save",
+]
+
+
+class StageTiming(BaseModel):
+    stage: StageName
+    status: Literal["running", "completed", "failed", "interrupted", "unavailable"] = "running"
+    started_at: str
+    completed_at: str | None = None
+    elapsed_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+class JobTimings(BaseModel):
+    version: Literal[1] = 1
+    stages: list[StageTiming] = Field(default_factory=list)
+    worker_started_at: str | None = None
+    worker_completed_at: str | None = None
+    worker_elapsed_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    queue_wait_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    total_elapsed_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    interrupted: bool = False
+    recovered_at: str | None = None
+
+    def recover(self, observed_at: str) -> None:
+        self.interrupted = True
+        self.recovered_at = observed_at
+        for stage in self.stages:
+            if stage.status == "running":
+                stage.status = "interrupted"
+                stage.elapsed_ms = stage.completed_at = None
+
+
+def wall_elapsed_ms(start: str, end: str | None) -> float | None:
+    if end is None:
+        return None
+    elapsed = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() * 1000
+    return round(elapsed, 3) if elapsed >= 0 else None
+
+
+def public_timings(
+    raw: str | None,
+    *,
+    created_at: str,
+    started_at: str | None,
+    completed_at: str | None,
+    status: str,
+) -> JobTimings | None:
+    if raw is None:
+        return None  # Historical jobs have no measured phase timings.
+    report = JobTimings.model_validate_json(raw)
+    report.queue_wait_ms = wall_elapsed_ms(created_at, started_at)
+    if status == "completed" and any(s.status == "running" for s in report.stages):
+        # Completion may have committed just before the worker died or flushed timing.
+        for stage in report.stages:
+            if stage.status == "running":
+                stage.status = "unavailable"
+                stage.elapsed_ms = stage.completed_at = None
+    end = report.worker_completed_at or (completed_at if status == "completed" else None)
+    report.total_elapsed_ms = (
+        None
+        if report.interrupted and not report.worker_completed_at
+        else wall_elapsed_ms(created_at, end)
+    )
+    return report
+
+
+_active: ContextVar["TimingRecorder | None"] = ContextVar("job_timing_recorder", default=None)
+
+
+class TimingRecorder:
+    def __init__(self, sink, report: JobTimings | None = None):
+        self.report = report or JobTimings()
+        self.sink = sink
+
+    def flush(self):
+        self.sink(self.report.model_copy(deep=True))
+
+    @contextmanager
+    def bind(self):
+        self.report.worker_started_at = utc_now()
+        self.report.worker_completed_at = None
+        self.report.worker_elapsed_ms = None
+        self.flush()
+        started = time.perf_counter_ns()
+        token = _active.set(self)
+        try:
+            yield
+        finally:
+            _active.reset(token)
+            self.report.worker_elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
+            self.report.worker_completed_at = utc_now()
+            self.flush()
+
+
+@contextmanager
+def timing_stage(name: StageName):
+    recorder = _active.get()
+    if recorder is None:
+        yield
+        return
+    stage = StageTiming(stage=name, started_at=utc_now())
+    recorder.report.stages.append(stage)
+    recorder.flush()
+    started = time.perf_counter_ns()
+    try:
+        yield
+    except BaseException as exc:
+        stage.status = "failed" if isinstance(exc, Exception) else "interrupted"
+        raise
+    else:
+        stage.status = "completed"
+    finally:
+        stage.elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
+        stage.completed_at = utc_now()
+        recorder.flush()
+
+
+def timed(name: StageName):
+    def decorate(function):
+        @wraps(function)
+        def measured(*args, **kwargs):
+            with timing_stage(name):
+                return function(*args, **kwargs)
+
+        return measured
+
+    return decorate
+
+
+def timed_call(name: StageName, function, *args, **kwargs):
+    with timing_stage(name):
+        return function(*args, **kwargs)

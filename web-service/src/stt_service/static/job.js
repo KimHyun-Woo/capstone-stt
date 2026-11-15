@@ -2,7 +2,36 @@ import { $, api, json, poll, message, badge, duration, llmLabel, timestamp, time
 
 export function initJob() {
   const id = document.body.dataset.jobId, path = `/v1/jobs/${encodeURIComponent(id)}`;
-  let currentJob, resultReady = false, downloading = false;
+  let currentJob, resultReady = false, downloading = false, timingRetries = 0;
+  function elapsed(ms) {
+    if (ms == null) return "미확인";
+    if (ms < 1000) return `${ms.toLocaleString("ko-KR", { maximumFractionDigits: 3 })} ms`;
+    if (ms < 60000) return `${(ms / 1000).toFixed(3)}초`;
+    return `${Math.floor(ms / 60000)}분 ${(ms % 60000 / 1000).toFixed(2)}초`;
+  }
+  function renderTimings(job) {
+    const report = job.timings;
+    $("download-timings").disabled = !report;
+    $("timing-queue").textContent = elapsed(report?.queue_wait_ms);
+    $("timing-worker").textContent = elapsed(report?.worker_elapsed_ms);
+    $("timing-total").textContent = elapsed(report?.total_elapsed_ms);
+    $("timings-note").textContent = !report ? "이전 작업에는 단계별 시간 기록이 없습니다." : report.interrupted ? "워커 중단 이전의 기록입니다. 측정을 끝내지 못한 시간은 미확인으로 표시합니다." : report.stages.length ? "실행한 단계만 기록합니다. 워커 처리에는 단계 사이의 검사·기록 시간도 포함됩니다." : job.status === "queued" ? "대기 중입니다. 워커가 시작하면 처리 시간을 기록합니다." : "실행된 워커 처리 단계가 없습니다.";
+    const names = { input_check: "입력 확인", audio_normalization: "음성 변환", local_transcription: "로컬 전사", llm_risk: "LLM 위험도 판별", mock_pipeline: "Mock 처리", result_validation: "결과 검증", result_save: "결과 파일·DB 저장" };
+    const states = { running: "진행 중", completed: "완료", failed: "실패", interrupted: "중단", unavailable: "기록 미완료" };
+    const fragment = document.createDocumentFragment();
+    for (const stage of report?.stages || []) {
+      const row = document.createElement("tr");
+      for (const text of [names[stage.stage] || stage.stage, states[stage.status] || stage.status, stage.started_at, stage.completed_at || "—", elapsed(stage.elapsed_ms)]) {
+        const cell = document.createElement("td"); cell.textContent = text; row.append(cell);
+      }
+      fragment.append(row);
+    }
+    $("timings-body").replaceChildren(fragment);
+    $("timings-table").hidden = !report?.stages.length;
+  }
+  function timingPending(job) {
+    return job.timings?.worker_started_at && !job.timings.worker_completed_at && !job.timings.interrupted && timingRetries++ < 2;
+  }
   function waiting() {
     if (currentJob?.status !== "queued") return;
     $("processing-title").textContent = "처리 순서를 기다리고 있습니다";
@@ -13,6 +42,7 @@ export function initJob() {
   window.addEventListener("worker-status-change", waiting);
   function renderJob(job) {
     currentJob = job;
+    renderTimings(job);
     showMode(job.pipeline_mode);
     document.title = `${job.original_filename} · Capstone STT`;
     $("job-filename").textContent = job.original_filename;
@@ -89,7 +119,7 @@ export function initJob() {
     if (signal.aborted) return;
     renderJob(job); message("job-fetch-error");
     if (job.status !== "completed") return;
-    if (job.outcome === "failure") return false;
+    if (job.outcome === "failure") return timingPending(job) ? undefined : false;
     const [transcript, collection] = await Promise.all([
       json(`${path}/transcript`, { signal }), json(`${path}/segments`, { signal }),
     ]);
@@ -107,7 +137,7 @@ export function initJob() {
     $("job-result").hidden = false; $("download-txt").hidden = false;
     resultReady = true;
     message("job-fetch-error");
-    return false;
+    return timingPending(job) ? undefined : false;
   }, (error) => {
     if (error.status === 404) {
       $("job-filename").textContent = "작업을 찾을 수 없습니다";
@@ -118,7 +148,14 @@ export function initJob() {
     // A terminal job must not repeatedly re-fetch missing/corrupt result files.
     if (currentJob?.status === "completed" || error.status === 404) watcher.halt();
   });
-  $("retry-job").addEventListener("click", () => watcher.refresh());
+  $("retry-job").addEventListener("click", () => { timingRetries = 0; watcher.refresh(); });
+  $("download-timings").addEventListener("click", () => {
+    if (!currentJob?.timings) return;
+    const body = { job_id: id, created_at: currentJob.created_at, started_at: currentJob.started_at, completed_at: currentJob.completed_at, timings: currentJob.timings };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(body, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a"); link.href = url; link.download = `${id}.timings.json`;
+    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
   $("download-txt").addEventListener("click", async () => {
     if (!resultReady || downloading) return;
     downloading = true; $("download-txt").disabled = true;

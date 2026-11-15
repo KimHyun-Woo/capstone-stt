@@ -17,10 +17,11 @@ from stt_service.domain.models import (
     utc_timestamp,
 )
 from stt_service.domain.results import Cost, PipelineResult
+from stt_service.domain.timing import JobTimings
 
 from .models import JobFileRow, JobRow, SegmentRow, SettingsRow, WindowRow, WorkerRuntimeRow
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MIN_SQLITE_VERSION = (3, 51, 3)
 
 
@@ -49,7 +50,7 @@ class Store:
                 tables = connection.exec_driver_sql(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                 ).all()
-                if version not in (0, 1, 2, SCHEMA_VERSION) or (version == 0 and tables):
+                if version not in (0, 1, 2, 3, SCHEMA_VERSION) or (version == 0 and tables):
                     raise RuntimeError("지원하지 않는 DB 스키마입니다. 기존 데이터는 유지됩니다.")
                 connection.exec_driver_sql("PRAGMA journal_mode=WAL")
                 connection.commit()
@@ -72,6 +73,14 @@ class Store:
                                     f"ALTER TABLE jobs ADD COLUMN {name} TEXT"
                                 )
                         SQLModel.metadata.create_all(connection)
+                    if version < 4:
+                        columns = {
+                            column["name"] for column in inspect(connection).get_columns("jobs")
+                        }
+                        if "timings_json" not in columns:
+                            connection.exec_driver_sql(
+                                "ALTER TABLE jobs ADD COLUMN timings_json TEXT"
+                            )
                 if (
                     connection.execute(select(SettingsRow.id).where(SettingsRow.id == 1)).first()
                     is None
@@ -249,6 +258,13 @@ class Store:
         )
         with Session(self.engine) as session:
             session.exec(text("BEGIN IMMEDIATE"))
+            for job in session.exec(select(JobRow).where(JobRow.status == "running")).all():
+                if job.timings_json is not None:
+                    report = JobTimings.model_validate_json(job.timings_json)
+                    report.recover(now)
+                    job.timings_json = report.model_dump_json()
+                    session.add(job)
+            session.flush()
             session.exec(
                 update(JobRow)
                 .where(JobRow.status == "running")
@@ -373,5 +389,19 @@ class Store:
                     "STORAGE_ERROR", "외부 요청 사용 기록을 저장할 작업 소유권이 없습니다."
                 )
             row.cost_json = Cost.for_external_usage(usage).model_dump_json()
+            session.add(row)
+            session.commit()
+
+    def record_timings(self, job_id: str, worker_id: str, report: JobTimings) -> None:
+        with Session(self.engine) as session:
+            session.exec(text("BEGIN IMMEDIATE"))
+            row = session.get(JobRow, job_id)
+            if (
+                row is None
+                or row.worker_id != worker_id
+                or row.status not in {"running", "completed"}
+            ):
+                raise RuntimeError("작업 시간 기록 소유권이 없습니다.")
+            row.timings_json = report.model_dump_json()
             session.add(row)
             session.commit()

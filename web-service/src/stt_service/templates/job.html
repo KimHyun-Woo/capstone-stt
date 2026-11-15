@@ -10,6 +10,13 @@
   <p class="muted small">이 작업 LLM: <span id="job-llm-mode">확인 중…</span></p>
 </section>
 <section id="job-processing" class="panel processing-panel" aria-live="polite"><h2 id="processing-title">작업을 확인하고 있습니다</h2><p id="processing-description" class="muted">저장된 처리 상태를 불러옵니다.</p><progress id="processing-progress" max="100" aria-label="전사 처리 진행"></progress></section>
+<section class="panel timings-panel" aria-labelledby="timings-heading">
+  <div class="panel-heading"><h2 id="timings-heading">단계별 소요 시간</h2><button id="download-timings" type="button" class="button secondary small" disabled>시간 기록 저장</button></div>
+  <dl class="metrics"><div><dt>대기</dt><dd id="timing-queue">—</dd></div><div><dt>워커 처리</dt><dd id="timing-worker">—</dd></div><div><dt>작업 등록 후 총 경과</dt><dd id="timing-total">—</dd></div></dl>
+  <p id="timings-note" class="muted small">시간 기록을 확인하고 있습니다.</p>
+  <div id="timings-table" class="table-scroll" hidden><table><caption class="sr-only">단계별 시작·종료 시각과 소요 시간</caption><thead><tr><th scope="col">단계</th><th scope="col">상태</th><th scope="col">시작 (UTC)</th><th scope="col">종료 (UTC)</th><th scope="col">소요 시간</th></tr></thead><tbody id="timings-body"></tbody></table></div>
+  <p class="muted fine">로컬 전사에는 실행체 시작·모델 로딩, LLM에는 인증·통신이 포함됩니다. 파일 업로드와 접수 시 초기 검사는 총 경과에서 제외됩니다.</p>
+</section>
 <p id="job-failure" class="alert error" role="alert" hidden></p>
 <p id="job-partial" class="alert warning" hidden>일부 구간의 재전사에 실패해 해당 구간의 로컬 원문을 유지했습니다. 구간 상세에서 확인할 수 있습니다.</p>
 <div id="job-result" hidden>
