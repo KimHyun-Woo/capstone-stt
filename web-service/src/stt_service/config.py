@@ -5,13 +5,15 @@ from pathlib import Path
 from stt_service.domain.llm import OllamaRiskConfig, VertexRiskConfig
 from stt_service.domain.local_engine import V1EngineConfig
 
+DEFAULT_MAX_DURATION_MS = 180 * 60 * 1000
+
 
 @dataclass(frozen=True)
 class RuntimeConfig:
     data_dir: Path
     ffprobe: str = "ffprobe"
     max_file_bytes: int = 8 * 1024**3
-    max_duration_ms: int = 43_200_000
+    max_duration_ms: int = DEFAULT_MAX_DURATION_MS
     probe_timeout_seconds: float = 15
     chunk_bytes: int = 64 * 1024
     multipart_overhead_bytes: int = 64 * 1024

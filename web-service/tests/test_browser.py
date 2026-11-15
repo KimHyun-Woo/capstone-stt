@@ -424,19 +424,27 @@ def test_browser_selects_local_llm_and_shows_unicode_risk_spans(tmp_path, browse
     page.on("pageerror", lambda error: errors.append(str(error)))
     try:
         with live_server(data, port) as api:
+            page.goto(str(api.base_url))
+            expect(page.locator("#upload-llm")).to_contain_text("로컬 LLM · Ollama")
             page.goto(str(api.base_url) + "/settings")
             expect(page.locator("#llm-provider")).to_have_value("ollama")
             expect(page.locator("#llm-provider")).to_be_enabled()
+            expect(page.locator("#llm-mode-summary")).to_contain_text("로컬 LLM · Ollama")
             page.locator("#llm-provider").select_option("none")
             page.locator("#save-settings").click()
             expect(page.locator("#settings-success")).to_be_visible()
             assert api.get("/v1/admin/settings").json()["llm_provider"] == "none"
+            page.go_back()
+            expect(page.locator("#upload-llm")).to_have_text("새 작업 LLM: 사용 안 함")
+            page.go_forward()
+            expect(page.locator("#llm-provider")).to_have_value("none")
             page.locator("#llm-provider").select_option("ollama")
             page.locator("#save-settings").click()
             expect(page.locator("#llm-provider")).to_have_value("ollama")
             expect(page.locator("#settings-success")).to_be_visible()
             page.goto(str(api.base_url) + f"/jobs/{job_id}")
             expect(page.locator("#result-note")).to_contain_text("TEST DOUBLE")
+            expect(page.locator("#job-llm-mode")).to_have_text("로컬 LLM · Ollama")
             expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
             page.locator(".segments-panel > summary").click()
             details = page.locator("#segments-list details").filter(has_text="LLM 의심 위치")
@@ -511,3 +519,22 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
     finally:
         context.close()
     assert errors == []
+
+
+def test_browser_shows_all_llm_modes_setup_status_and_180_minute_limit(web):
+    page, api, _ = web
+    page.goto(str(api.base_url))
+    expect(page.locator('#upload-limits')).to_contain_text('최대 180분')
+    expect(page.locator('#upload-llm')).to_have_text('새 작업 LLM: 사용 안 함')
+    page.get_by_role('link', name='모드 설정', exact=True).click()
+    expect(page.locator('#llm-provider option')).to_have_count(3)
+    expect(page.locator('#llm-provider option[value="ollama"]')).to_have_attribute('disabled', '')
+    expect(page.locator('#llm-provider option[value="vertex_gemini"]')).to_have_attribute('disabled', '')
+    expect(page.locator('#llm-availability')).to_contain_text('로컬 LLM · Ollama')
+    expect(page.locator('#llm-availability')).to_contain_text('외부 LLM · Vertex Gemini')
+    expect(page.locator('#llm-availability')).to_contain_text('연결 설정이 필요')
+    expect(page.locator('#llm-mode-help')).to_contain_text('Mock에서는 호출하지 않습니다')
+    expect(page.locator('#settings-duration')).to_have_text('최대 180분')
+    page.get_by_text('LLM 모드 준비 방법', exact=True).click()
+    expect(page.get_by_text('var/llm.json', exact=True)).to_be_visible()
+    screenshot(page, 'settings-llm-unconfigured')

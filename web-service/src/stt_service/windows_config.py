@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from stt_service.adapters.db.store import MIN_SQLITE_VERSION
 from stt_service.adapters.engines.process import exchange
+from stt_service.config import DEFAULT_MAX_DURATION_MS
 from stt_service.domain.local_engine import V1EngineConfig
 
 
@@ -339,6 +340,10 @@ def configure(
                         (root / "local-engine.example.json").read_text(encoding="utf-8")
                     )
                 )
+                # Replace the former 30-minute example default when setup is rerun.
+                # Pending jobs are checked before the changed profile is written.
+                if values.get("max_duration_ms") == 1_800_000:
+                    values["max_duration_ms"] = DEFAULT_MAX_DURATION_MS
                 values.update(
                     command=(str(python), "-X", "utf8", str(bridge)),
                     working_directory=repo / "speech2text",

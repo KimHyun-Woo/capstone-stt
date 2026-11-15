@@ -7,7 +7,13 @@
   <div class="panel-heading"><h2>전사 설정</h2><span class="mock-tag" id="settings-mode-tag">확인 중</span></div>
   <div class="form-fields">
     <label for="local-provider">로컬 STT 제공사</label><select id="local-provider" name="local_stt_provider" disabled></select>
-    <label for="llm-provider">텍스트 LLM 제공사</label><select id="llm-provider" name="llm_provider" disabled></select>
+    <div class="field-divider"></div>
+    <label for="llm-provider">LLM 판별 모드</label><select id="llm-provider" name="llm_provider" aria-describedby="llm-mode-help" disabled></select>
+    <p id="llm-mode-summary" class="small" role="status">LLM 모드 확인 중…</p>
+    <p id="llm-mode-help" class="muted small"></p>
+    <ul id="llm-availability" class="muted small" aria-label="LLM 모드 준비 상태"></ul>
+    <details class="muted small"><summary>LLM 모드 준비 방법</summary><p>로컬 Ollama: 서버의 <code>var/llm.json</code>에 실행 주소와 설치한 모델을 설정하세요.</p><p>Vertex Gemini: <code>var/vertex.json</code>에 프로젝트·모델·전송 허용을 설정하고 ADC 인증과 크레딧 적용을 확인하세요.</p><p>설정 파일은 예제를 복사해 작성한 뒤 API·워커를 다시 실행합니다. 인증 파일이나 토큰을 브라우저에 입력하지 않습니다.</p></details>
+    <div class="field-divider"></div>
     <label for="cloud-provider">외부 STT 제공사</label><select id="cloud-provider" name="cloud_stt_provider" disabled></select>
     <p class="muted small" id="provider-note">지원 제공사를 확인하고 있습니다.</p>
     <div class="field-divider"></div>

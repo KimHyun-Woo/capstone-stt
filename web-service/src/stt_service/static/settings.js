@@ -1,4 +1,4 @@
-import { $, json, message, bytes, duration, showMode } from "./common.js";
+import { $, json, message, bytes, durationLimit, llmLabel, showMode } from "./common.js";
 
 export function initSettings() {
   const providers = { local_stt_provider: "local-provider", llm_provider: "llm-provider", cloud_stt_provider: "cloud-provider" };
@@ -16,6 +16,10 @@ export function initSettings() {
     if (loaded) {
       if (!local) $("llm-provider").value = "none";
       $("llm-provider").disabled = busy || !local;
+      $("llm-mode-summary").textContent = `${$("llm-provider").value === loaded.llm_provider ? "새 작업 LLM" : "저장 후 적용할 LLM"}: ${llmLabel($("llm-provider").value)}`;
+      $("llm-mode-help").textContent = !local
+        ? "LLM 판별은 로컬 STT(v1)를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
+        : "준비된 모드만 선택할 수 있습니다. 모델 설정 후 서버를 다시 실행하세요. LLM은 원문을 교정하지 않고 의심 위치·위험도를 판별합니다.";
       $("cloud-provider").value = local ? "none" : "mock";
       $("cloud-provider").disabled = true;
       $("budget-percent").disabled = busy || local;
@@ -28,9 +32,16 @@ export function initSettings() {
     loaded = value; conflict = false;
     for (const [key, id] of Object.entries(providers)) {
       const role = key.replace("_provider", "");
-      const options = value.supported_providers[role].map(provider => {
+      const choices = role === "llm" && value.llm_options?.length
+        ? value.llm_options : value.supported_providers[role].map(provider => ({ provider, selectable: true }));
+      const options = choices.map(choice => {
+        const provider = choice.provider;
         const option = document.createElement("option");
         option.value = provider; option.textContent = provider === "none" ? "사용 안 함" : provider === "mock" ? "Mock · 모의 제공사" : provider === "v1" ? "로컬 STT · v1 실행체" : provider === "ollama" ? `로컬 LLM · ${value.llm_models.ollama}` : provider === "vertex_gemini" ? `Vertex Gemini · ${value.llm_models.vertex_gemini}` : provider;
+        if (role === "llm") {
+          option.textContent = `${choice.label || llmLabel(provider)}${choice.model ? ` · ${choice.model}` : ""}${choice.selectable ? "" : " · 준비 필요"}`;
+          option.disabled = !choice.selectable;
+        }
         return option;
       });
       if (!options.some(option => option.value === value[key])) {
@@ -43,9 +54,15 @@ export function initSettings() {
     showMode(value.pipeline_mode);
     $("settings-mode-tag").textContent = value.pipeline_mode === "local" ? "LOCAL" : "MOCK";
     $("provider-note").textContent = value.local_engine_configured ? "원문을 보존하며 선택한 LLM의 의심 위치·위험도를 저장합니다. Vertex Gemini를 선택하면 전사 텍스트·문맥을 Google Cloud로 전송합니다. 음성은 보내지 않습니다. 클라우드 STT 재전사는 후속 범위입니다." : "현재 Mock 제공사만 실행할 수 있습니다. 서버에 로컬 실행체 설정 파일을 지정하면 로컬 전사를 선택할 수 있습니다.";
+    const availability = (value.llm_options || []).filter(choice => choice.provider !== "none").map(choice => {
+      const item = document.createElement("li");
+      item.textContent = `${choice.label}: ${choice.reason}`;
+      return item;
+    });
+    $("llm-availability").replaceChildren(...availability);
     $("settings-formats").textContent = value.limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ");
     $("settings-size").textContent = `최대 ${bytes(value.limits.max_file_bytes)}`;
-    $("settings-duration").textContent = `최대 ${duration(value.limits.max_duration_ms)}`;
+    $("settings-duration").textContent = `최대 ${durationLimit(value.limits.max_duration_ms)}`;
   }
   async function load() {
     if (busy) return;

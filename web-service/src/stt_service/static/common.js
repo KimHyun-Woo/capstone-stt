@@ -82,6 +82,13 @@ export function duration(ms) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}분 ${Math.floor(seconds % 60)}초`;
   return `${Math.floor(seconds / 3600)}시간 ${Math.floor(seconds % 3600 / 60)}분`;
 }
+export function durationLimit(ms) {
+  if (ms != null && ms % 60000 === 0) return `${ms / 60000}분`;
+  return duration(ms);
+}
+export function llmLabel(provider) {
+  return { none: "사용 안 함", ollama: "로컬 LLM · Ollama", vertex_gemini: "외부 LLM · Vertex Gemini" }[provider] || "확인 중";
+}
 export function timestamp(value) {
   return new Intl.DateTimeFormat("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
 }

@@ -11,7 +11,7 @@
     "STT_DTYPE": "auto",
     "STT_THREADS": "4"
   },
-  "max_duration_ms": 1800000,
+  "max_duration_ms": 10800000,
   "timeout_seconds": 3600,
   "normalization_timeout_seconds": 300,
   "max_stdout_bytes": 33554432,

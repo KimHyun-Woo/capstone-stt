@@ -199,6 +199,12 @@ def test_local_setup_and_queued_job_keep_the_original_profile(tmp_path):
         probe=lambda _: FAKE_GPU,
     )
     profile = load_profile(config)
+    assert profile.max_duration_ms == 10800000
+    legacy = profile.model_copy(update={"max_duration_ms": 1800000})
+    atomic_json(config.engine_profile, legacy.model_dump(mode="json"))
+    configure(root, mode="local", no_input=True, probe=lambda _: FAKE_GPU)
+    profile = load_profile(load_config(root))
+    assert profile.max_duration_ms == 10800000
     assert profile.command[0] == str(Path(sys.executable).resolve())
     app = create_app(RuntimeConfig(data_dir=root / "var", local_engine=profile), StubInspector())
     with TestClient(app, base_url="http://127.0.0.1") as api:

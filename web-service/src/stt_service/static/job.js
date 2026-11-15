@@ -1,4 +1,4 @@
-import { $, api, json, poll, message, badge, duration, timestamp, timecode, percent, cost, workerAvailable, showMode } from "./common.js";
+import { $, api, json, poll, message, badge, duration, llmLabel, timestamp, timecode, percent, cost, workerAvailable, showMode } from "./common.js";
 
 export function initJob() {
   const id = document.body.dataset.jobId, path = `/v1/jobs/${encodeURIComponent(id)}`;
@@ -18,6 +18,7 @@ export function initJob() {
     $("job-filename").textContent = job.original_filename;
     $("job-duration").textContent = duration(job.duration_ms);
     $("job-created").textContent = timestamp(job.created_at);
+    $("job-llm-mode").textContent = llmLabel(job.llm_provider || "none");
     badge($("job-state"), job);
     const usage = job.cost.llm_usage;
     $("job-llm-usage").hidden = !usage;

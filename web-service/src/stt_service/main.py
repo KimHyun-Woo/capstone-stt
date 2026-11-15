@@ -18,6 +18,13 @@ from stt_service.config import RuntimeConfig
 from stt_service.domain.ports import MediaInspector
 
 
+class RevalidatingStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(
     config: RuntimeConfig | None = None, inspector: MediaInspector | None = None
 ) -> FastAPI:
@@ -45,7 +52,7 @@ def create_app(
             },
             {
                 "name": "settings",
-                "description": "설정 변경은 신규 작업부터 적용됩니다. 로컬 v1은 서버 실행체 설정이 있을 때만 선택할 수 있으며 외부 STT·LLM을 호출하지 않습니다.",
+                "description": "설정 변경은 신규 작업부터 적용됩니다. 등록된 로컬 v1·LLM 모드를 선택하며 Vertex는 전사 텍스트를 외부로 전송합니다. 클라우드 STT 재전사는 아직 연결하지 않았습니다.",
             },
             {"name": "health", "description": "API와 별도 워커의 연결 상태를 구분합니다."},
         ],
@@ -75,7 +82,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(pages.router)
     assets = Path(__file__).parent
-    app.mount("/static", StaticFiles(directory=assets / "static"), name="static")
+    app.mount("/static", RevalidatingStaticFiles(directory=assets / "static"), name="static")
 
     return app
 

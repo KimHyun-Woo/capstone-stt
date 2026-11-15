@@ -256,6 +256,7 @@ def test_selected_llm_is_pinned_for_queued_jobs_and_persisted_with_original_text
             "location"
         ]
         select(api, "none")
+        assert api.get(first).json()["llm_provider"] == "ollama"
         second = api.post("/v1/jobs", files={"file": ("fixture.wav", b"synthetic")}).headers[
             "location"
         ]

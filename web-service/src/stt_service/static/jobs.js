@@ -1,10 +1,10 @@
-import { $, json, poll, message, bytes, duration, timestamp, badge, percent, cost } from "./common.js";
+import { $, json, poll, message, bytes, durationLimit, llmLabel, timestamp, badge, percent, cost } from "./common.js";
 
 export function initJobs() {
   let limits, selected, uploading = false, loadingConfig = false, page = 0, displayedPage = 0, hasNext = false;
   const rows = new Map();
   function controls() {
-    $("submit-upload").disabled = uploading || !selected || !limits;
+    $("submit-upload").disabled = uploading || loadingConfig || !selected || !limits;
     $("choose-file").disabled = uploading;
     $("remove-file").disabled = uploading;
     $("audio-file").disabled = uploading;
@@ -14,14 +14,17 @@ export function initJobs() {
     if (loadingConfig) return;
     loadingConfig = true; controls();
     try {
-      limits = (await json("/v1/admin/settings")).limits;
-      $("upload-limits").textContent = `${limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ")} / 최대 ${bytes(limits.max_file_bytes)} · ${duration(limits.max_duration_ms)}`;
+      const settings = await json("/v1/admin/settings");
+      limits = settings.limits;
+      $("upload-limits").textContent = `${limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ")} / 최대 ${bytes(limits.max_file_bytes)} · 최대 ${durationLimit(limits.max_duration_ms)}`;
+      $("upload-llm").textContent = `새 작업 LLM: ${llmLabel(settings.llm_provider)}`;
       $("audio-file").accept = limits.supported_extensions.join(",");
       $("retry-upload-config").hidden = true;
       message("upload-error");
     } catch (error) {
       message("upload-error", error.message);
       $("upload-limits").textContent = "업로드 제한을 확인하지 못했습니다.";
+      $("upload-llm").textContent = "LLM 모드를 확인하지 못했습니다.";
       $("retry-upload-config").hidden = false;
     } finally { loadingConfig = false; controls(); }
   }
@@ -59,7 +62,7 @@ export function initJobs() {
   });
   $("upload-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (uploading || !selected || !limits) return;
+    if (uploading || loadingConfig || !selected || !limits) return;
     uploading = true; controls(); message("upload-error");
     $("upload-progress-area").hidden = false;
     $("upload-progress").removeAttribute("value");
@@ -133,5 +136,7 @@ export function initJobs() {
   $("refresh-jobs").addEventListener("click", () => navigate(0));
   $("previous-page").addEventListener("click", () => { if (displayedPage > 0) navigate(displayedPage - 1); });
   $("next-page").addEventListener("click", () => { if (hasNext) navigate(displayedPage + 1); });
+  window.addEventListener("pageshow", () => { if (!uploading) loadLimits(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !uploading) loadLimits(); });
   loadLimits();
 }

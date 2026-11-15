@@ -33,6 +33,7 @@ class Job(BaseModel):
     outcome: Outcome | None
     progress_percent: float | None = Field(ge=0, le=100)
     pipeline_mode: Literal["mock", "local"]
+    llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
     settings_revision: int
     created_at: str
     started_at: str | None
@@ -43,9 +44,12 @@ class Job(BaseModel):
 
     @classmethod
     def from_row(cls, row: JobRow) -> "Job":
-        public_fields = cls.model_fields.keys() - {"metrics", "cost", "error"}
+        public_fields = cls.model_fields.keys() - {"metrics", "cost", "error", "llm_provider"}
         return cls(
             **{name: getattr(row, name) for name in public_fields},
+            llm_provider=ExecutionSettings.model_validate_json(
+                row.settings_snapshot_json
+            ).llm_provider,
             error=ErrorInfo.model_validate_json(row.error_json) if row.error_json else None,
             metrics=Metrics.model_validate_json(row.metrics_json)
             if row.metrics_json
@@ -80,6 +84,14 @@ class Limits(BaseModel):
     max_duration_ms: int
 
 
+class LlmOption(BaseModel):
+    provider: Literal["none", "ollama", "vertex_gemini"]
+    label: str
+    model: str | None = None
+    selectable: bool
+    reason: str
+
+
 class Settings(ExecutionSettings):
     revision: int
     supported_providers: dict[str, list[str]]
@@ -87,9 +99,39 @@ class Settings(ExecutionSettings):
     limits: Limits
     local_engine_configured: bool = False
     llm_models: dict[str, str] = Field(default_factory=dict)
+    llm_options: list[LlmOption] = Field(default_factory=list)
 
     @classmethod
     def build(cls, revision: int, value: ExecutionSettings, config: RuntimeConfig) -> "Settings":
+        options = [
+            LlmOption(
+                provider="none",
+                label="사용 안 함",
+                selectable=True,
+                reason="로컬 전사 원문만 저장합니다.",
+            )
+        ]
+        for provider, label, profile in (
+            ("ollama", "로컬 LLM · Ollama", config.local_llm),
+            ("vertex_gemini", "외부 LLM · Vertex Gemini", config.vertex_llm),
+        ):
+            if profile is None:
+                reason = "서버에 LLM 연결 설정이 필요합니다."
+            elif provider == "vertex_gemini" and not profile.allow_text_export:
+                reason = "전사 텍스트의 외부 전송 허용이 필요합니다."
+            elif config.local_engine is None:
+                reason = "로컬 STT 실행체 설정이 필요합니다."
+            else:
+                reason = "선택 가능 · 실제 모델 연결은 별도 확인하세요."
+            options.append(
+                LlmOption(
+                    provider=provider,
+                    label=label,
+                    model=profile.model if profile else None,
+                    selectable=config.local_engine is not None and provider in config.llm_profiles,
+                    reason=reason,
+                )
+            )
         return cls(
             **value.model_dump(),
             revision=revision,
@@ -101,6 +143,7 @@ class Settings(ExecutionSettings):
             local_engine_configured=config.local_engine is not None,
             credentials_configured={},
             llm_models={name: profile.model for name, profile in config.llm_profiles.items()},
+            llm_options=options,
             limits=Limits(
                 supported_extensions=list(SUPPORTED_EXTENSIONS),
                 max_file_bytes=config.max_file_bytes,

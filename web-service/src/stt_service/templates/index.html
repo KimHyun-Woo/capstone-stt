@@ -3,6 +3,7 @@
 <div class="page-heading"><div><p class="eyebrow">TRANSCRIPTION</p><h1>전사 작업</h1><p class="muted">음성 파일을 제출하고 처리 상태와 저장된 결과를 확인하세요.</p></div></div>
 <section class="panel upload-panel" aria-labelledby="upload-heading">
   <div class="panel-heading"><div><h2 id="upload-heading">새 전사</h2><p class="muted small">한 번에 파일 하나를 제출할 수 있습니다.</p></div></div>
+  <p class="muted small"><span id="upload-llm">LLM 모드 확인 중…</span> · <a href="/settings">모드 설정</a></p>
   <form id="upload-form" action="/v1/jobs" method="post" enctype="multipart/form-data">
     <div id="dropzone" class="dropzone">
       <div class="upload-symbol"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></div>
