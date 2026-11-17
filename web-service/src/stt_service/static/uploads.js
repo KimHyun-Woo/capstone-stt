@@ -1,0 +1,166 @@
+import { $, json, message, bytes, durationLimit, llmLabel } from "./common.js";
+
+export function initUploads(onChange) {
+  const storage = "capstone.stt.uploads.v2", legacy = "capstone.stt.pending-upload.v1";
+  const validId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || "");
+  const statuses = new Set(["ready", "needs_file", "invalid", "sending", "accepted", "duplicate", "failed", "uncertain", "blocked"]);
+  let items = [], limits, queue, active = false, loading = false, stop = false, targetId = null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storage));
+    if (Array.isArray(saved)) items = saved.filter(x => validId(x.id) && validId(x.key) && typeof x.name === "string" && Number.isSafeInteger(x.size) && x.size >= 0 && ["reject", "create"].includes(x.policy) && statuses.has(x.status)).map(x => ({
+      id: x.id, key: x.key, name: x.name, size: x.size, policy: x.policy,
+      status: ["ready", "sending", "blocked", "uncertain"].includes(x.status) ? "needs_file" : x.status,
+      attempted: !!x.attempted, jobId: validId(x.jobId) ? x.jobId : null, existingId: validId(x.existingId) ? x.existingId : null,
+      mode: ["mock", "local"].includes(x.mode) ? x.mode : null, llm: ["none", "ollama", "vertex_gemini"].includes(x.llm) ? x.llm : null, error: typeof x.error === "string" ? x.error : "", file: null,
+    }));
+    if (!items.length) {
+      const old = JSON.parse(sessionStorage.getItem(legacy));
+      if (old && validId(old.key) && ["reject", "create"].includes(old.policy) && typeof old.name === "string" && Number.isSafeInteger(old.size)) items.push({ id: crypto.randomUUID(), key: old.key, name: old.name, size: old.size, policy: old.policy, status: "needs_file", attempted: true, file: null, error: "이전 제출의 접수 여부를 같은 요청으로 확인해 주세요." });
+    }
+  } catch { /* In-memory requests still retain their keys. */ }
+  function persist() {
+    try {
+      sessionStorage.setItem(storage, JSON.stringify(items.map(({ id, key, name, size, policy, status, attempted, jobId, existingId, mode, llm, error }) => ({ id, key, name, size, policy, status, attempted, jobId, existingId, mode, llm, error }))));
+      sessionStorage.removeItem(legacy);
+    } catch { message("upload-error", "제출 기록을 브라우저에 저장하지 못했습니다. 확인할 때까지 이 페이지를 유지해 주세요."); }
+  }
+  const candidates = () => items.filter(x => ["ready", "blocked"].includes(x.status) && x.file);
+  function controls() {
+    const next = candidates()[0], single = items.length === 1;
+    $("submit-upload").disabled = active || loading || !limits || !next || (queue?.accepting_jobs === false && !next.attempted);
+    $("submit-upload").textContent = single && next?.attempted ? "같은 요청 확인·재전송" : single && next?.policy === "create" ? "처음부터 전사 시작 →" : "목록 순서로 제출 →";
+    for (const id of ["choose-file", "audio-file", "remove-file"]) $(id).disabled = active;
+    $("pause-uploads").disabled = !active || stop;
+    $("retry-upload-config").disabled = loading;
+    $("pending-upload").hidden = !items.some(x => x.status === "needs_file" || x.status === "uncertain");
+  }
+  function button(row, label, action, item) {
+    const node = document.createElement("button"); node.type = "button"; node.className = "button quiet small";
+    node.dataset.action = action; node.textContent = label; node.disabled = active;
+    node.addEventListener("click", () => {
+      if (active) return;
+      if (action === "remove") items = items.filter(x => x !== item);
+      if (action === "reselect") { targetId = item.id; $("audio-file").multiple = false; $("audio-file").value = ""; $("audio-file").click(); return; }
+      if (action === "retry") { item.status = item.file ? "ready" : "needs_file"; item.error = ""; }
+      if (action === "rerun") { item.key = crypto.randomUUID(); item.policy = "create"; item.attempted = false; item.existingId = null; item.error = ""; item.status = item.file ? "ready" : "needs_file"; }
+      persist(); render();
+    });
+    row.append(node);
+  }
+  function render() {
+    const labels = { ready: "제출 준비", needs_file: "파일 다시 선택 필요", invalid: "선택 오류", sending: "파일 전송·접수 중", accepted: "접수 완료", duplicate: "기존 작업 있음", failed: "접수 실패", uncertain: "접수 여부 확인 필요", blocked: "접수 한도 대기" };
+    const fragment = document.createDocumentFragment();
+    items.forEach((item, index) => {
+      const row = document.createElement("li"); row.className = "upload-item"; row.dataset.itemId = item.id; row.dataset.status = item.status;
+      const heading = document.createElement("div"); heading.className = "upload-item-heading";
+      const name = document.createElement("strong"); name.className = "upload-item-name"; name.textContent = `${index + 1}. ${item.name}`;
+      const state = document.createElement("span"); state.className = "badge"; state.textContent = labels[item.status]; heading.append(name, state); row.append(heading);
+      const meta = document.createElement("p"); meta.className = "muted small";
+      meta.textContent = `${bytes(item.size)} · ${item.mode ? `${item.mode.toUpperCase()} · LLM ${item.llm ? llmLabel(item.llm) : "확인 필요"}` : "실행 모드는 접수 시 확정"}${item.policy === "create" ? " · 처음부터 새 전사" : ""}`; row.append(meta);
+      if (item.error) { const error = document.createElement("p"); error.className = "small"; error.textContent = item.error; row.append(error); }
+      if (item.status === "sending") {
+        const progress = document.createElement("progress"); progress.max = 100; progress.setAttribute("aria-label", `${item.name} 전송 진행률`);
+        if (item.progress != null) progress.value = item.progress;
+        row.append(progress);
+      }
+      const actions = document.createElement("div"); actions.className = "upload-item-actions";
+      const linkId = item.jobId || item.existingId;
+      if (validId(linkId)) { const link = document.createElement("a"); link.href = `/jobs/${linkId}`; link.textContent = item.jobId ? "접수 작업 보기" : "기존 작업 보기"; actions.append(link); }
+      if (["needs_file", "failed", "uncertain"].includes(item.status)) button(actions, "같은 파일 다시 선택", "reselect", item);
+      if (["failed", "uncertain"].includes(item.status) && item.file) button(actions, "같은 요청 재시도 준비", "retry", item);
+      if (item.status === "duplicate") {
+        const note = document.createElement("p"); note.className = "small"; note.textContent = "새 전사는 이전 결과를 보존하며, 외부 LLM 재호출 시 추가 비용이 발생할 수 있습니다."; row.append(note);
+        button(actions, "처음부터 다시 전사 선택", "rerun", item);
+      }
+      button(actions, "목록에서 제거", "remove", item); row.append(actions); fragment.append(row);
+    });
+    $("upload-items").replaceChildren(fragment);
+    $("selected-file").hidden = !items.length;
+    $("selected-name").textContent = items.length === 1 ? items[0].name : `제출 목록 ${items.length}개`;
+    $("selected-size").textContent = items.length ? `합계 ${bytes(items.reduce((sum, x) => sum + x.size, 0))}` : "";
+    $("upload-batch-summary").textContent = `목록 ${items.length}개 · 접수 완료 ${items.filter(x => x.status === "accepted").length}개 · 개별 확인 ${items.filter(x => ["invalid", "duplicate", "failed", "uncertain", "needs_file"].includes(x.status)).length}개`;
+    controls();
+  }
+  function validate(file) {
+    if (!limits) return "업로드 설정을 먼저 확인해 주세요.";
+    if (!limits.supported_extensions.includes("." + file.name.split(".").pop().toLowerCase())) return "지원하지 않는 파일 형식입니다.";
+    if (!file.size) return "빈 파일은 제출할 수 없습니다.";
+    if (file.size > limits.max_file_bytes) return `파일 크기는 ${bytes(limits.max_file_bytes)} 이하여야 합니다.`;
+    return "";
+  }
+  function choose(files) {
+    if (active) return;
+    for (const file of Array.from(files)) {
+      const item = (targetId ? items.find(x => x.id === targetId) : null) || items.find(x => !x.file && !["accepted", "duplicate", "invalid"].includes(x.status) && x.name === file.name && x.size === file.size);
+      const error = validate(file);
+      if (item) { item.file = file; item.status = error ? "invalid" : "ready"; item.error = error; }
+      else items.push({ id: crypto.randomUUID(), key: crypto.randomUUID(), name: file.name, size: file.size, policy: "reject", status: error ? "invalid" : "ready", attempted: false, file, error });
+    }
+    targetId = null; persist(); render();
+  }
+  async function loadLimits() {
+    if (loading) return;
+    loading = true; controls();
+    try {
+      const settings = await json("/v1/admin/settings"); limits = settings.limits;
+      $("upload-limits").textContent = `${limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ")} / 파일당 최대 ${bytes(limits.max_file_bytes)} · 최대 ${durationLimit(limits.max_duration_ms)}`;
+      $("upload-llm").textContent = `현재 신규 작업 LLM: ${llmLabel(settings.llm_provider)} · 파일별 접수 시 확정`;
+      $("audio-file").accept = limits.supported_extensions.join(","); $("retry-upload-config").hidden = true;
+    } catch (error) { message("upload-error", error.message); $("retry-upload-config").hidden = false; }
+    finally { loading = false; controls(); }
+  }
+  function send(item) {
+    return new Promise(resolve => {
+      const xhr = new XMLHttpRequest(), form = new FormData();
+      form.append("file", item.file); form.append("duplicate_policy", item.policy);
+      xhr.open("POST", "/v1/jobs"); xhr.setRequestHeader("Idempotency-Key", item.key);
+      xhr.upload.addEventListener("progress", event => { item.progress = event.lengthComputable ? Math.round(event.loaded / event.total * 100) : null; render(); });
+      xhr.upload.addEventListener("load", () => { item.progress = null; render(); });
+      xhr.addEventListener("load", () => { let body; try { body = JSON.parse(xhr.responseText); } catch { /* An unreadable receipt remains uncertain. */ } resolve({ status: xhr.status, body }); });
+      for (const event of ["error", "abort", "timeout"]) xhr.addEventListener(event, () => resolve({ status: 0 }));
+      xhr.send(form);
+    });
+  }
+  async function run() {
+    if (active || loading || !limits || !candidates().length) return;
+    active = true; stop = false; const single = items.length === 1;
+    message("upload-error"); message("upload-pause-note");
+    try {
+      while (!stop) {
+        const item = candidates()[0]; if (!item) break;
+        if (queue?.accepting_jobs === false && !item.attempted) { item.status = "blocked"; message("upload-pause-note", "접수 한도 때문에 제출을 멈췄습니다. 목록을 유지하며 한도 해제 후 계속 제출할 수 있습니다."); break; }
+        item.status = "sending"; item.attempted = true; item.error = ""; persist(); render();
+        const { status, body } = await send(item);
+        if ([201, 202].includes(status) && validId(body?.job_id)) {
+          item.status = "accepted"; item.jobId = body.job_id; item.mode = body.pipeline_mode; item.error = body.error?.message || "";
+          try { const job = await json(`/v1/jobs/${item.jobId}`); item.llm = job.llm_provider; } catch { /* The status link remains usable. */ }
+          persist(); onChange();
+          if (single && !stop) { items = []; persist(); window.location.assign(`/jobs/${item.jobId}`); return; }
+        } else if (body?.error?.code === "DUPLICATE_FILE" && validId(body.existing_job_id)) {
+          item.status = "duplicate"; item.existingId = body.existing_job_id; item.error = "같은 파일과 실행 설정의 작업이 있습니다.";
+        } else if (["QUEUE_FULL", "REQUEST_LIMIT_EXCEEDED", "STORAGE_CAPACITY_EXCEEDED"].includes(body?.error?.code)) {
+          item.status = "blocked"; item.attempted = false; item.error = body.error.message; stop = true;
+          message("upload-pause-note", "서버 접수 한도 때문에 제출을 멈췄습니다. 현재 파일과 남은 목록을 유지합니다.");
+        } else if (!status || status >= 500 || !body?.error || body.error.code === "REQUEST_IN_PROGRESS") {
+          item.status = "uncertain"; item.error = body?.error?.message || "접수 여부를 확인할 수 없습니다. 같은 파일·요청 키로 다시 확인해 주세요."; stop = true;
+          message("upload-pause-note", "접수 여부를 먼저 확인하도록 제출을 멈췄습니다. 해당 파일은 같은 요청으로 재시도할 수 있고 남은 파일도 유지합니다.");
+        } else { item.status = "failed"; item.error = body.error.message; }
+        persist(); onChange(); render();
+      }
+    } finally { active = false; persist(); render(); }
+  }
+  $("upload-form").addEventListener("submit", event => { event.preventDefault(); run(); });
+  $("choose-file").addEventListener("click", () => { targetId = null; $("audio-file").multiple = true; $("audio-file").value = ""; $("audio-file").click(); });
+  $("audio-file").addEventListener("change", event => choose(event.target.files));
+  $("remove-file").addEventListener("click", () => { if (!active) { items = []; persist(); render(); } });
+  $("pause-uploads").addEventListener("click", () => { stop = true; message("upload-pause-note", "현재 접수를 마친 뒤 다음 파일부터 멈춥니다. 이미 접수된 작업은 계속 처리됩니다."); controls(); });
+  $("retry-upload-config").addEventListener("click", loadLimits);
+  for (const type of ["dragover", "dragenter", "dragleave", "drop"]) $("dropzone").addEventListener(type, event => {
+    event.preventDefault(); $("dropzone").classList.toggle("is-dragging", !active && ["dragover", "dragenter"].includes(type));
+    if (type === "drop" && !active) { targetId = null; choose(event.dataTransfer.files); }
+  });
+  window.addEventListener("pageshow", () => { if (!active) loadLimits(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !active) loadLimits(); });
+  persist(); render(); loadLimits();
+  return { setQueue(state) { queue = state; controls(); } };
+}

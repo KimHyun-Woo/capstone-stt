@@ -4,7 +4,7 @@
 
 ## 기준 코드와 연결 범위
 
-기존 Desktop은 [subprocess v1 계약](../app/docs/subprocess-protocol.md)을 사용한다. 팀 저장소의 `speech2text/main.py`는 WAV CLI·자체 JSON 출력이며, `midterm_eval/adapters/b_worker.py`가 이를 앱의 `transcribe`/`merge` envelope로 연결한다. 웹은 이 bridge의 **transcribe만** 호출한다. 서우 스냅샷의 `workspace/wav_to_json.py`는 평가용 출력이어서 웹 실행체로 직접 복사하지 않았다.
+기존 Desktop은 [subprocess v1 계약](subprocess-protocol.md)을 사용한다. 팀 저장소의 `speech2text/main.py`는 WAV CLI·자체 JSON 출력이며, `midterm_eval/adapters/b_worker.py`가 이를 앱의 `transcribe`/`merge` envelope로 연결한다. 웹은 이 bridge의 **transcribe만** 호출한다. 서우 스냅샷의 `workspace/wav_to_json.py`는 평가용 출력이어서 웹 실행체로 직접 복사하지 않았다.
 
 | 경계 | 이번 구현 |
 | --- | --- |

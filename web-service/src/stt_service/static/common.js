@@ -5,7 +5,7 @@ export function message(id, text = "") {
   element.hidden = !text;
 }
 export class ApiError extends Error {
-  constructor(text, status = 0) { super(text); this.status = status; }
+  constructor(text, status = 0, details = {}) { super(text); this.status = status; this.code = details?.error?.code; this.existingJobId = details?.existing_job_id; }
 }
 export async function api(path, options = {}) {
   let response;
@@ -16,7 +16,7 @@ export async function api(path, options = {}) {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new ApiError(body?.error?.message || `요청을 처리할 수 없습니다 (${response.status}).`, response.status);
+    throw new ApiError(body?.error?.message || `요청을 처리할 수 없습니다 (${response.status}).`, response.status, body);
   }
   return response;
 }
@@ -101,7 +101,7 @@ export function cost(value) {
   return new Intl.NumberFormat("ko-KR", { style: "currency", currency: value.currency }).format(value.hybrid_estimated_amount);
 }
 export function badge(element, job) {
-  const [label, style] = job.status === "queued" ? ["대기", ""] : job.status === "running" ? ["처리 중", "working"] : ({
+  const [label, style] = job.status === "cancelled" ? ["취소됨", ""] : job.status === "queued" ? ["대기", ""] : job.status === "running" ? ["처리 중", "working"] : ({
     success: ["성공", "success"], partial_success: ["부분 성공", "partial"], failure: ["실패", "failure"],
   }[job.outcome] || ["확인 중", ""]);
   element.textContent = label;

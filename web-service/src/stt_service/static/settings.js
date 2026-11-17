@@ -1,4 +1,5 @@
 import { $, json, message, bytes, durationLimit, llmLabel, showMode } from "./common.js";
+import { initConnections } from "./connections.js";
 
 export function initSettings() {
   const providers = { local_stt_provider: "local-provider", llm_provider: "llm-provider", cloud_stt_provider: "cloud-provider" };
@@ -19,7 +20,7 @@ export function initSettings() {
       $("llm-mode-summary").textContent = `${$("llm-provider").value === loaded.llm_provider ? "새 작업 LLM" : "저장 후 적용할 LLM"}: ${llmLabel($("llm-provider").value)}`;
       $("llm-mode-help").textContent = !local
         ? "LLM 판별은 로컬 STT(v1)를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
-        : "준비된 모드만 선택할 수 있습니다. 모델 설정 후 서버를 다시 실행하세요. LLM은 원문을 교정하지 않고 의심 위치·위험도를 판별합니다.";
+        : "준비된 모드만 선택할 수 있습니다. 서버 파일 변경은 재시작 후, 웹 Vertex 연결 변경은 신규 작업부터 적용합니다. LLM은 원문을 교정하지 않고 의심 위치·위험도를 판별합니다.";
       $("cloud-provider").value = local ? "none" : "mock";
       $("cloud-provider").disabled = true;
       $("budget-percent").disabled = busy || local;
@@ -91,5 +92,10 @@ export function initSettings() {
       message("settings-error", conflict ? "다른 화면에서 설정이 변경되었습니다. 입력값을 확인한 후 ‘다시 불러오기’로 최신 설정을 불러와 주세요." : error.message);
     } finally { busy = false; controls(); }
   });
+  window.addEventListener("connections-changed", () => {
+    if (!busy && !Object.keys(changes()).length) load();
+    else { conflict = true; message("settings-error", "연결 설정이 변경됐습니다. 편집값은 유지하며 다시 불러온 뒤 전사 설정을 저장해 주세요."); controls(); }
+  });
+  initConnections();
   load();
 }

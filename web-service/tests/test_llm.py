@@ -327,7 +327,7 @@ def test_profile_loading_and_revision_are_stable(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["invalid_json", "wrong_job_id"])
-def test_failed_required_llm_stage_does_not_publish_a_successful_transcript(tmp_path, failure):
+def test_failed_llm_stage_publishes_unchanged_local_partial_result(tmp_path, failure):
     config = RuntimeConfig(
         data_dir=tmp_path / "data",
         local_engine=profile(tmp_path),
@@ -362,10 +362,12 @@ def test_failed_required_llm_stage_does_not_publish_a_successful_transcript(tmp_
         with Worker(config, inspector=StubInspector(), pipeline=pipeline) as worker:
             assert worker.run_once()
         job = api.get(location).json()
-        assert job["outcome"] == "failure" and job["error"]["code"] == "SELECTION_FAILED"
+        assert job["outcome"] == "partial_success" and job["error"] is None
+        assert job["warnings"][0]["error"]["code"] == "SELECTION_FAILED"
         llm_time = next(t for t in job["timings"]["stages"] if t["stage"] == "llm_risk")
         assert llm_time["elapsed_ms"] >= 0
-        assert api.get(location + "/transcript").status_code == 409
+        transcript = api.get(location + "/transcript").json()
+        assert transcript["outcome"] == "partial_success" and transcript["text"] == "😀원문 그대로"
 
 
 def test_common_risk_contract_rejects_extra_correction_fields():

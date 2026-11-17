@@ -1,7 +1,8 @@
+import json
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from stt_service.adapters.db.models import JobRow
 from stt_service.config import RuntimeConfig
@@ -13,7 +14,7 @@ from stt_service.domain.models import (
     JobStatus,
     Outcome,
 )
-from stt_service.domain.results import Cost, Metrics, Segment
+from stt_service.domain.results import Cost, Metrics, Segment, StageWarning
 from stt_service.domain.timing import JobTimings, public_timings
 
 
@@ -24,6 +25,41 @@ class JobAccepted(BaseModel):
     pipeline_mode: Literal["mock", "local"] = "mock"
     status_url: str
     error: ErrorInfo | None = None
+    parent_job_id: UUID | None = None
+    root_job_id: UUID | None = None
+
+
+class ResumeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_plan_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirm_external_requests: bool = Field(default=False, strict=True)
+
+
+class ResumeUnit(BaseModel):
+    stage: str
+    unit_id: str
+    source_job_id: UUID | None = None
+
+
+class ResumePreview(BaseModel):
+    available: bool
+    reason: str | None = None
+    code: str | None = None
+    existing_job_id: UUID | None = None
+    parent_job_id: UUID | None = None
+    root_job_id: UUID | None = None
+    plan_revision: str | None = None
+    from_stage: str | None = None
+    reused_units: list[ResumeUnit] = Field(default_factory=list)
+    execute_units: list[ResumeUnit] = Field(default_factory=list)
+    llm_provider: str | None = None
+    external_requests_required: bool = False
+    max_external_requests: int = 0
+    external_history_count: int = 0
+    external_segment_ids: list[str] = Field(default_factory=list)
+    external_text_chars: int | None = None
+    external_scope: str | None = None
+    estimated_extra_cost: float | None = None
 
 
 class Job(BaseModel):
@@ -43,18 +79,28 @@ class Job(BaseModel):
     cost: Cost = Field(default_factory=Cost)
     error: ErrorInfo | None
     timings: JobTimings | None = None
+    warnings: list[StageWarning] = Field(default_factory=list)
+    parent_job_id: UUID | None = None
+    root_job_id: UUID | None = None
+    queue_sequence: int | None = None
+    queue_position: int | None = Field(default=None, ge=1)
 
     @classmethod
-    def from_row(cls, row: JobRow) -> "Job":
+    def from_row(cls, row: JobRow, queue_position=None) -> "Job":
         public_fields = cls.model_fields.keys() - {
             "metrics",
             "cost",
             "error",
             "llm_provider",
             "timings",
+            "warnings",
+            "root_job_id",
+            "queue_position",
         }
         return cls(
             **{name: getattr(row, name) for name in public_fields},
+            root_job_id=row.root_job_id or row.job_id,
+            queue_position=queue_position if row.status == "queued" else None,
             llm_provider=ExecutionSettings.model_validate_json(
                 row.settings_snapshot_json
             ).llm_provider,
@@ -63,6 +109,9 @@ class Job(BaseModel):
             if row.metrics_json
             else Metrics(),
             cost=Cost.model_validate_json(row.cost_json) if row.cost_json else Cost(),
+            warnings=[StageWarning.model_validate(item) for item in json.loads(row.warnings_json)]
+            if row.warnings_json
+            else [],
             timings=public_timings(
                 row.timings_json,
                 created_at=row.created_at,
@@ -91,12 +140,38 @@ class SegmentCollection(BaseModel):
     pipeline_mode: Literal["mock", "local"]
     segments: list[Segment]
     llm: RiskRun | None = None
+    warnings: list[StageWarning] = Field(default_factory=list)
 
 
 class Limits(BaseModel):
     supported_extensions: list[str]
     max_file_bytes: int
     max_duration_ms: int
+    max_pending_jobs: int
+    max_concurrent_uploads: int
+    max_stored_bytes: int
+    min_free_disk_bytes: int
+
+
+class QueueLimits(BaseModel):
+    max_pending_jobs: int
+    max_concurrent_uploads: int
+    max_stored_bytes: int
+    min_free_disk_bytes: int
+
+
+class QueueStatus(BaseModel):
+    queued_count: int
+    reserved_count: int
+    running_count: int
+    active_uploads: int
+    stored_bytes: int
+    reserved_bytes: int
+    accounted_bytes: int
+    free_disk_bytes: int
+    accepting_jobs: bool
+    reasons: list[str]
+    limits: QueueLimits
 
 
 class LlmOption(BaseModel):
@@ -160,6 +235,10 @@ class Settings(ExecutionSettings):
             llm_models={name: profile.model for name, profile in config.llm_profiles.items()},
             llm_options=options,
             limits=Limits(
+                max_pending_jobs=config.max_pending_jobs,
+                max_concurrent_uploads=config.max_concurrent_uploads,
+                max_stored_bytes=config.max_stored_bytes,
+                min_free_disk_bytes=config.min_free_disk_bytes,
                 supported_extensions=list(SUPPORTED_EXTENSIONS),
                 max_file_bytes=config.max_file_bytes,
                 max_duration_ms=min(config.max_duration_ms, config.local_engine.max_duration_ms)

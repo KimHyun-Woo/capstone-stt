@@ -1,0 +1,81 @@
+import { $, json, message } from "./common.js";
+
+export function initResume(id) {
+  const path = `/v1/jobs/${id}`, storage = `capstone.stt.resume.v1.${id}`;
+  const validId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || "");
+  const names = { normalized_audio: "정규화 음성", local_baseline: "로컬 기준선", llm_batch: "성공한 LLM 배치", final_candidate: "검증된 최종 후보", local_transcription: "로컬 전사", llm_risk: "LLM 위험도 판별", result_save: "결과 검증·저장" };
+  let plan = null, pending = null, busy = false;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storage));
+    if (saved && validId(saved.key) && /^[0-9a-f]{64}$/.test(saved.body?.expected_plan_revision) && typeof saved.body?.confirm_external_requests === "boolean") pending = saved;
+  } catch { /* Retry stays in memory if storage is unavailable. */ }
+  function persist(value) {
+    pending = value;
+    try { if (value) sessionStorage.setItem(storage, JSON.stringify(value)); else sessionStorage.removeItem(storage); }
+    catch { message("resume-error", "재개 요청 기록을 브라우저에 저장하지 못했습니다. 확인할 때까지 이 페이지를 유지해 주세요."); }
+  }
+  function controls() {
+    $("check-resume").disabled = busy || !!pending;
+    $("submit-resume").hidden = !pending && !plan?.available;
+    $("submit-resume").disabled = busy || (!pending && plan?.external_requests_required && !$("confirm-resume-external").checked);
+    $("submit-resume").textContent = pending ? "이전 재개 요청 확인·재전송" : "새 작업으로 재개";
+    $("confirm-resume-external").disabled = busy || !!pending;
+    $("resume-pending-note").hidden = !pending;
+    $("reset-resume").hidden = !pending;
+    $("reset-resume").disabled = busy;
+  }
+  function existing(id) { $("resume-existing").hidden = !validId(id); if (validId(id)) $("resume-existing").href = `/jobs/${id}`; }
+  function units(target, values) {
+    const fragment = document.createDocumentFragment();
+    for (const value of values) {
+      const item = document.createElement("li");
+      item.textContent = `${names[value.stage] || value.stage} · ${value.unit_id === "after_transcription" ? "전사 완료 후 배치 확정" : value.unit_id}`;
+      fragment.append(item);
+    }
+    if (!values.length) { const item = document.createElement("li"); item.textContent = "없음"; fragment.append(item); }
+    $(target).replaceChildren(fragment);
+  }
+  async function load() {
+    if (busy || pending) return;
+    busy = true; plan = null; controls(); message("resume-error"); existing(null);
+    $("resume-plan").hidden = true;
+    $("resume-reason").textContent = "원본과 저장한 성공 단위를 검증하고 있습니다…";
+    try {
+      plan = await json(`${path}/resume-plan`);
+      $("resume-plan").hidden = !plan.available;
+      $("resume-reason").textContent = plan.available ? "확인한 계획으로 새 작업을 접수합니다. 서버 설정을 바꿔도 원본 작업의 실행 설정을 유지합니다." : plan.reason;
+      existing(plan.existing_job_id);
+      if (plan.available) {
+        $("resume-start-stage").textContent = `시작 단계: ${names[plan.from_stage] || plan.from_stage}`;
+        units("resume-reuse", plan.reused_units); units("resume-execute", plan.execute_units);
+        $("resume-consent").hidden = !plan.external_requests_required;
+        $("confirm-resume-external").checked = false;
+        $("resume-external").textContent = plan.external_requests_required
+          ? `${plan.external_scope}. 음성은 보내지 않습니다. 추가 Vertex 시도 최대 ${plan.max_external_requests}회 · 계보의 이전 시도 ${plan.external_history_count}회 · ${plan.external_text_chars == null ? "전송 문자 수는 재전사 후 확정" : `전송 텍스트 ${plan.external_text_chars}문자(문맥·중복 포함), 대상 ${plan.external_segment_ids.length}구간`} · 추가 금액 미확인. 이전 응답이 불명확하면 중복 과금될 수 있습니다.`
+          : "추가 외부 요청이 없습니다. 실행하지 않는 단계의 비용·시간을 새로 합산하지 않습니다.";
+      }
+    } catch (error) { message("resume-error", error.message); $("resume-reason").textContent = "계획을 확인하지 못했습니다. 다시 확인할 수 있습니다."; }
+    finally { busy = false; controls(); }
+  }
+  $("check-resume").addEventListener("click", load);
+  $("confirm-resume-external").addEventListener("change", controls);
+  $("reset-resume").addEventListener("click", () => { if (busy) return; persist(null); plan = null; controls(); load(); });
+  $("submit-resume").addEventListener("click", async () => {
+    if (busy || (!pending && (!plan?.available || (plan.external_requests_required && !$("confirm-resume-external").checked)))) return;
+    if (!pending) persist({ key: crypto.randomUUID(), body: { expected_plan_revision: plan.plan_revision, confirm_external_requests: $("confirm-resume-external").checked } });
+    busy = true; controls(); message("resume-error");
+    try {
+      const accepted = await json(`${path}/resume`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": pending.key }, body: JSON.stringify(pending.body) });
+      if (!validId(accepted.job_id)) throw new Error("재개 접수 결과를 확인할 수 없습니다. 같은 요청으로 다시 확인해 주세요.");
+      persist(null); window.location.assign(`/jobs/${accepted.job_id}`);
+    } catch (error) {
+      message("resume-error", error.message); existing(error.existingJobId);
+      if (["RESUME_PLAN_CHANGED", "RESUME_NOT_AVAILABLE", "RESUME_IN_PROGRESS", "EXTERNAL_CONFIRMATION_REQUIRED"].includes(error.code)) {
+        persist(null); plan = null; $("resume-plan").hidden = true;
+        $("resume-reason").textContent = "계획 또는 처리 상태가 바뀌었습니다. 다시 확인한 뒤 접수해 주세요.";
+      }
+    } finally { busy = false; controls(); }
+  });
+  controls();
+  return { update(job) { $("job-resume").hidden = !(pending || (job.status === "completed" && ["failure", "partial_success"].includes(job.outcome))); } };
+}

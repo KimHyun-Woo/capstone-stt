@@ -30,9 +30,16 @@ class StageTiming(BaseModel):
     elapsed_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
+class ReusedUnit(BaseModel):
+    stage: StageName
+    unit_id: str
+    source_job_id: str
+
+
 class JobTimings(BaseModel):
     version: Literal[1] = 1
     stages: list[StageTiming] = Field(default_factory=list)
+    reused_units: list[ReusedUnit] = Field(default_factory=list)
     worker_started_at: str | None = None
     worker_completed_at: str | None = None
     worker_elapsed_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -75,7 +82,9 @@ def public_timings(
             if stage.status == "running":
                 stage.status = "unavailable"
                 stage.elapsed_ms = stage.completed_at = None
-    end = report.worker_completed_at or (completed_at if status == "completed" else None)
+    end = report.worker_completed_at or (
+        completed_at if status in ("completed", "cancelled") else None
+    )
     report.total_elapsed_ms = (
         None
         if report.interrupted and not report.worker_completed_at
@@ -85,6 +94,15 @@ def public_timings(
 
 
 _active: ContextVar["TimingRecorder | None"] = ContextVar("job_timing_recorder", default=None)
+
+
+def record_reuse(stage: StageName, unit_id: str, source_job_id: str):
+    recorder = _active.get()
+    if recorder is not None:
+        unit = ReusedUnit(stage=stage, unit_id=unit_id, source_job_id=source_job_id)
+        if unit not in recorder.report.reused_units:
+            recorder.report.reused_units.append(unit)
+            recorder.flush()
 
 
 class TimingRecorder:

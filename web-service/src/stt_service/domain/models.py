@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SUPPORTED_EXTENSIONS = (".wav", ".flac", ".mp3", ".aac", ".m4a")
-JobStatus = Literal["queued", "running", "completed"]
+JobStatus = Literal["queued", "running", "completed", "cancelled"]
 Outcome = Literal["success", "partial_success", "failure"]
 
 
@@ -26,9 +26,10 @@ class ErrorInfo(BaseModel):
 
 
 class ServiceError(Exception):
-    def __init__(self, code: str, message: str, retryable: bool = False):
+    def __init__(self, code: str, message: str, retryable: bool = False, *, existing_job_id=None):
         super().__init__(message)
         self.info = ErrorInfo(code=code, message=message, retryable=retryable)
+        self.existing_job_id = existing_job_id
 
 
 class ExecutionSettings(BaseModel):
@@ -37,6 +38,7 @@ class ExecutionSettings(BaseModel):
     local_stt_provider: Literal["mock", "v1"] = "mock"
     llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
     llm_profile_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    vertex_connection_version: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     cloud_stt_provider: Literal["mock", "none"] = "mock"
     budget_ratio: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
     budget_basis: Literal["cloud_stt_cost_ratio"] = "cloud_stt_cost_ratio"

@@ -1,14 +1,31 @@
 # Vertex AI Gemini 연결
 
-웹 설정에서 **사용 안 함 / 로컬 Ollama / Vertex Gemini**를 선택합니다. Vertex는 Google Cloud 프로젝트의 `generateContent` REST API와 ADC 인증을 사용합니다. AI Studio API 키를 사용하는 경로와 구분합니다. 역할은 **전사 텍스트의 의심 위치·위험도 판별**이며 음성·모델 파일은 전송하지 않습니다.
+웹 설정에서 **사용 안 함 / 로컬 Ollama / Vertex Gemini**를 선택합니다. Vertex는 서버 ADC 또는 Google Cloud Express API 키를 지원합니다. 역할은 **전사 텍스트의 의심 위치·위험도 판별**이며 음성·모델 파일은 전송하지 않습니다. AI Studio로 자동 전환하지 않습니다. 실제 사용자 인증·과금·판별 품질은 미검증입니다.
 
 ## 먼저 $300 크레딧 확인
 
 $300는 토큰 수가 아니라 Google Cloud 체험 크레딧입니다. 계정이 있다는 사실만으로 잔액이나 Vertex 적용 여부가 확인되지는 않습니다. **결제 → 크레딧**에서 상태·잔액·만료일·서비스 적용 범위를 확인합니다. [크레딧 확인 안내](https://docs.cloud.google.com/billing/docs/how-to/resolve-issues)
 
-2026-11-14 확인한 공식 조건에는 **2026-11-16 이후 체험 가입 또는 유료 계정 전환 시 Vertex 계열 서비스에 $300 크레딧을 사용할 수 없다는 제한**이 있습니다. AI Studio Gemini API도 이 크레딧의 사용 대상에서 제외됩니다. 자신의 크레딧 조건을 먼저 확인하며, 이 안내를 위해 유료 전환을 수행하지 않습니다. [체험 프로그램 조건](https://docs.cloud.google.com/free/docs/free-cloud-features)
+2026-11-18 재확인한 공식 조건에는 **2026-11-16 이후 체험 가입 또는 유료 계정 전환 시 Vertex 계열 서비스에 $300 크레딧을 사용할 수 없다는 제한**이 있습니다. AI Studio Gemini API도 이 크레딧의 사용 대상에서 제외됩니다. 자신의 크레딧 조건을 먼저 확인하며, 이 안내를 위해 유료 전환을 수행하지 않습니다. Express 체험 자격과 $300 크레딧 적용은 별개로 확인해야 합니다. [체험 프로그램 조건](https://docs.cloud.google.com/free/docs/free-cloud-features) · [API 키·Express 계정 조건](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/api-keys)
 
 앱은 Google 결제 잔액을 조회하거나 '$300까지만 사용'을 보장하지 않습니다. 실제 단가·크레딧 적용·청구 금액은 결제 내역에서 확인합니다. 선택 모델·지역의 가격도 [공식 가격표](https://cloud.google.com/vertex-ai/generative-ai/pricing)에서 확인합니다.
+
+## 웹에서 연결 등록하기
+
+`/settings → 외부 서비스 연결 → Vertex Gemini`에서 아래 중 하나를 선택합니다.
+
+| 인증 방식 | 준비·호출 방식 |
+| --- | --- |
+| 서버 ADC | 서버 계정에서 아래 ADC 절차를 수행하고 프로젝트·지역·모델 입력. 지원되는 로컬 사용자/서비스 계정 파일의 출처·인증 자료 지문에 고정 |
+| Google Cloud Express API 키 | Express에 사용할 수 있는 Google Cloud 키와 모델 입력. 프로젝트·지역 없이 전용 endpoint와 `x-goog-api-key` 사용 |
+
+Express는 `https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent`를 사용합니다. 모든 프로젝트 API 키 또는 AI Studio 키에 대한 호환성을 뜻하지 않습니다. 계정/키 자격과 모델을 먼저 확인합니다. [Express API 형식](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/express-mode/vertex-ai-express-mode-api-reference)
+
+**새 버전 등록 → 설정 검사 → 필요 시 명시적 합성 데이터 시험 → 신규 작업에 적용** 순서로 진행합니다. 검사는 로컬 준비만 확인하며 실제 모델 권한 검증이 아닙니다. 웹 시험은 별도 전송·과금 확인 후 고정 합성 문장 1회/출력 최대 32토큰이며 동일 요청 키로 재호출하지 않습니다. 이후 전사 설정에서 로컬 STT v1 + Vertex를 선택해 저장합니다.
+
+API와 워커는 같은 데이터 폴더·Windows 계정을 사용해야 합니다. 키는 DPAPI로 암호화하며 웹에서 다시 조회할 수 없습니다. 웹 발행은 재시작 없이 신규 작업부터 적용하고 기존 작업·재개는 당시 버전을 유지합니다. ADC 재로그인/계정 변경 후에는 새 버전을 등록합니다. 관리 세션·키 교체/중지·폐기·시험 원장과 지원 범위는 [웹 연결 안내](../docs/web-provider-connection-plan.md)를 따릅니다.
+
+기존 `var/vertex.json` 방식은 아래 절차로 계속 사용할 수 있습니다. 웹 초안 등록만으로 기존 파일 설정을 중지하지 않으며, 웹 발행/중지 후에는 웹 관리 상태가 우선합니다.
 
 ## 1. 프로젝트와 ADC 준비
 
@@ -39,7 +56,7 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 | `max_output_tokens` | 요청별 출력 토큰 상한. 예제 2048은 품질·비용 실측값이 아님 |
 | 요청 시간·배치·입출력 크기 | 실제 모델에 맞춰 조절. 입력을 조용히 잘라 버리지 않음 |
 
-기본 파일은 데이터 폴더의 `vertex.json`이며 `STT_VERTEX_CONFIG`로 다른 설정 파일을 지정할 수 있습니다. API·워커는 같은 설정을 사용합니다. `allow_text_export=false`이거나 파일이 없으면 Vertex를 선택할 수 없습니다. 설정 등록·선택이 ADC 인증이나 크레딧 적용 검증을 뜻하지는 않습니다.
+기본 파일은 데이터 폴더의 `vertex.json`이며 `STT_VERTEX_CONFIG`로 다른 설정 파일을 지정할 수 있습니다. API·워커는 같은 설정을 사용합니다. 웹 연결을 발행하지 않은 기존 파일 모드에서는 `allow_text_export=false`이거나 파일이 없으면 Vertex를 선택할 수 없습니다. 파일 변경 후에는 재시작합니다. 설정 등록·선택이 ADC 인증이나 크레딧 적용 검증을 뜻하지는 않습니다.
 
 요청 횟수는 배치 기준입니다. 필요한 배치 수가 한도를 넘으면 외부 호출 전에 `LLM_REQUEST_LIMIT`로 실패합니다. 더 긴 음성을 처리하려면 예상 전송 범위·비용을 확인하고 이 설정을 조정합니다. 이 한도는 전체 계정 지출이나 크레딧 잔액을 차단하는 기능이 아닙니다.
 
@@ -63,7 +80,7 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 
 `run.bat`로 실행한 뒤 `/settings`에서 로컬 STT v1과 **Vertex Gemini · 모델명**을 선택해 저장합니다. 이후 새 작업부터 적용합니다. 전사 원문·구간 confidence·앞뒤 문맥·작업 ID를 Google Cloud로 전송하고 위험 위치·점수만 받습니다. 음성, 로컬 경로, 인증 정보는 모델 입력에 포함하지 않습니다.
 
-모델·지역·프로젝트·요청 한도 등은 접수 시 profile 해시로 고정합니다. 접수 후 실행 설정이 달라지면 `LLM_CONFIGURATION_CHANGED`로 실패하고 다른 모델·지역·AI Studio·Ollama로 자동 전환하지 않습니다. 로컬 원문과 TXT는 그대로 유지합니다.
+모델·지역·프로젝트·요청 한도 등은 접수 시 profile 해시로 고정합니다. 웹 연결 작업은 인증 버전 UUID도 고정하고 키 교체 뒤에도 원래 버전을 읽습니다. 기존 파일 모드의 profile 변경이나 웹 인증 버전 폐기/출처 변경은 다른 모델·계정으로 자동 전환하지 않고 실패로 기록합니다. 로컬 원문과 TXT는 그대로 유지합니다. 웹 도입 전 파일 작업의 인증을 소급 고정하지는 않습니다.
 
 ## 사용량과 실패 기록
 

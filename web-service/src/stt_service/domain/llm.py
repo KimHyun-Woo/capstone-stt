@@ -9,7 +9,27 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .models import ServiceError
+
 RISK_PROMPT_VERSION = "risk-spans-v1"
+
+
+def build_batches(inputs: list[dict], config) -> list[list[dict]]:
+    batches, batch = [], []
+    for item in inputs:
+        proposed = batch + [item]
+        if batch and (
+            len(proposed) > config.batch_size
+            or len(json.dumps(proposed, ensure_ascii=False)) > config.max_input_chars
+        ):
+            batches.append(batch)
+            batch = []
+        batch.append(item)
+        if len(json.dumps(batch, ensure_ascii=False)) > config.max_input_chars:
+            raise ServiceError("SELECTION_FAILED", "LLM 입력이 설정한 요청 크기를 넘었습니다.")
+    if batch:
+        batches.append(batch)
+    return batches
 
 
 class RiskSpan(BaseModel):
@@ -50,6 +70,7 @@ class RiskRun(BaseModel):
     profile_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     prompt_version: Literal["risk-spans-v1"] = RISK_PROMPT_VERSION
     request_count: int = Field(ge=0, strict=True)
+    reused_batch_count: int = Field(default=0, ge=0, strict=True)
     external_usage: "ExternalLlmUsage | None" = None
 
 
@@ -141,7 +162,8 @@ class VertexRiskConfig(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, str_strip_whitespace=True, validate_default=True
     )
-    project_id: str = Field(pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+    project_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+    auth_mode: Literal["adc", "api_key"] = "adc"
     location: str = Field(default="global", pattern=r"^[a-z][a-z0-9-]{0,62}$")
     model: str = Field(pattern=r"^gemini-[a-z0-9][a-z0-9._-]{0,126}$")
     allow_text_export: bool = Field(default=False, strict=True)
@@ -153,16 +175,30 @@ class VertexRiskConfig(BaseModel):
     max_input_chars: int = Field(default=24000, ge=1000, strict=True)
     max_response_bytes: int = Field(default=262144, ge=1024, strict=True)
 
+    @model_validator(mode="after")
+    def authentication_scope(self):
+        if self.auth_mode == "adc" and self.project_id is None:
+            raise ValueError("ADC requires a project")
+        if self.auth_mode == "api_key" and (
+            self.project_id is not None or self.location != "global"
+        ):
+            raise ValueError("Express API keys use a projectless global endpoint")
+        return self
+
     @property
     def fingerprint(self) -> str:
         value = self.model_dump() | {
             "prompt_version": RISK_PROMPT_VERSION,
             "provider": "vertex_gemini",
         }
+        if self.auth_mode == "adc":
+            value.pop("auth_mode")  # Preserve existing file/ADC job fingerprints.
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()
 
     @property
     def endpoint(self) -> str:
+        if self.auth_mode == "api_key":
+            return f"https://aiplatform.googleapis.com/v1/publishers/google/models/{self.model}:generateContent"
         host = (
             "aiplatform.googleapis.com"
             if self.location == "global"

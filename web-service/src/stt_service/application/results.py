@@ -12,6 +12,8 @@ class ResultService:
 
     def load(self, job_id: str) -> PipelineResult:
         job = self.store.get_job(job_id)
+        if job.status == "cancelled":
+            raise ServiceError("JOB_CANCELLED", "대기 중 취소한 작업에는 전사 결과가 없습니다.")
         if job.outcome == "failure":
             raise ServiceError("JOB_FAILED", "전체 실패한 작업에는 최종 결과가 없습니다.")
         if job.status != "completed":

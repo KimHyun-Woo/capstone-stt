@@ -1,3 +1,4 @@
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,28 @@ class RuntimeConfig:
     local_engine: V1EngineConfig | None = None
     local_llm: OllamaRiskConfig | None = None
     vertex_llm: VertexRiskConfig | None = None
+    max_pending_jobs: int = 10
+    max_concurrent_uploads: int = 2
+    max_stored_bytes: int = 64 * 1024**3
+    min_free_disk_bytes: int = 1024**3
+    upload_idle_timeout_seconds: float = 60
+
+    def __post_init__(self):
+        if (
+            isinstance(self.upload_idle_timeout_seconds, bool)
+            or not math.isfinite(self.upload_idle_timeout_seconds)
+            or self.upload_idle_timeout_seconds <= 0
+        ):
+            raise ValueError("Invalid server limit: upload_idle_timeout_seconds")
+        for name in (
+            "max_pending_jobs",
+            "max_concurrent_uploads",
+            "max_stored_bytes",
+            "min_free_disk_bytes",
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or value < (0 if name == "min_free_disk_bytes" else 1):
+                raise ValueError(f"Invalid server limit: {name}")
 
     @property
     def llm_profiles(self) -> dict:
@@ -69,6 +92,13 @@ class RuntimeConfig:
             local_engine=engine,
             local_llm=llm,
             vertex_llm=vertex,
+            max_pending_jobs=int(os.environ.get("STT_MAX_PENDING_JOBS", "10")),
+            max_concurrent_uploads=int(os.environ.get("STT_MAX_CONCURRENT_UPLOADS", "2")),
+            max_stored_bytes=int(os.environ.get("STT_MAX_STORED_BYTES", str(64 * 1024**3))),
+            min_free_disk_bytes=int(os.environ.get("STT_MIN_FREE_DISK_BYTES", str(1024**3))),
+            upload_idle_timeout_seconds=float(
+                os.environ.get("STT_UPLOAD_IDLE_TIMEOUT_SECONDS", "60")
+            ),
         )
 
     def prepare(self) -> None:

@@ -1,8 +1,10 @@
 import { $, api, json, poll, message, badge, duration, llmLabel, timestamp, timecode, percent, cost, workerAvailable, showMode } from "./common.js";
+import { initResume } from "./resume.js";
 
 export function initJob() {
   const id = document.body.dataset.jobId, path = `/v1/jobs/${encodeURIComponent(id)}`;
-  let currentJob, resultReady = false, downloading = false, timingRetries = 0;
+  const resumer = initResume(id);
+  let currentJob, resultReady = false, downloading = false, timingRetries = 0, cancelling = false;
   function elapsed(ms) {
     if (ms == null) return "미확인";
     if (ms < 1000) return `${ms.toLocaleString("ko-KR", { maximumFractionDigits: 3 })} ms`;
@@ -26,8 +28,15 @@ export function initJob() {
       }
       fragment.append(row);
     }
+    for (const unit of report?.reused_units || []) {
+      const row = document.createElement("tr");
+      for (const text of [`${names[unit.stage] || unit.stage} · ${unit.unit_id}`, "재사용", "—", "—", "실행 안 함"]) {
+        const cell = document.createElement("td"); cell.textContent = text; row.append(cell);
+      }
+      fragment.append(row);
+    }
     $("timings-body").replaceChildren(fragment);
-    $("timings-table").hidden = !report?.stages.length;
+    $("timings-table").hidden = !report?.stages.length && !report?.reused_units?.length;
   }
   function timingPending(job) {
     return job.timings?.worker_started_at && !job.timings.worker_completed_at && !job.timings.interrupted && timingRetries++ < 2;
@@ -37,10 +46,11 @@ export function initJob() {
     $("processing-title").textContent = "처리 순서를 기다리고 있습니다";
     $("processing-description").textContent = workerAvailable === false
       ? "처리기가 연결되어 있지 않습니다. 서버에서 별도 워커를 실행하면 순서대로 처리합니다."
-      : "다른 작업이 끝나면 별도 처리기가 전사를 시작합니다.";
+      : `${currentJob.queue_position ? `현재 대기 ${currentJob.queue_position}번째입니다. ` : ""}접수 완료 순서로 처리하며 예상 시간은 제공하지 않습니다.`;
   }
   window.addEventListener("worker-status-change", waiting);
   function renderJob(job) {
+    resumer.update(job);
     currentJob = job;
     renderTimings(job);
     showMode(job.pipeline_mode);
@@ -49,6 +59,12 @@ export function initJob() {
     $("job-duration").textContent = duration(job.duration_ms);
     $("job-created").textContent = timestamp(job.created_at);
     $("job-llm-mode").textContent = llmLabel(job.llm_provider || "none");
+    $("job-lineage").hidden = !job.parent_job_id;
+    if (job.parent_job_id) {
+      $("job-parent").href = `/jobs/${job.parent_job_id}`;
+      $("job-root").hidden = !job.root_job_id || job.root_job_id === job.parent_job_id;
+      if (job.root_job_id) $("job-root").href = `/jobs/${job.root_job_id}`;
+    }
     badge($("job-state"), job);
     const usage = job.cost.llm_usage;
     $("job-llm-usage").hidden = !usage;
@@ -57,9 +73,16 @@ export function initJob() {
       const tokens = reported.reduce((sum, request) => sum + request.total_tokens, 0);
       $("job-llm-usage").textContent = `Vertex 요청 시도 ${usage.requests.length}회 · 보고된 총 토큰 ${reported.length ? tokens : "미보고"}${reported.length && reported.length !== usage.requests.length ? " (일부 응답)" : ""} · 금액·크레딧 적용은 Google Cloud 결제 내역에서 확인`;
     }
-    $("job-processing").hidden = job.status === "completed";
+    $("job-processing").hidden = ["completed", "cancelled"].includes(job.status);
+    $("cancel-job").hidden = job.status !== "queued";
+    $("cancel-job").disabled = cancelling;
+    $("job-cancelled").hidden = job.status !== "cancelled";
     $("job-failure").hidden = true;
     $("job-partial").hidden = job.outcome !== "partial_success";
+    const warning = job.warnings?.find(item => item.stage === "llm_risk");
+    $("job-partial").textContent = warning
+      ? `LLM 판별에 실패해 로컬 전사문을 유지했습니다. 외부 재전사는 수행하지 않았습니다. ${warning.error.message}`
+      : "일부 구간의 재전사에 실패해 해당 구간의 로컬 원문을 유지했습니다. 구간 상세에서 확인할 수 있습니다.";
     if (job.status === "queued") {
       $("processing-progress").value = 0;
       waiting();
@@ -68,6 +91,11 @@ export function initJob() {
       $("processing-description").textContent = "진행 상태를 자동으로 확인합니다. 이 페이지를 닫아도 서버의 작업은 계속됩니다.";
       if (job.progress_percent == null) $("processing-progress").removeAttribute("value");
       else $("processing-progress").value = job.progress_percent;
+    }
+    if (job.status === "cancelled") {
+      resultReady = false;
+      $("job-result").hidden = true;
+      $("download-txt").hidden = true;
     }
     if (job.outcome === "failure") {
       message("job-failure", `처리에 실패했습니다. ${job.error?.message || "작업을 다시 제출해 주세요."}`);
@@ -118,6 +146,7 @@ export function initJob() {
     const job = await json(path, { signal });
     if (signal.aborted) return;
     renderJob(job); message("job-fetch-error");
+    if (job.status === "cancelled") return false;
     if (job.status !== "completed") return;
     if (job.outcome === "failure") return timingPending(job) ? undefined : false;
     const [transcript, collection] = await Promise.all([
@@ -128,6 +157,7 @@ export function initJob() {
     $("result-mode-tag").textContent = job.pipeline_mode === "local" ? "LOCAL" : "MOCK";
     $("result-note").textContent = job.pipeline_mode === "local" ? "설정한 v1 실행체의 로컬 전사 원문입니다. 외부 재전사·LLM 교정은 적용하지 않았습니다." : "Mock 예시 구간으로 생성한 결과이며 전체 음성을 인식한 전사문이 아닙니다.";
     if (collection.llm) $("result-note").textContent = `로컬 전사 원문입니다. ${collection.llm.model}의 의심 위치·위험도를 구간 상세에서 확인할 수 있습니다. 문장 교정·외부 재전사는 적용하지 않았습니다.`;
+    if (collection.llm?.reused_batch_count) $("result-note").textContent += ` 이전에 성공한 판별 ${collection.llm.reused_batch_count}개 배치를 재사용했습니다.`;
     if (!transcript.text) $("result-note").textContent = "로컬 실행체가 빈 전사 결과를 반환했습니다. 무음일 수 있습니다.";
     $("job-ratio").textContent = percent(job.metrics.retranscription_ratio);
     $("job-failed-count").textContent = `${job.metrics.failed_window_count}건`;
@@ -149,6 +179,13 @@ export function initJob() {
     if (currentJob?.status === "completed" || error.status === 404) watcher.halt();
   });
   $("retry-job").addEventListener("click", () => { timingRetries = 0; watcher.refresh(); });
+  $("cancel-job").addEventListener("click", async () => {
+    if (cancelling || currentJob?.status !== "queued") return;
+    cancelling = true; $("cancel-job").disabled = true; message("job-cancel-error");
+    try { renderJob(await json(`${path}/cancel`, { method: "POST" })); }
+    catch (error) { message("job-cancel-error", `${error.message} 상태를 다시 확인합니다.`); }
+    finally { cancelling = false; $("cancel-job").disabled = false; watcher.refresh(); }
+  });
   $("download-timings").addEventListener("click", () => {
     if (!currentJob?.timings) return;
     const body = { job_id: id, created_at: currentJob.created_at, started_at: currentJob.started_at, completed_at: currentJob.completed_at, timings: currentJob.timings };

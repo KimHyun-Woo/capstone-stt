@@ -333,7 +333,8 @@ def test_failed_vertex_job_still_exposes_saved_usage(tmp_path):
         with configured_worker(config, blocked) as worker:
             assert worker.run_once()
         job = api.get(location).json()
-        assert job["outcome"] == "failure" and job["error"]["code"] == "SELECTION_FAILED"
+        assert job["outcome"] == "partial_success" and job["error"] is None
+        assert job["warnings"][0]["error"]["code"] == "SELECTION_FAILED"
         assert job["cost"]["llm_usage"]["requests"][0]["total_tokens"] == 57
         assert job["cost"]["actual_external_request_count"] == 1
 

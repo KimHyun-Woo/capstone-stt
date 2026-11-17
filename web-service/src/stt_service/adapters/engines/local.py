@@ -1,9 +1,11 @@
 import os
+import shutil
 import tempfile
 import wave
 from pathlib import Path
 
 from stt_service.config import RuntimeConfig
+from stt_service.domain.checkpoints import checkpoint, reserve_output
 from stt_service.domain.llm import RiskAssessor
 from stt_service.domain.models import ServiceError
 from stt_service.domain.results import (
@@ -12,7 +14,9 @@ from stt_service.domain.results import (
     Metrics,
     PipelineContext,
     PipelineResult,
+    StageWarning,
 )
+from stt_service.domain.resume import current_resume, llm_inputs
 from stt_service.domain.timing import timed_call
 
 from .llm import OllamaRiskAssessor
@@ -40,7 +44,16 @@ class LocalPipeline:
             raise ServiceError(
                 "DURATION_LIMIT_EXCEEDED", "로컬 전사 실행체의 음성 길이 제한을 넘었습니다."
             )
-        parent = context.input_path.parent.resolve()
+        parent = (self.config.data_dir / "jobs" / str(context.job_id)).resolve()
+        parent.mkdir(parents=True, exist_ok=True)
+        runtime = current_resume()
+        if runtime is not None and runtime.normalized is not None:
+            reserve_output(runtime.normalized.stat().st_size)
+            with tempfile.TemporaryDirectory(prefix="normalized-", dir=parent) as folder:
+                normalized = Path(folder) / "audio.wav"
+                shutil.copyfile(runtime.normalized, normalized)
+                runtime.notice("normalized_audio", "audio", "audio_normalization")
+                return self._transcribe(context, normalized, maximum, record=False)
         with tempfile.TemporaryDirectory(prefix="normalized-", dir=parent) as folder:
             assert Path(folder).resolve().parent == parent
             normalized = Path(folder) / "audio.wav"
@@ -48,6 +61,7 @@ class LocalPipeline:
             # Headerless decoded bytes at 16 kHz, mono, s16le = 32,000 bytes/sec.
             # Bound disk output even if the input header underreports its duration.
             max_bytes = maximum * 32 + 65536
+            reserve_output(max_bytes)
             command = [
                 self.config.ffmpeg,
                 "-nostdin",
@@ -91,51 +105,63 @@ class LocalPipeline:
                     else "AUDIO_NORMALIZATION_FAILED"
                 )
                 raise ServiceError(code, "음성을 로컬 전사용 WAV로 변환하지 못했습니다.") from exc
-            if normalized.stat().st_size >= max_bytes:
+            return self._transcribe(context, normalized, maximum)
+
+    def _transcribe(self, context, normalized, maximum, *, record=True):
+        profile = self.config.local_engine
+        if normalized.stat().st_size >= maximum * 32 + 65536:
+            raise ServiceError("DURATION_LIMIT_EXCEEDED", "정규화 음성의 출력 제한을 넘었습니다.")
+        try:
+            with wave.open(str(normalized), "rb") as audio:
+                if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (
+                    1,
+                    2,
+                    16000,
+                ):
+                    raise ValueError("Unexpected normalized WAV format")
+                duration = round(audio.getnframes() * 1000 / 16000)
+            if duration <= 0 or duration > maximum:
                 raise ServiceError(
-                    "DURATION_LIMIT_EXCEEDED", "정규화 음성이 실행체의 출력 제한을 넘었습니다."
+                    "DURATION_LIMIT_EXCEEDED", "정규화 음성 길이의 허용 범위를 넘었습니다."
                 )
-            try:
-                with wave.open(str(normalized), "rb") as audio:
-                    if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (
-                        1,
-                        2,
-                        16000,
-                    ):
-                        raise ValueError("Unexpected normalized WAV format")
-                    duration = round(audio.getnframes() * 1000 / 16000)
-                if duration <= 0 or duration > maximum:
-                    raise ServiceError(
-                        "DURATION_LIMIT_EXCEEDED", "변환한 음성의 길이가 허용 범위를 벗어났습니다."
-                    )
-            except (wave.Error, EOFError, ValueError) as exc:
-                raise ServiceError(
-                    "AUDIO_NORMALIZATION_FAILED", "변환한 WAV 파일을 확인할 수 없습니다."
-                ) from exc
-            request_id, producer, segments = V1Transcriber(profile).transcribe(
-                normalized, str(context.job_id), duration
-            )
-            return PipelineResult(
-                schema_version="web-result-0.2",
-                job_id=context.job_id,
-                pipeline_mode="local",
-                settings_revision=context.settings_revision,
+        except (wave.Error, EOFError, ValueError) as exc:
+            raise ServiceError(
+                "AUDIO_NORMALIZATION_FAILED", "변환한 WAV 파일을 확인할 수 없습니다."
+            ) from exc
+        if record:
+            checkpoint(
+                "normalized_audio",
+                "audio",
+                normalized,
                 duration_ms=duration,
-                outcome="success",
-                segments=segments,
-                windows=[],
-                metrics=Metrics(retranscription_ratio=0, successful_retranscription_ratio=0),
-                cost=Cost(kind="unavailable", estimated_billable_seconds=0),
-                producer="v1-local-pipeline-v1",
-                local_engine=LocalProvenance(
-                    request_id=request_id,
-                    model_version=producer.model_version,
-                    config_version=producer.config_version,
-                    engine_revision=profile.fingerprint,
-                    source_duration_ms=context.duration_ms,
-                    normalized_duration_ms=duration,
-                ),
+                engine_revision=profile.fingerprint,
+                normalization="pcm-s16le-16khz-mono-v1",
+                source_duration_ms=context.duration_ms,
             )
+        request_id, producer, segments = V1Transcriber(profile).transcribe(
+            normalized, str(context.job_id), duration
+        )
+        return PipelineResult(
+            schema_version="web-result-0.2",
+            job_id=context.job_id,
+            pipeline_mode="local",
+            settings_revision=context.settings_revision,
+            duration_ms=duration,
+            outcome="success",
+            segments=segments,
+            windows=[],
+            metrics=Metrics(retranscription_ratio=0, successful_retranscription_ratio=0),
+            cost=Cost(kind="unavailable", estimated_billable_seconds=0),
+            producer="v1-local-pipeline-v1",
+            local_engine=LocalProvenance(
+                request_id=request_id,
+                model_version=producer.model_version,
+                config_version=producer.config_version,
+                engine_revision=profile.fingerprint,
+                source_duration_ms=context.duration_ms,
+                normalized_duration_ms=duration,
+            ),
+        )
 
 
 class ConfiguredPipeline:
@@ -145,10 +171,12 @@ class ConfiguredPipeline:
         *,
         risk_providers: dict[str, RiskAssessor] | None = None,
         external_usage_sink=None,
+        connections=None,
     ):
         self.mock, self.local = MockPipeline(), LocalPipeline(config)
         self.llm_profiles = config.llm_revisions
         self.external_usage_sink = external_usage_sink
+        self.connections = connections
         self.risk_providers = risk_providers
         if self.risk_providers is None:
             self.risk_providers = (
@@ -159,45 +187,105 @@ class ConfiguredPipeline:
 
     def process(self, context: PipelineContext) -> PipelineResult:
         provider = context.settings.llm_provider
+        risk_providers, profiles = self.risk_providers, self.llm_profiles
+        if context.settings.vertex_connection_version:
+            if self.connections is None:
+                raise ServiceError(
+                    "CREDENTIAL_UNAVAILABLE", "작업에 고정된 Vertex 연결 저장소가 필요합니다."
+                )
+            assessor = self.connections.assessor(context.settings.vertex_connection_version)
+            risk_providers = dict(risk_providers, vertex_gemini=assessor)
+            profiles = dict(profiles, vertex_gemini=assessor.config.fingerprint)
         if provider != "none" and (
-            provider not in self.risk_providers
-            or self.llm_profiles.get(provider) != context.settings.llm_profile_revision
+            provider not in risk_providers
+            or profiles.get(provider) != context.settings.llm_profile_revision
         ):
             raise ServiceError(
                 "LLM_CONFIGURATION_CHANGED",
                 "접수 당시 LLM 실행 설정을 유지하거나 새 작업으로 제출해 주세요.",
             )
-        result = (self.local if context.settings.pipeline_mode == "local" else self.mock).process(
-            context
-        )
-        if provider == "none":
-            return result
-        inputs = []
-        for index, segment in enumerate(result.segments):
-            inputs.append(
-                {
-                    "segment_id": segment.segment_id,
-                    "local_text": segment.local_text,
-                    "confidence": segment.confidence.model_dump() if segment.confidence else None,
-                    "context_before": result.segments[index - 1].local_text if index else None,
-                    "context_after": result.segments[index + 1].local_text
-                    if index + 1 < len(result.segments)
-                    else None,
+        runtime = current_resume()
+        if runtime and runtime.baseline is not None:
+            result = runtime.rebind(runtime.baseline, context)
+            runtime.notice("local_baseline", "transcript", "local_transcription")
+        else:
+            result = (
+                self.local if context.settings.pipeline_mode == "local" else self.mock
+            ).process(context)
+        if context.settings.pipeline_mode == "local":
+            result = PipelineResult.model_validate(result.model_dump(mode="json"))
+            baseline_settings = context.settings.model_copy(
+                update={
+                    "llm_provider": "none",
+                    "llm_profile_revision": None,
+                    "billing_policy_version": "no-external-v1",
                 }
             )
-        if provider == "vertex_gemini":
+            result.validate_context(context.model_copy(update={"settings": baseline_settings}))
+            if not (runtime and runtime.baseline is not None):
+                checkpoint("local_baseline", "transcript", result.model_dump(mode="json"))
+        if provider == "none":
+            return result
+        inputs = llm_inputs(result)
+        transcript_id = (runtime.transcript_id if runtime else None) or context.job_id
+        usage = None
+
+        def record_usage(value):
+            nonlocal usage
             if self.external_usage_sink is None:
                 raise ServiceError("STORAGE_ERROR", "외부 LLM 사용 기록 저장소가 필요합니다.")
-            evaluation = self.risk_providers[provider].assess(
-                context.job_id,
-                inputs,
-                on_usage=lambda usage: self.external_usage_sink(str(context.job_id), usage),
+            self.external_usage_sink(str(context.job_id), value)
+            usage = value.model_copy(deep=True)
+
+        try:
+            if provider == "vertex_gemini":
+                evaluation = risk_providers[provider].assess(
+                    transcript_id,
+                    inputs,
+                    on_usage=record_usage,
+                )
+            else:
+                evaluation = risk_providers[provider].assess(transcript_id, inputs)
+            if evaluation.transcript_id != transcript_id:
+                raise ServiceError(
+                    "SELECTION_FAILED", "LLM 판별 결과의 작업 ID가 일치하지 않습니다."
+                )
+            if (
+                evaluation.run.provider != provider
+                or evaluation.run.profile_revision != context.settings.llm_profile_revision
+            ):
+                raise ServiceError("SELECTION_FAILED", "LLM 판별 실행 설정이 일치하지 않습니다.")
+            try:
+                evaluation.response.validate_inputs(
+                    {s.segment_id: s.local_text for s in result.segments}
+                )
+            except ValueError as exc:
+                raise ServiceError(
+                    "SELECTION_FAILED", "LLM 판별 위치가 원문과 일치하지 않습니다."
+                ) from exc
+        except ServiceError as exc:
+            if exc.info.code not in {
+                "SELECTION_FAILED",
+                "LLM_AUTH_FAILED",
+                "LLM_REQUEST_LIMIT",
+                "LLM_EXPORT_DISABLED",
+            }:
+                raise
+            updated = result.model_dump(mode="json")
+            updated.update(
+                schema_version="web-result-0.4",
+                outcome="partial_success",
+                warnings=[
+                    StageWarning(
+                        provider=provider,
+                        profile_revision=context.settings.llm_profile_revision,
+                        error=exc.info,
+                    ).model_dump(mode="json")
+                ],
             )
-        else:
-            evaluation = self.risk_providers[provider].assess(context.job_id, inputs)
-        if evaluation.transcript_id != context.job_id:
-            raise ServiceError("SELECTION_FAILED", "LLM 판별 결과의 작업 ID가 일치하지 않습니다.")
-        evaluation.response.validate_inputs({s.segment_id: s.local_text for s in result.segments})
+            if usage is not None:
+                updated["cost"] = Cost.for_external_usage(usage).model_dump(mode="json")
+            return PipelineResult.model_validate(updated)
         by_id = {a.segment_id: a for a in evaluation.response.assessments}
         updated = result.model_dump(mode="json")
         updated.update(schema_version="web-result-0.3", llm=evaluation.run.model_dump(mode="json"))

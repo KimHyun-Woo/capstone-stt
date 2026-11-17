@@ -60,6 +60,58 @@ def screenshot(page, name):
         page.screenshot(path=target / f"{name}.png", full_page=True)
 
 
+def test_browser_resume_shows_reuse_parent_and_verified_plan_action(web, tmp_path):
+    import httpx
+    from conftest import StubInspector
+    from test_checkpoints import setup_job, submit
+    from test_llm import envelope, selected_client
+
+    from stt_service.adapters.db.store import Store
+    from stt_service.adapters.files import ManagedFiles
+    from stt_service.application.resume import ResumeService
+
+    page, api, data = web
+    calls = []
+
+    def first(request):
+        calls.append(request)
+        return (
+            httpx.Response(200, json=envelope(request)) if len(calls) == 1 else httpx.Response(503)
+        )
+
+    config, pipeline = setup_job(tmp_path, first)
+    assert config.data_dir == data
+    with selected_client(config) as client:
+        parent_id = submit(client).rsplit("/", 1)[-1]
+        with Worker(config, inspector=StubInspector(), pipeline=pipeline) as worker:
+            worker.run_once()
+        store = Store(data)
+        resumer = ResumeService(config, store, ManagedFiles(data))
+        plan = resumer.preview(parent_id)
+        child = resumer.enqueue(
+            parent_id, request_key=str(uuid4()), expected_plan_revision=plan.revision
+        )
+        pipeline.risk_providers["ollama"].transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json=envelope(request))
+        )
+        pipeline.local.process = lambda _: pytest.fail("Resumed STT must not run")
+        with Worker(config, inspector=StubInspector(), pipeline=pipeline) as worker:
+            worker.run_once()
+        store.close()
+    page.goto(str(api.base_url) + f"/jobs/{child.job_id}")
+    expect(page.locator("#job-state")).to_have_text("성공")
+    expect(page.locator("#job-parent")).to_have_attribute("href", f"/jobs/{parent_id}")
+    expect(page.locator("#timings-body tr").filter(has_text="실행 안 함")).to_have_count(2)
+    expect(page.locator("#result-note")).to_contain_text("1개 배치를 재사용")
+    screenshot(page, "internal-resume-desktop")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot(page, "internal-resume-narrow")
+    page.locator("#job-parent").click()
+    expect(page.locator("#job-partial")).to_contain_text("LLM 판별에 실패")
+    assert "/v1/jobs/{job_id}/resume" in api.get("/openapi.json").json()["paths"]
+
+
 def select_audio(page, name="회의 녹음.wav"):
     expect(page.locator("#upload-limits")).to_contain_text("WAV")
     page.locator("#audio-file").set_input_files(
@@ -68,15 +120,159 @@ def select_audio(page, name="회의 녹음.wav"):
     expect(page.locator("#submit-upload")).to_be_enabled()
 
 
+def test_browser_queue_limit_cancel_and_retained_file(web):
+    page, api, _ = web
+    paths = []
+    for index in range(10):
+        response = api.post(
+            "/v1/jobs",
+            files={"file": (f"대기-{index}.wav", wave_bytes())},
+            data={"duplicate_policy": "create"},
+        )
+        assert response.status_code == 202
+        paths.append(response.headers["location"])
+    page.goto(str(api.base_url))
+    expect(page.locator("#queue-summary")).to_contain_text("대기 10건")
+    expect(page.locator("#upload-limits")).to_contain_text("WAV")
+    page.locator("#audio-file").set_input_files(
+        {"name": "선택 유지.wav", "mimeType": "audio/wav", "buffer": wave_bytes()}
+    )
+    expect(page.locator("#submit-upload")).to_be_disabled()
+    expect(page.locator("#queue-notice")).to_contain_text("제한 중")
+    screenshot(page, "queue-full-desktop")
+    page.get_by_role("button", name="대기-0.wav 대기 취소", exact=True).click()
+    expect(page.locator("#queue-summary")).to_contain_text("대기 9건")
+    expect(page.locator("#selected-name")).to_have_text("선택 유지.wav")
+    expect(page.locator("#submit-upload")).to_be_enabled()
+    cancelled_row = page.locator("#jobs-body tr").filter(has_text="대기-0.wav")
+    expect(cancelled_row.locator('[data-field="status"]')).to_have_text("취소됨")
+    expect(cancelled_row.locator('[data-field="cancel"]')).to_be_hidden()
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot(page, "queue-narrow")
+    page.goto(str(api.base_url) + paths[1].replace("/v1/jobs/", "/jobs/"))
+    expect(page.locator("#cancel-job")).to_be_visible()
+    page.locator("#cancel-job").click()
+    expect(page.locator("#job-state")).to_have_text("취소됨")
+    expect(page.locator("#job-cancelled")).to_be_visible()
+    expect(page.locator("#job-processing")).to_be_hidden()
+    expect(page.locator("#download-txt")).to_be_hidden()
+    expect(page.locator("#job-result")).to_be_hidden()
+    screenshot(page, "cancelled-narrow")
+    page.reload()
+    expect(page.locator("#job-state")).to_have_text("취소됨")
+    expect(page.locator("#cancel-job")).to_be_hidden()
+
+
 def seed(data, pipeline=None, filename="회의 녹음.wav"):
     config = RuntimeConfig(data_dir=data)
     with TestClient(create_app(config, LongInspector()), base_url="http://127.0.0.1") as client:
-        response = client.post("/v1/jobs", files={"file": (filename, b"mock")})
+        response = client.post(
+            "/v1/jobs", files={"file": (filename, b"mock")}, data={"duplicate_policy": "create"}
+        )
         assert response.status_code == 202
         job_id = response.json()["job_id"]
         with Worker(config, pipeline=pipeline) as worker:
             assert worker.run_once()
     return job_id
+
+
+def test_browser_duplicate_notice_requires_new_intent_for_rerun(web):
+    page, api, _ = web
+    original = api.post("/v1/jobs", files={"file": ("original.wav", wave_bytes())})
+    assert original.status_code == 202
+    page.goto(str(api.base_url))
+    select_audio(page, "renamed.wav")
+    requests = []
+    page.on(
+        "request",
+        lambda request: (
+            requests.append(request)
+            if request.method == "POST" and request.url.endswith("/v1/jobs")
+            else None
+        ),
+    )
+    page.locator("#submit-upload").click()
+    duplicate = page.locator('.upload-item[data-status="duplicate"]')
+    expect(duplicate).to_be_visible()
+    expect(page.locator("#pending-upload")).to_be_hidden()
+    expect(page.locator("#upload-error")).to_be_hidden()
+    expect(page.locator("#submit-upload")).to_be_disabled()
+    expect(duplicate.get_by_role("link", name="기존 작업 보기")).to_have_attribute(
+        "href", original.headers["location"].replace("/v1/jobs/", "/jobs/")
+    )
+    assert len(api.get("/v1/jobs").json()["items"]) == 1
+    old_key = requests[0].headers["idempotency-key"]
+    screenshot(page, "duplicate-desktop")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot(page, "duplicate-narrow")
+    duplicate.locator('[data-action="rerun"]').click()
+    expect(page.locator("#submit-upload")).to_have_text("처음부터 전사 시작 →")
+    assert len(requests) == 1  # Choosing the intent alone does not send another POST.
+    page.locator("#submit-upload").click()
+    page.wait_for_url("**/jobs/*")
+    assert len(requests) == 2 and requests[1].headers["idempotency-key"] != old_key
+    jobs = api.get("/v1/jobs").json()["items"]
+    assert len(jobs) == 2 and len({job["queue_sequence"] for job in jobs}) == 2
+
+
+def test_browser_lost_receipt_reload_keeps_key_and_replays_at_full_queue(web):
+    page, api, data = web
+    # Leave exactly one queue slot; the response-lost upload fills it.
+    config = RuntimeConfig(data_dir=data)
+    from conftest import StubInspector
+
+    with TestClient(create_app(config, StubInspector()), base_url="http://127.0.0.1") as source:
+        for index in range(9):
+            assert (
+                source.post(
+                    "/v1/jobs",
+                    files={"file": (f"queued-{index}.wav", f"synthetic-{index}".encode())},
+                ).status_code
+                == 202
+            )
+    requests = []
+
+    def lose_receipt(route):
+        requests.append(route.request.headers["idempotency-key"])
+        response = route.fetch()
+        assert response.status == 202
+        route.abort()
+
+    page.route("**/v1/jobs", lose_receipt)
+    page.goto(str(api.base_url))
+    select_audio(page)
+    page.locator("#submit-upload").click()
+    expect(page.locator('.upload-item[data-status="uncertain"]')).to_contain_text(
+        "접수 여부를 확인할 수 없습니다"
+    )
+    expect(page.locator("#pending-upload")).to_be_visible()
+    saved = page.evaluate("JSON.parse(sessionStorage.getItem('capstone.stt.uploads.v2'))")
+    assert saved[0]["key"] == requests[0] and "file" not in saved[0]
+    assert api.get("/v1/queue").json()["queued_count"] == 10
+    page.unroute("**/v1/jobs")
+    page.reload()
+    expect(page.locator("#pending-upload")).to_be_visible()
+    expect(page.locator('.upload-item[data-status="needs_file"]')).to_have_count(1)
+    assert page.locator("#audio-file").evaluate("input => input.files.length") == 0
+    select_audio(page)
+    expect(page.locator("#submit-upload")).to_have_text("같은 요청 확인·재전송")
+    seen = []
+    page.on(
+        "request",
+        lambda request: (
+            seen.append(request.headers["idempotency-key"])
+            if request.method == "POST" and request.url.endswith("/v1/jobs")
+            else None
+        ),
+    )
+    screenshot(page, "pending-retry-desktop")
+    page.locator("#submit-upload").click()
+    page.wait_for_url("**/jobs/*")
+    assert seen == requests
+    assert api.get("/v1/queue").json()["queued_count"] == 10
+    assert page.evaluate("JSON.parse(sessionStorage.getItem('capstone.stt.uploads.v2'))") == []
 
 
 def test_browser_upload_running_result_download_and_reload(web, tmp_path):
@@ -131,8 +327,9 @@ def test_browser_validation_and_single_post(web):
     page.locator("#audio-file").set_input_files(
         {"name": "bad.txt", "mimeType": "text/plain", "buffer": b"x"}
     )
-    expect(page.locator("#upload-error")).to_contain_text("지원하지 않는")
+    expect(page.locator('.upload-item[data-status="invalid"]')).to_contain_text("지원하지 않는")
     expect(page.locator("#submit-upload")).to_be_disabled()
+    page.locator("#remove-file").click()
     select_audio(page)
     held = []
     page.route(
@@ -257,14 +454,9 @@ def test_browser_result_read_failure_is_retryable(web):
 
 
 def test_browser_pagination_keeps_current_page_after_read_failure(web):
-    page, api, _ = web
+    page, api, data = web
     for index in range(21):
-        assert (
-            api.post(
-                "/v1/jobs", files={"file": (f"회의-{index:02d}.wav", wave_bytes())}
-            ).status_code
-            == 202
-        )
+        seed(data, filename=f"회의-{index:02d}.wav")
     page.goto(str(api.base_url))
     expect(page.locator(".filename-link")).to_have_count(20)
     expect(page.locator("#next-page")).to_be_enabled()
@@ -435,7 +627,7 @@ def test_browser_selects_local_llm_and_shows_unicode_risk_spans(tmp_path, browse
             expect(page.locator("#settings-success")).to_be_visible()
             assert api.get("/v1/admin/settings").json()["llm_provider"] == "none"
             page.go_back()
-            expect(page.locator("#upload-llm")).to_have_text("새 작업 LLM: 사용 안 함")
+            expect(page.locator("#upload-llm")).to_contain_text("LLM: 사용 안 함")
             page.go_forward()
             expect(page.locator("#llm-provider")).to_have_value("none")
             page.locator("#llm-provider").select_option("ollama")
@@ -513,7 +705,25 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
             expect(page.locator("#job-llm-usage")).to_contain_text("보고된 총 토큰 57")
             expect(page.locator("#job-llm-usage")).to_contain_text("크레딧 적용은 Google Cloud")
             if failed:
-                expect(page.locator("#job-failure")).to_be_visible()
+                expect(page.locator("#job-state")).to_have_text("부분 성공")
+                expect(page.locator("#job-failure")).to_be_hidden()
+                expect(page.locator("#job-partial")).to_contain_text("LLM 판별에 실패")
+                expect(page.locator("#job-partial")).to_contain_text(
+                    "외부 재전사는 수행하지 않았습니다"
+                )
+                expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
+                with page.expect_download() as download:
+                    page.locator("#download-txt").click()
+                assert Path(download.value.path()).read_text(encoding="utf-8") == "😀원문 그대로"
+                page.reload()
+                expect(page.locator("#job-partial")).to_be_visible()
+                expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
+                page.set_viewport_size({"width": 390, "height": 844})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert page.locator("#timings-table").evaluate(
+                    "element => element.scrollWidth > element.clientWidth"
+                )
+                screenshot(page, "llm-failure-local-fallback")
             else:
                 expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
     finally:
@@ -525,7 +735,7 @@ def test_browser_shows_all_llm_modes_setup_status_and_180_minute_limit(web):
     page, api, _ = web
     page.goto(str(api.base_url))
     expect(page.locator("#upload-limits")).to_contain_text("최대 180분")
-    expect(page.locator("#upload-llm")).to_have_text("새 작업 LLM: 사용 안 함")
+    expect(page.locator("#upload-llm")).to_contain_text("LLM: 사용 안 함")
     page.get_by_role("link", name="모드 설정", exact=True).click()
     expect(page.locator("#llm-provider option")).to_have_count(3)
     expect(page.locator('#llm-provider option[value="ollama"]')).to_have_attribute("disabled", "")

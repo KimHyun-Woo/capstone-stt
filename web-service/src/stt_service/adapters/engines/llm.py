@@ -7,13 +7,16 @@ from uuid import UUID
 import httpx
 from pydantic import ValidationError
 
+from stt_service.domain.checkpoints import checkpoint
 from stt_service.domain.llm import (
     OllamaRiskConfig,
     RiskEvaluation,
     RiskResponse,
     RiskRun,
+    build_batches,
 )
 from stt_service.domain.models import ServiceError
+from stt_service.domain.resume import cached_batch, notice_batch
 from stt_service.domain.timing import timed
 
 SYSTEM_PROMPT = """You assess possible transcription errors in Korean or multilingual speech.
@@ -40,24 +43,6 @@ def _parse_json(value):
     return json.loads(value, object_pairs_hook=_strict_object)
 
 
-def build_batches(inputs: list[dict], config) -> list[list[dict]]:
-    batches, batch = [], []
-    for item in inputs:
-        proposed = batch + [item]
-        if batch and (
-            len(proposed) > config.batch_size
-            or len(json.dumps(proposed, ensure_ascii=False)) > config.max_input_chars
-        ):
-            batches.append(batch)
-            batch = []
-        batch.append(item)
-        if len(json.dumps(batch, ensure_ascii=False)) > config.max_input_chars:
-            raise ServiceError("SELECTION_FAILED", "LLM 입력이 설정한 요청 크기를 넘었습니다.")
-    if batch:
-        batches.append(batch)
-    return batches
-
-
 class OllamaRiskAssessor:
     def __init__(self, config: OllamaRiskConfig, *, transport=None):
         self.config, self.transport = config, transport
@@ -67,13 +52,21 @@ class OllamaRiskAssessor:
         config = self.config
         originals = {item["segment_id"]: item["local_text"] for item in inputs}
         batches = build_batches(inputs, config)
+        cached = {
+            number: cached_batch("ollama", number, transcript_id, batch, config.fingerprint)
+            for number, batch in enumerate(batches, 1)
+        }
         assessments = []
         deadline = time.monotonic() + config.total_timeout_seconds
         try:
             with httpx.Client(
                 transport=self.transport, trust_env=False, follow_redirects=False
             ) as client:
-                for batch in batches:
+                for number, batch in enumerate(batches, 1):
+                    if cached[number] is not None:
+                        notice_batch("ollama", number)
+                        assessments.extend(cached[number].assessments)
+                        continue
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError("LLM total deadline")
@@ -117,6 +110,17 @@ class OllamaRiskAssessor:
                     parsed.validate_inputs(
                         {item["segment_id"]: item["local_text"] for item in batch}
                     )
+                    checkpoint(
+                        "llm_batch",
+                        f"ollama-{number:06d}",
+                        {
+                            "transcript_id": str(transcript_id),
+                            "provider": "ollama",
+                            "profile_revision": config.fingerprint,
+                            "inputs": batch,
+                            "response": parsed.model_dump(mode="json"),
+                        },
+                    )
                     assessments.extend(parsed.assessments)
             result = RiskResponse(assessments=assessments)
             result.validate_inputs(originals)
@@ -126,7 +130,8 @@ class OllamaRiskAssessor:
                     provider="ollama",
                     model=config.model,
                     profile_revision=config.fingerprint,
-                    request_count=len(batches),
+                    request_count=sum(value is None for value in cached.values()),
+                    reused_batch_count=sum(value is not None for value in cached.values()),
                 ),
                 response=result,
             )

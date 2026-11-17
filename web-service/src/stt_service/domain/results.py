@@ -98,10 +98,20 @@ class PipelineContext(BaseModel):
     settings: ExecutionSettings
 
 
+class StageWarning(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stage: Literal["llm_risk"] = "llm_risk"
+    provider: Literal["ollama", "vertex_gemini"]
+    profile_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    error: ErrorInfo
+
+
 class PipelineResult(BaseModel):
     """Persisted Mock or local-only output; hybrid mapping remains a separate contract."""
 
-    schema_version: Literal["web-result-0.1", "web-result-0.2", "web-result-0.3"] = "web-result-0.1"
+    schema_version: Literal[
+        "web-result-0.1", "web-result-0.2", "web-result-0.3", "web-result-0.4"
+    ] = "web-result-0.1"
     job_id: UUID
     pipeline_mode: Literal["mock", "local"] = "mock"
     settings_revision: int = Field(ge=1)
@@ -114,6 +124,8 @@ class PipelineResult(BaseModel):
     producer: Literal["mock-pipeline-v1", "v1-local-pipeline-v1"] = "mock-pipeline-v1"
     local_engine: LocalProvenance | None = None
     llm: RiskRun | None = None
+    warnings: list[StageWarning] = Field(default_factory=list)
+    baseline_transcript_id: UUID | None = None
 
     @property
     def text(self) -> str:
@@ -123,7 +135,12 @@ class PipelineResult(BaseModel):
     def validate_result(self) -> "PipelineResult":
         if self.pipeline_mode == "local":
             return self.validate_local()
-        if self.llm is not None or any(s.llm_assessment is not None for s in self.segments):
+        if (
+            self.warnings
+            or self.baseline_transcript_id is not None
+            or self.llm is not None
+            or any(s.llm_assessment is not None for s in self.segments)
+        ):
             raise ValueError("Mock jobs must not contain real LLM assessments")
         if (
             self.producer != "mock-pipeline-v1"
@@ -206,7 +223,21 @@ class PipelineResult(BaseModel):
         return self
 
     def validate_local(self) -> "PipelineResult":
-        usage = self.llm.external_usage if self.llm else None
+        fallback = bool(self.warnings)
+        if fallback and (
+            len(self.warnings) != 1
+            or self.outcome != "partial_success"
+            or self.schema_version != "web-result-0.4"
+            or self.llm is not None
+        ):
+            raise ValueError("Invalid local fallback result")
+        usage = self.llm.external_usage if self.llm else self.cost.llm_usage if fallback else None
+        if (
+            fallback
+            and usage is not None
+            and (self.warnings[0].provider != "vertex_gemini" or usage.provider != "vertex_gemini")
+        ):
+            raise ValueError("Fallback usage provider mismatch")
         if self.llm and self.llm.provider == "vertex_gemini":
             if (
                 usage is None
@@ -222,7 +253,7 @@ class PipelineResult(BaseModel):
                 for r in usage.requests
             ):
                 raise ValueError("Incomplete external LLM request in successful output")
-        elif usage is not None:
+        elif usage is not None and not fallback:
             raise ValueError("Unexpected external LLM usage")
         expected_cost = (
             Cost.for_external_usage(usage)
@@ -230,14 +261,21 @@ class PipelineResult(BaseModel):
             else Cost(kind="unavailable", estimated_billable_seconds=0)
         )
         if (
-            self.schema_version != ("web-result-0.3" if self.llm else "web-result-0.2")
+            self.schema_version
+            != (
+                "web-result-0.4" if fallback else "web-result-0.3" if self.llm else "web-result-0.2"
+            )
             or self.producer != "v1-local-pipeline-v1"
             or self.local_engine is None
         ):
             raise ValueError("Local engine provenance missing")
         if self.local_engine.normalized_duration_ms != self.duration_ms:
             raise ValueError("Normalized duration mismatch")
-        if self.outcome != "success" or self.windows or self.cost != expected_cost:
+        if (
+            self.outcome != ("partial_success" if fallback else "success")
+            or self.windows
+            or self.cost != expected_cost
+        ):
             raise ValueError("Local-only output must not contain retranscription or Mock cost")
         if self.metrics != Metrics(retranscription_ratio=0, successful_retranscription_ratio=0):
             raise ValueError("Local-only metrics mismatch")
@@ -289,8 +327,15 @@ class PipelineResult(BaseModel):
             ):
                 raise ValueError("Local engine profile changed")
             if context.settings.llm_provider == "none":
-                if self.llm is not None:
+                if self.llm is not None or self.warnings:
                     raise ValueError("Unexpected LLM run")
+            elif self.warnings:
+                warning = self.warnings[0]
+                if (
+                    warning.provider != context.settings.llm_provider
+                    or warning.profile_revision != context.settings.llm_profile_revision
+                ):
+                    raise ValueError("LLM fallback configuration mismatch")
             elif self.llm is None or (
                 self.llm.provider != context.settings.llm_provider
                 or self.llm.profile_revision != context.settings.llm_profile_revision

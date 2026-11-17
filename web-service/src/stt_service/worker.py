@@ -7,16 +7,22 @@ from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from stt_service.adapters.admission import AdmissionControl
 from stt_service.adapters.db.store import Store
 from stt_service.adapters.engines.local import ConfiguredPipeline
 from stt_service.adapters.files import ManagedFiles
 from stt_service.adapters.media import FFprobeInspector
 from stt_service.adapters.worker_lock import WorkerAlreadyRunning, WorkerLock
+from stt_service.application.checkpoints import CheckpointWriter
+from stt_service.application.connections import ProviderConnections
 from stt_service.application.process_job import JobProcessor
+from stt_service.application.resume import ResumeService
 from stt_service.config import RuntimeConfig
+from stt_service.domain.checkpoints import CheckpointStorageError, checkpoint, checkpoint_scope
 from stt_service.domain.models import ErrorInfo, ServiceError
 from stt_service.domain.ports import MediaInspector
 from stt_service.domain.results import Pipeline
+from stt_service.domain.resume import resume_scope
 from stt_service.domain.timing import JobTimings, TimingRecorder, timing_stage
 
 logger = logging.getLogger(__name__)
@@ -34,10 +40,12 @@ class Worker:
         pipeline: Pipeline | None = None,
         inspector: MediaInspector | None = None,
         files: ManagedFiles | None = None,
+        connections=None,
     ):
         self.config = config
         self.worker_id = str(uuid4())
         self.store = Store(config.data_dir)
+        self.connections = connections or ProviderConnections(config, self.store)
         self.files = files or ManagedFiles(config.data_dir)
         self.processor = JobProcessor(
             config,
@@ -47,6 +55,7 @@ class Worker:
             pipeline
             or ConfiguredPipeline(
                 config,
+                connections=self.connections,
                 external_usage_sink=lambda job_id, usage: self.store.record_external_usage(
                     job_id, self.worker_id, usage
                 ),
@@ -65,6 +74,10 @@ class Worker:
         try:
             self.store.initialize()
             self.store.start_worker(self.worker_id)
+            admission = AdmissionControl(self.config, self.store)
+            self.files.capacity_check = lambda job_id, size: admission.ensure_capacity(
+                job_id, size, self.worker_id
+            )
             logger.info("전사 워커를 시작했습니다.")
             self._active = True
             self._heartbeat_thread = threading.Thread(target=self._heartbeat, daemon=True)
@@ -125,12 +138,29 @@ class Worker:
         report = (
             JobTimings.model_validate_json(job.timings_json) if job.timings_json else JobTimings()
         )
-        with TimingRecorder(save_timings, report).bind():
+        with (
+            TimingRecorder(save_timings, report).bind(),
+            checkpoint_scope(CheckpointWriter(self.store, self.files, job, self.worker_id)),
+        ):
             return self._process_claimed(job)
 
     def _process_claimed(self, job) -> bool:
         try:
-            result = self.processor.process(job)
+            runtime = ResumeService(
+                self.config, self.store, self.files, connections=self.connections
+            ).load(job)
+            with resume_scope(runtime):
+                result = self.processor.process(job)
+        except CheckpointStorageError as exc:
+            self._fail(
+                job.job_id,
+                ErrorInfo(
+                    code="STORAGE_ERROR",
+                    message="단계 결과를 저장하지 못했습니다.",
+                    retryable=False,
+                ),
+            )
+            raise WorkerStorageError("단계 결과 저장 실패") from exc
         except ServiceError as exc:
             self._fail(job.job_id, exc.info)
             logger.info("작업 전체 실패: %s (%s)", job.job_id, exc.info.code)
@@ -161,6 +191,7 @@ class Worker:
         if self._heartbeat_failed.is_set():
             raise WorkerStorageError("워커 상태 저장 불가; 실행 중 작업은 재시작 시 복구합니다.")
         try:
+            checkpoint("final_candidate", "result", result.model_dump(mode="json"))
             with timing_stage("result_save"):
                 files = self.files.publish(result)
                 self.store.complete(self.worker_id, result, files)

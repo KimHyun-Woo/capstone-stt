@@ -7,13 +7,16 @@ from asyncer import asyncify
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
+from stt_service.adapters.admission import AdmissionControl
 from stt_service.adapters.db.store import Store
 from stt_service.adapters.files import ManagedFiles
 from stt_service.adapters.media import FFprobeInspector
-from stt_service.api import health, jobs, pages, settings
+from stt_service.api import connections, health, jobs, pages, queue, resume, settings
 from stt_service.api.errors import error_response, install_handlers
+from stt_service.application.connections import ProviderConnections
 from stt_service.application.jobs import JobService
 from stt_service.application.results import ResultService
+from stt_service.application.resume import ResumeService
 from stt_service.config import RuntimeConfig
 from stt_service.domain.ports import MediaInspector
 
@@ -30,12 +33,14 @@ def create_app(
 ) -> FastAPI:
     config = config or RuntimeConfig.from_env()
     store = Store(config.data_dir)
+    admission = AdmissionControl(config, store)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
             await asyncify(config.prepare)()
             await asyncify(store.initialize)()
+            await asyncify(admission.recover)()
             yield
         finally:
             await asyncify(store.close)()
@@ -59,8 +64,19 @@ def create_app(
     )
     app.state.config = config
     app.state.store = store
-    app.state.jobs = JobService(config, store, inspector or FFprobeInspector(config))
+    app.state.admission = admission
+    app.state.connections = ProviderConnections(config, store)
+    app.state.jobs = JobService(
+        config,
+        store,
+        inspector or FFprobeInspector(config),
+        admission=admission,
+        execution_resolver=app.state.connections.bind,
+    )
     app.state.results = ResultService(store, ManagedFiles(config.data_dir))
+    app.state.resumer = ResumeService(
+        config, store, ManagedFiles(config.data_dir), connections=app.state.connections
+    )
     install_handlers(app)
 
     @app.middleware("http")
@@ -75,9 +91,21 @@ def create_app(
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin is not None:
             if origin != str(request.base_url).rstrip("/"):
                 return error_response("INVALID_REQUEST", "같은 서버 화면에서 요청해 주세요.")
-        return await call_next(request)
+        response = await call_next(request)
+        return response
+
+    @app.middleware("http")
+    async def connection_no_store(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/v1/admin/connections"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+        return response
 
     app.include_router(jobs.router)
+    app.include_router(resume.router)
+    app.include_router(connections.router)
+    app.include_router(queue.router)
     app.include_router(settings.router)
     app.include_router(health.router)
     app.include_router(pages.router)

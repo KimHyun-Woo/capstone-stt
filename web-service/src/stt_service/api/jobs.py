@@ -2,14 +2,14 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from asyncer import asyncify
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from stt_service.domain.models import ErrorInfo
+from stt_service.domain.models import ServiceError
 
 from .errors import ERROR_RESPONSES
 from .schemas import Job, JobAccepted, JobCollection, SegmentCollection, Transcript
-from .uploads import uploaded_file
+from .uploads import upload_bound, uploaded_file
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"], responses=ERROR_RESPONSES)
 
@@ -28,33 +28,54 @@ router = APIRouter(prefix="/v1/jobs", tags=["jobs"], responses=ERROR_RESPONSES)
                     "schema": {
                         "type": "object",
                         "required": ["file"],
-                        "properties": {"file": {"type": "string", "format": "binary"}},
+                        "properties": {
+                            "file": {"type": "string", "format": "binary"},
+                            "duplicate_policy": {
+                                "type": "string",
+                                "enum": ["reject", "create"],
+                                "default": "reject",
+                            },
+                        },
                     }
                 }
             },
         }
     },
 )
-async def submit_job(request: Request):
+async def submit_job(
+    request: Request,
+    idempotency_key: Annotated[
+        str | None,
+        Header(alias="Idempotency-Key", min_length=16, max_length=128, pattern=r"^[!-~]+$"),
+    ] = None,
+):
     """음성 파일 하나를 저장·검사한 뒤 ID를 반환합니다. 전사 완료를 기다리지 않습니다.
 
     202는 대기 작업, 201은 음성 검사에 실패한 완료 작업입니다.
     별도 stt-worker가 실행 중이어야 대기 작업이 처리됩니다. 실행 모드는 접수 설정에 따릅니다.
     """
-    async with uploaded_file(request, request.app.state.config) as file:
-        row = await asyncify(request.app.state.jobs.submit)(file.file, file.filename)
-    accepted = JobAccepted(
-        job_id=row.job_id,
-        status=row.status,
-        outcome=row.outcome,
-        pipeline_mode=row.pipeline_mode,
-        status_url=f"/v1/jobs/{row.job_id}",
-        error=ErrorInfo.model_validate_json(row.error_json) if row.error_json else None,
-    )
+    bound = upload_bound(request, request.app.state.config)
+    if len(request.headers.getlist("idempotency-key")) > 1:
+        raise ServiceError("INVALID_REQUEST", "Idempotency-Key 헤더는 하나만 지정해 주세요.")
+    async with request.app.state.admission.reserve_async(
+        bound, request_key=idempotency_key
+    ) as lease:
+        async with uploaded_file(
+            request, request.app.state.config, lease, include_options=True
+        ) as submission:
+            receipt = await asyncify(request.app.state.jobs.accept)(
+                submission.file.file,
+                submission.file.filename,
+                lease,
+                duplicate_policy=submission.duplicate_policy,
+            )
     return JSONResponse(
-        status_code=201 if row.outcome == "failure" else 202,
-        headers={"Location": accepted.status_url},
-        content=accepted.model_dump(mode="json"),
+        status_code=receipt.status_code,
+        headers={
+            "Location": receipt.body["status_url"],
+            **({"Idempotency-Replayed": "true"} if receipt.replayed else {}),
+        },
+        content=receipt.body,
     )
 
 
@@ -65,19 +86,32 @@ def list_jobs(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> JobCollection:
     rows = request.app.state.store.list_jobs(limit, offset)
-    return JobCollection(items=[Job.from_row(row) for row in rows], limit=limit, offset=offset)
+    positions = request.app.state.store.queue_positions()
+    return JobCollection(
+        items=[Job.from_row(row, positions.get(row.job_id)) for row in rows],
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/{job_id}", summary="작업 상태·완료 결과 조회")
 def get_job(request: Request, job_id: UUID) -> Job:
-    return Job.from_row(request.app.state.store.get_job(str(job_id)))
+    return Job.from_row(
+        request.app.state.store.get_job(str(job_id)),
+        request.app.state.store.queue_positions().get(str(job_id)),
+    )
+
+
+@router.post("/{job_id}/cancel", summary="대기 작업 취소")
+def cancel_job(request: Request, job_id: UUID) -> Job:
+    return Job.from_row(request.app.state.store.cancel(str(job_id)))
 
 
 @router.get(
     "/{job_id}/transcript",
     response_model=Transcript,
     summary="최종 전사문 조회·TXT 저장",
-    description="성공·부분 성공 결과를 조회합니다. 대기/처리 중과 전체 실패는 409입니다. format=txt는 UTF-8, BOM 없는 파일을 반환합니다.",
+    description="성공·부분 성공 결과를 조회합니다. 대기/처리 중·취소·전체 실패는 409입니다. format=txt는 UTF-8, BOM 없는 파일을 반환합니다.",
     responses={200: {"content": {"text/plain": {"schema": {"type": "string"}}}}},
 )
 def get_transcript(
@@ -101,5 +135,9 @@ def get_transcript(
 def get_segments(request: Request, job_id: UUID) -> SegmentCollection:
     result = request.app.state.results.load(str(job_id))
     return SegmentCollection(
-        job_id=job_id, pipeline_mode=result.pipeline_mode, segments=result.segments, llm=result.llm
+        job_id=job_id,
+        pipeline_mode=result.pipeline_mode,
+        segments=result.segments,
+        llm=result.llm,
+        warnings=result.warnings,
     )

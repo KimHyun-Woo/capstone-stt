@@ -1,0 +1,37 @@
+"""Worker-scoped durable stage outputs, independent of inference providers."""
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Literal
+
+CheckpointStage = Literal["normalized_audio", "local_baseline", "llm_batch", "final_candidate"]
+
+
+class CheckpointStorageError(RuntimeError):
+    """Do not convert persistence failures into an optional LLM failure."""
+
+
+_writer: ContextVar = ContextVar("checkpoint_writer", default=None)
+
+
+@contextmanager
+def checkpoint_scope(writer):
+    token = _writer.set(writer)
+    try:
+        yield
+    finally:
+        _writer.reset(token)
+
+
+def checkpoint(stage: CheckpointStage, unit_id: str, data: dict | Path, **metadata):
+    writer = _writer.get()
+    if writer is not None:
+        writer(stage, unit_id, data, metadata)
+
+
+def reserve_output(additional_bytes: int):
+    """Check worker-owned space before a bounded decoder output or reused copy."""
+    writer = _writer.get()
+    if writer is not None:
+        writer.ensure_capacity(additional_bytes)

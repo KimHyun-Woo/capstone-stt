@@ -1,5 +1,8 @@
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from tempfile import NamedTemporaryFile
 
+import anyio
 from asyncer import asyncify
 from fastapi import Request
 from starlette.datastructures import UploadFile
@@ -12,12 +15,13 @@ from stt_service.domain.models import ServiceError
 class LimitedMultipartParser(MultiPartParser):
     """Starlette 1.10 extension: cap file bytes before spooling, not after parsing."""
 
-    def __init__(self, *args, max_file_bytes: int, **kwargs):
-        super().__init__(*args, max_files=1, max_fields=1, max_part_size=8192, **kwargs)
+    def __init__(self, *args, max_file_bytes: int, lease=None, **kwargs):
+        super().__init__(*args, max_files=1, max_fields=1, max_part_size=16, **kwargs)
         self.max_file_bytes = max_file_bytes
         self.file_bytes = 0
         self.header_bytes = 0
         self.ended = False
+        self.lease = lease
 
     def on_part_begin(self) -> None:
         super().on_part_begin()
@@ -39,21 +43,34 @@ class LimitedMultipartParser(MultiPartParser):
 
     def on_headers_finished(self) -> None:
         super().on_headers_finished()
+        if self._current_part.field_name == "duplicate_policy" and self._current_part.file is None:
+            return
         if self._current_part.field_name != "file" or self._current_part.file is None:
             raise ServiceError("INVALID_REQUEST", "file 필드에 음성 파일 하나를 지정해 주세요.")
+        if self.lease is not None:
+            old = self._current_part.file
+            target = NamedTemporaryFile(
+                dir=self.lease.directory, prefix="spool-", suffix=".part", delete=False
+            )
+            self._files_to_close_on_error.append(target)
+            old.file.close()
+            self._files_to_close_on_error.remove(old.file)
+            self._current_part.file = UploadFile(
+                file=target, size=0, filename=old.filename, headers=old.headers
+            )
 
     def on_part_data(self, data: bytes, start: int, end: int) -> None:
-        self.file_bytes += end - start
-        if self.file_bytes > self.max_file_bytes:
-            raise ServiceError("UPLOAD_TOO_LARGE", "파일 크기가 상한을 넘었습니다.")
+        if self._current_part.file is not None:
+            self.file_bytes += end - start
+            if self.file_bytes > self.max_file_bytes:
+                raise ServiceError("UPLOAD_TOO_LARGE", "파일 크기가 상한을 넘었습니다.")
         super().on_part_data(data, start, end)
 
     def on_end(self) -> None:
         self.ended = True
 
 
-@asynccontextmanager
-async def uploaded_file(request: Request, config: RuntimeConfig):
+def upload_bound(request: Request, config: RuntimeConfig):
     body_limit = config.max_file_bytes + config.multipart_overhead_bytes
     declared = request.headers.get("content-length")
     if declared is not None:
@@ -73,17 +90,47 @@ async def uploaded_file(request: Request, config: RuntimeConfig):
     ):
         raise ServiceError("INVALID_MULTIPART", "multipart/form-data 요청이 필요합니다.")
 
+    return length if declared is not None else None
+
+
+@dataclass(frozen=True)
+class UploadSubmission:
+    file: UploadFile
+    duplicate_policy: str
+
+
+@asynccontextmanager
+async def uploaded_file(
+    request: Request, config: RuntimeConfig, lease=None, *, include_options=False
+):
+    upload_bound(request, config)
+    body_limit = config.max_file_bytes + config.multipart_overhead_bytes
+
     async def bounded_stream():
         size = 0
-        async for chunk in request.stream():
+        stream = request.stream().__aiter__()
+        while True:
+            try:
+                with anyio.fail_after(config.upload_idle_timeout_seconds):
+                    chunk = await anext(stream)
+            except StopAsyncIteration:
+                break
+            except TimeoutError as exc:
+                raise ServiceError(
+                    "UPLOAD_TIMEOUT", "업로드 데이터 수신이 지연돼 접수를 중단했습니다.", True
+                ) from exc
             size += len(chunk)
             if size > body_limit:
                 raise ServiceError("UPLOAD_TOO_LARGE", "요청 크기가 상한을 넘었습니다.")
             for offset in range(0, len(chunk), config.chunk_bytes):
+                if lease is not None:
+                    await asyncify(lease.expand)(
+                        size - len(chunk) + min(offset + config.chunk_bytes, len(chunk))
+                    )
                 yield chunk[offset : offset + config.chunk_bytes]
 
     parser = LimitedMultipartParser(
-        request.headers, bounded_stream(), max_file_bytes=config.max_file_bytes
+        request.headers, bounded_stream(), max_file_bytes=config.max_file_bytes, lease=lease
     )
     form = None
     try:
@@ -91,12 +138,24 @@ async def uploaded_file(request: Request, config: RuntimeConfig):
         if not parser.ended:
             raise ServiceError("INVALID_MULTIPART", "완료되지 않은 multipart 요청입니다.")
         items = form.multi_items()
-        if len(items) != 1 or items[0][0] != "file" or not isinstance(items[0][1], UploadFile):
+        files = [value for name, value in items if name == "file"]
+        policies = [value for name, value in items if name == "duplicate_policy"]
+        if (
+            len(files) != 1
+            or not isinstance(files[0], UploadFile)
+            or len(policies) > 1
+            or len(items) != len(files) + len(policies)
+        ):
             raise ServiceError("INVALID_REQUEST", "file 필드에 음성 파일 하나가 필요합니다.")
-        file = items[0][1]
+        policy = policies[0] if policies else "reject"
+        if policy not in {"reject", "create"}:
+            raise ServiceError(
+                "INVALID_REQUEST", "duplicate_policy는 reject 또는 create여야 합니다."
+            )
+        file = files[0]
         if not file.filename:
             raise ServiceError("INVALID_REQUEST", "파일명이 필요합니다.")
-        yield file
+        yield UploadSubmission(file, policy) if include_options else file
     except MultiPartException as exc:
         if "Too many files" in str(exc):
             raise ServiceError("INVALID_REQUEST", "파일 하나만 제출할 수 있습니다.") from exc

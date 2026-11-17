@@ -12,7 +12,7 @@
     <p id="llm-mode-summary" class="small" role="status">LLM 모드 확인 중…</p>
     <p id="llm-mode-help" class="muted small"></p>
     <ul id="llm-availability" class="muted small" aria-label="LLM 모드 준비 상태"></ul>
-    <details class="muted small"><summary>LLM 모드 준비 방법</summary><p>로컬 Ollama: 서버의 <code>var/llm.json</code>에 실행 주소와 설치한 모델을 설정하세요.</p><p>Vertex Gemini: <code>var/vertex.json</code>에 프로젝트·모델·전송 허용을 설정하고 ADC 인증과 크레딧 적용을 확인하세요.</p><p>설정 파일은 예제를 복사해 작성한 뒤 API·워커를 다시 실행합니다. 인증 파일이나 토큰을 브라우저에 입력하지 않습니다.</p></details>
+    <details class="muted small"><summary>LLM 모드 준비 방법</summary><p>로컬 Ollama: 서버의 <code>var/llm.json</code>에 실행 주소와 설치한 모델을 설정하세요.</p><p>Vertex Gemini: 아래 외부 서비스 연결에서 새 버전을 등록·검사·적용하거나 기존 <code>var/vertex.json</code>을 사용합니다. ADC 인증과 크레딧 적용은 별도로 확인하세요.</p><p>서버 설정 파일을 변경하면 API·워커를 다시 실행합니다. 웹 연결 변경은 신규 작업부터 적용됩니다. 인증 JSON이나 access/refresh token을 브라우저에 입력하지 않습니다.</p></details>
     <div class="field-divider"></div>
     <label for="cloud-provider">외부 STT 제공사</label><select id="cloud-provider" name="cloud_stt_provider" disabled></select>
     <p class="muted small" id="provider-note">지원 제공사를 확인하고 있습니다.</p>
@@ -27,4 +27,46 @@
   <section class="panel note-panel"><h2>업로드 제한</h2><dl class="limits-list"><div><dt>지원 형식</dt><dd id="settings-formats">확인 중…</dd></div><div><dt>파일 크기</dt><dd id="settings-size">—</dd></div><div><dt>음성 길이</dt><dd id="settings-duration">—</dd></div></dl><p class="muted fine">서버에서 파일의 실제 형식과 길이를 다시 확인합니다.</p></section>
 </aside>
 </div>
+<section class="panel connections-panel" aria-labelledby="connections-heading">
+  <div class="panel-heading"><div><h2 id="connections-heading">외부 서비스 연결</h2><p class="muted small">등록·설정 검사·실제 시험·신규 작업 적용을 구분합니다. 실제 시험은 전송·과금 확인 후에만 1회 요청합니다.</p></div><button id="reload-connections" type="button" class="button secondary small">연결 다시 불러오기</button></div>
+  <p id="connections-error" class="alert error inset" role="alert" hidden></p>
+  <p id="connections-message" class="muted small inset" role="status"></p>
+  <p class="muted small inset">키와 Invoke URL은 Windows 서버 계정의 DPAPI로 암호화합니다. 저장된 값은 다시 표시하지 않습니다. 다른 PC/계정으로 옮길 때는 인증을 새로 등록하세요. 사용 중지는 신규 작업에만 적용하며 외부 제공사의 키나 계정을 폐기하지 않습니다.</p>
+  {% for prefix, title in [('vertex', 'Vertex Gemini'), ('clova', 'CLOVA Speech')] %}
+  <section class="connection-card" id="{{ prefix }}-connection" aria-labelledby="{{ prefix }}-heading">
+    <h3 id="{{ prefix }}-heading">{{ title }}</h3>
+    <p id="{{ prefix }}-connection-state" class="small" role="status">연결 확인 중…</p>
+    <label for="{{ prefix }}-version">표시할 연결 버전</label><select id="{{ prefix }}-version" aria-label="{{ title }} 연결 버전"></select>
+    <fieldset id="{{ prefix }}-fields" class="connection-fields"><legend class="sr-only">{{ title }} 새 버전 설정</legend>
+    {% if prefix == 'vertex' %}
+      <label for="vertex-auth">인증 방식</label><select id="vertex-auth"><option value="adc">서버 ADC</option><option value="api_key">Google Cloud Express API 키</option></select>
+      <p class="muted small">ADC는 서버 계정에서 <code>gcloud auth application-default login</code>으로 준비한 뒤 새 버전으로 등록하세요. 브라우저 로그인·인증 JSON 업로드를 대신하지 않습니다. Express 키는 프로젝트 없는 별도 경로를 사용하며 계정 적용 조건을 확인해야 합니다.</p>
+      <label for="vertex-project">Google Cloud 프로젝트 ID (ADC)</label><input id="vertex-project" type="text" autocomplete="off" placeholder="프로젝트 ID">
+      <label for="vertex-location">지역 (ADC)</label><input id="vertex-location" type="text" value="global" autocomplete="off">
+      <label for="vertex-model">Gemini 모델 ID</label><input id="vertex-model" type="text" autocomplete="off" placeholder="Google Cloud 콘솔의 모델 ID">
+      <label for="vertex-secret">새 API 키 (키 모드만)</label><input id="vertex-secret" type="password" autocomplete="new-password" spellcheck="false">
+      <div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="8"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="2048"></div></div>
+      <label class="connection-check"><input id="vertex-export" type="checkbox">이 연결 버전에서 전사 텍스트·주변 문맥의 외부 전송 허용</label>
+    {% else %}
+      <p class="muted small">장문 인식 빌더의 Invoke URL과 Secret Key를 입력하세요. NCP 범용 Access Key나 CLOVA Studio 키를 입력하는 곳이 아닙니다. 일반 작업의 구간 재전사·매핑은 아직 미연결입니다.</p>
+      <label for="clova-url">새 CLOVA Speech Invoke URL</label><input id="clova-url" type="password" autocomplete="new-password" placeholder="https://clovaspeech-gw.ncloud.com/external/v1/…" spellcheck="false">
+      <label for="clova-secret">새 Secret Key</label><input id="clova-secret" type="password" autocomplete="new-password" spellcheck="false">
+      <label for="clova-language">언어</label><select id="clova-language"><option value="ko-KR">한국어</option><option value="enko">한국어·영어</option><option value="en-US">영어</option></select>
+      <label class="connection-check"><input id="clova-export" type="checkbox">이 연결 버전의 음성 외부 전송 허용 (현재는 명시적 연결 시험만)</label>
+    {% endif %}
+      <label class="connection-check"><input id="{{ prefix }}-reuse" type="checkbox">표시 중인 버전의 인증을 재사용해 새 설정 버전 등록</label>
+    </fieldset>
+    <div class="connection-actions"><button id="{{ prefix }}-save" type="button" class="button secondary small">새 버전 등록</button><button id="{{ prefix }}-check" type="button" class="button quiet small">설정 검사</button><button id="{{ prefix }}-publish" type="button" class="button primary small">{% if prefix == 'clova' %}사용할 연결 버전 지정{% else %}신규 작업에 적용{% endif %}</button><button id="{{ prefix }}-disable" type="button" class="button quiet small">신규 적용 중지</button></div>
+    <details class="connection-probe"><summary>실제 호출 시험·인증 버전 폐기</summary>
+      <p class="muted small">{% if prefix == 'vertex' %}연결 확인용 고정 합성 문장 1회·출력 최대 32토큰. 사용자 전사문은 보내지 않습니다.{% else %}1초 합성 무음 WAV로 인식 1회. 사용자 음성은 보내지 않습니다.{% endif %} 금액·크레딧 적용은 미확인이며 시험 성공이 현재 가용성·무료 사용을 보장하지 않습니다.</p>
+      <label class="connection-check"><input id="{{ prefix }}-probe-export" type="checkbox">표시한 합성 데이터의 외부 전송 확인</label>
+      <label class="connection-check"><input id="{{ prefix }}-probe-cost" type="checkbox">과금 가능성 확인</label>
+      <div class="connection-actions"><button id="{{ prefix }}-probe" type="button" class="button secondary small">같은 시험 요청 실행·확인</button><button id="{{ prefix }}-new-probe" type="button" class="button quiet small">새 시험 요청 준비</button></div>
+      <p id="{{ prefix }}-probe-state" class="muted small" role="status"></p>
+      <label class="connection-check"><input id="{{ prefix }}-revoke-consent" type="checkbox">표시한 인증 버전을 폐기하면 과거 작업의 재개가 불가능해질 수 있음을 확인</label>
+      <button id="{{ prefix }}-revoke" type="button" class="button quiet small">표시한 인증 버전 폐기</button>
+    </details>
+  </section>
+  {% endfor %}
+</section>
 {% endblock %}

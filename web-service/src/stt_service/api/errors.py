@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -14,6 +16,23 @@ STATUS_BY_CODE = {
     "JOB_NOT_FOUND": 404,
     "RESULT_NOT_READY": 409,
     "JOB_FAILED": 409,
+    "JOB_CANCELLED": 409,
+    "JOB_NOT_CANCELLABLE": 409,
+    "UPLOAD_TIMEOUT": 408,
+    "QUEUE_FULL": 503,
+    "REQUEST_LIMIT_EXCEEDED": 429,
+    "STORAGE_CAPACITY_EXCEEDED": 503,
+    "IDEMPOTENCY_CONFLICT": 409,
+    "REQUEST_IN_PROGRESS": 409,
+    "DUPLICATE_FILE": 409,
+    "RESUME_NOT_AVAILABLE": 409,
+    "RESUME_IN_PROGRESS": 409,
+    "RESUME_PLAN_CHANGED": 409,
+    "EXTERNAL_CONFIRMATION_REQUIRED": 409,
+    "ADMIN_SESSION_REQUIRED": 403,
+    "CONNECTION_NOT_FOUND": 404,
+    "CONNECTION_IN_USE": 409,
+    "CREDENTIAL_UNAVAILABLE": 503,
     "SETTINGS_CONFLICT": 409,
     "MEDIA_TOOL_UNAVAILABLE": 503,
     "ENGINE_UNAVAILABLE": 503,
@@ -25,28 +44,49 @@ STATUS_BY_CODE = {
 
 class ErrorResponse(BaseModel):
     error: ErrorInfo
+    existing_job_id: UUID | None = None
+    status_url: str | None = None
 
 
 def error_response(
-    code: str, message: str, retryable: bool = False, status_code: int | None = None
+    code: str,
+    message: str,
+    retryable: bool = False,
+    status_code: int | None = None,
+    *,
+    existing_job_id=None,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status_code or STATUS_BY_CODE.get(code, 500),
         content=ErrorResponse(
-            error=ErrorInfo(code=code, message=message, retryable=retryable)
-        ).model_dump(mode="json"),
+            error=ErrorInfo(code=code, message=message, retryable=retryable),
+            existing_job_id=existing_job_id,
+            status_url=f"/v1/jobs/{existing_job_id}" if existing_job_id else None,
+        ).model_dump(mode="json", exclude_none=True),
+        headers={"Retry-After": "2"}
+        if code
+        in {
+            "QUEUE_FULL",
+            "REQUEST_LIMIT_EXCEEDED",
+            "STORAGE_CAPACITY_EXCEEDED",
+            "REQUEST_IN_PROGRESS",
+        }
+        else None,
     )
 
 
 ERROR_RESPONSES = {
-    status: {"model": ErrorResponse} for status in (400, 404, 409, 413, 422, 500, 503)
+    status: {"model": ErrorResponse}
+    for status in (400, 403, 404, 408, 409, 413, 422, 429, 500, 503)
 }
 
 
 def install_handlers(app: FastAPI) -> None:
     @app.exception_handler(ServiceError)
     async def service_error(_request: Request, exc: ServiceError):
-        return error_response(exc.info.code, exc.info.message, exc.info.retryable)
+        return error_response(
+            exc.info.code, exc.info.message, exc.info.retryable, existing_job_id=exc.existing_job_id
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, _exc: RequestValidationError):

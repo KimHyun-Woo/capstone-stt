@@ -1,0 +1,129 @@
+"""Connection settings UI. Fake keys; explicit probes are forwarded to HTTP doubles."""
+
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from playwright.sync_api import expect
+from test_browser import browser as browser
+from test_browser import screenshot
+from test_browser import web as web
+from test_connections import KEY, URL
+from test_media_integration import FFPROBE
+
+from stt_service.config import RuntimeConfig
+from stt_service.main import create_app
+
+pytestmark = [pytest.mark.browser, pytest.mark.skipif(not FFPROBE, reason="ffprobe required")]
+
+
+def test_connection_ui_registers_checks_rotates_and_never_returns_secrets(web):
+    page, api, _ = web
+    page.goto(str(api.base_url) + "/settings")
+    expect(page.locator("#connections-message")).to_contain_text(
+        "저장·설정 검사는 모델을 호출하지 않습니다"
+    )
+    page.locator("#vertex-auth").select_option("api_key")
+    expect(page.locator("#vertex-project")).to_be_disabled()
+    page.locator("#vertex-model").fill("gemini-test")
+    page.locator("#vertex-secret").fill(KEY)
+    page.locator("#vertex-export").check()
+    page.locator("#vertex-save").click()
+    expect(page.locator("#vertex-version option")).to_have_count(1)
+    expect(page.locator("#vertex-secret")).to_have_value("")
+    expect(page.locator("#vertex-connection-state")).to_contain_text("등록·미검증")
+    page.locator("#vertex-check").click()
+    expect(page.locator("#connections-message")).to_contain_text("권한 검증은 수행하지 않았습니다")
+    page.locator("#vertex-publish").click()
+    expect(page.locator("#vertex-version option")).to_contain_text("적용 중")
+    assert KEY not in page.locator("body").inner_text()
+    page.reload()
+    expect(page.locator("#vertex-version option")).to_have_count(1)
+    expect(page.locator("#vertex-secret")).to_have_value("")
+    page.locator("#vertex-secret").fill(KEY + "_NEW")
+    page.locator("#vertex-save").click()
+    expect(page.locator("#vertex-version option")).to_have_count(2)
+    page.locator("#clova-url").fill(URL)
+    page.locator("#clova-secret").fill(KEY)
+    page.locator("#clova-export").check()
+    page.locator("#clova-save").click()
+    expect(page.locator("#clova-version option")).to_have_count(1)
+    expect(page.locator("#clova-url")).to_have_value("")
+    expect(page.locator("#clova-secret")).to_have_value("")
+    expect(page.locator("#clova-connection-state")).to_contain_text("일반 구간 재전사/매핑 미연결")
+    assert KEY not in page.content() and URL not in page.content()
+    screenshot(page, "connections-desktop")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot(page, "connections-narrow")
+
+
+def test_connection_ui_requires_probe_consent_and_keeps_one_request_after_reload(web):
+    page, api, data = web
+    page.goto(str(api.base_url) + "/settings")
+    expect(page.locator("#connections-message")).to_contain_text("저장·설정 검사")
+    page.locator("#vertex-auth").select_option("api_key")
+    page.locator("#vertex-model").fill("gemini-test")
+    page.locator("#vertex-secret").fill(KEY)
+    page.locator("#vertex-export").check()
+    page.locator("#vertex-save").click()
+    expect(page.locator("#vertex-version option")).to_have_count(1)
+    page.locator("#vertex-connection .connection-probe summary").click()
+    expect(page.locator("#vertex-probe")).to_be_disabled()
+    calls = []
+    config = RuntimeConfig(data_dir=data)
+    app = create_app(config)
+
+    def respond(request):
+        calls.append(request)
+        assert request.headers["x-goog-api-key"] == KEY
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": "OK"}]}}],
+                "usageMetadata": {"totalTokenCount": 3},
+            },
+        )
+
+    app.state.connections.transport = httpx.MockTransport(respond)
+    with TestClient(app, base_url=str(api.base_url)) as source:
+
+        def forward(route):
+            incoming = route.request
+            full = incoming.all_headers()
+            headers = {
+                name: full[name]
+                for name in ("content-type", "origin", "cookie", "x-stt-csrf", "idempotency-key")
+                if name in full
+            }
+            result = source.post(
+                urlsplit(incoming.url).path, content=incoming.post_data_buffer, headers=headers
+            )
+            route.fulfill(
+                status=result.status_code, body=result.content, content_type="application/json"
+            )
+
+        page.route("**/v1/admin/connections/vertex_gemini/*/probe", forward)
+        page.locator("#vertex-probe-export").check()
+        expect(page.locator("#vertex-probe")).to_be_disabled()
+        page.locator("#vertex-probe-cost").check()
+        page.locator("#vertex-probe").click()
+        expect(page.locator("#vertex-probe-state")).to_contain_text("response_received")
+        assert len(calls) == 1
+        page.locator("#vertex-probe").click()
+        expect(page.locator("#reload-connections")).to_be_enabled()
+        assert len(calls) == 1
+        page.reload()
+        expect(page.locator("#vertex-version option")).to_have_count(1)
+        page.locator("#vertex-connection .connection-probe summary").click()
+        page.locator("#vertex-probe-export").check()
+        page.locator("#vertex-probe-cost").check()
+        page.locator("#vertex-probe").click()
+        expect(page.locator("#vertex-probe-state")).to_contain_text("response_received")
+        assert len(calls) == 1
+        assert KEY not in page.evaluate("JSON.stringify(sessionStorage)")
+        page.locator("#vertex-new-probe").click()
+        expect(page.locator("#vertex-probe")).to_be_disabled()
+        assert len(calls) == 1
+        screenshot(page, "connection-probe-confirmation")

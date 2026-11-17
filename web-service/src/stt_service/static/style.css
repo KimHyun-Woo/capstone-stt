@@ -740,6 +740,8 @@ dd {
 }
 .timings-panel>.panel-heading { padding: 24px 0 }
 .timings-panel .metrics { grid-template-columns: repeat(3,minmax(0,1fr)) }
+.timings-panel table { min-width: 850px }
+.timings-panel th, .timings-panel td { white-space: nowrap }
 @media (max-width:700px) {
   .timings-panel { padding: 0 16px 16px }
   .timings-panel .metrics { grid-template-columns: 1fr }
@@ -1158,6 +1160,41 @@ footer {
     font-size: 12px
   }
 }
+
+.queue-panel,.cancellation-note {
+  padding: 20px;
+  overflow-wrap: anywhere
+}
+.queue-position {
+  display: block;
+  margin-top: 4px
+}
+
+.upload-items { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 12px }
+.upload-item { border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow-wrap: anywhere }
+.upload-item-heading,.upload-item-actions,.resume-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
+.upload-item-heading { justify-content: space-between }
+.upload-item-name { min-width: 0; overflow-wrap: anywhere }
+.upload-item-actions { margin-top: 8px }
+.resume-panel { padding: 24px; overflow-wrap: anywhere }
+.resume-panel h3 { margin-top: 20px; font-size: 14px }
+.resume-panel ul { padding-left: 20px }
+.resume-actions,.resume-consent { margin-top: 16px }
+.resume-consent { display: flex; align-items: flex-start; gap: 8px; font-size: 14px }
+.resume-consent input { width: 18px; height: 18px; flex: 0 0 18px; padding: 0; margin: 3px 0 }
+
+.connections-panel { margin-top: 32px }
+.connections-panel>.inset { margin: 0 24px 16px }
+.connection-card { padding: 24px; border-top: 1px solid var(--border); overflow-wrap: anywhere }
+.connection-card h3 { margin-bottom: 12px }
+.connection-fields { border: 0; padding: 0; margin: 20px 0; display: grid; gap: 8px }
+.connection-fields>label { margin-top: 12px }
+.connection-numbers { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px }
+.connection-check { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; margin: 12px 0 }
+.connection-check input { width: 18px; height: 18px; flex: 0 0 18px; padding: 0; margin: 3px 0 }
+.connection-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 }
+.connection-probe { border-top: 1px solid var(--border); padding-top: 16px; margin-top: 16px }
+.connection-card select { min-width: 0; max-width: 100% }
 
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after {

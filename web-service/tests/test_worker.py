@@ -25,7 +25,9 @@ class LongInspector:
 
 
 def submit(client):
-    response = client.post("/v1/jobs", files={"file": ("fixture.wav", b"fixture")})
+    response = client.post(
+        "/v1/jobs", files={"file": ("fixture.wav", b"fixture")}, data={"duplicate_policy": "create"}
+    )
     assert response.status_code == 202, response.text
     return response.headers["location"]
 

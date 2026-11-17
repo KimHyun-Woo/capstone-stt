@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import wave
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from test_media_integration import FFMPEG, FFPROBE
 from test_worker_process import wait_for
 
+from stt_service.adapters.db.store import Store
 from stt_service.adapters.engines.v1 import V1Transcriber
 from stt_service.config import RuntimeConfig
 from stt_service.domain.local_engine import V1EngineConfig
@@ -144,6 +146,23 @@ def test_local_worker_persists_original_and_profile_snapshot(tmp_path):
             assert worker.run_once()
         assert client.get(mock).json()["pipeline_mode"] == "mock"
         assert client.get(local).json()["outcome"] == "success"
+        store = Store(config.data_dir)
+        rows = store.checkpoints(local.rsplit("/", 1)[-1])
+        store.close()
+        assert {row.stage for row in rows} == {
+            "normalized_audio",
+            "local_baseline",
+            "final_candidate",
+        }
+        normalized = config.data_dir / next(
+            row.relative_path for row in rows if row.stage == "normalized_audio"
+        )
+        with wave.open(str(normalized), "rb") as audio:
+            assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (
+                1,
+                2,
+                16000,
+            )
         timings = client.get(local).json()["timings"]["stages"]
         assert {t["stage"] for t in timings} == {
             "input_check",
@@ -162,9 +181,11 @@ def test_local_worker_persists_original_and_profile_snapshot(tmp_path):
         )
         assert not list(config.data_dir.glob("jobs/*/normalized-*"))
         assert str(tmp_path) not in client.get(local).text + client.get(local + "/segments").text
-        pending = client.post("/v1/jobs", files={"file": ("pending.wav", wave_bytes(1))}).headers[
-            "location"
-        ]
+        pending = client.post(
+            "/v1/jobs",
+            files={"file": ("pending.wav", wave_bytes(1))},
+            data={"duplicate_policy": "create"},
+        ).headers["location"]
         with Worker(changed_profile) as worker:
             worker.run_once()
         assert client.get(pending).json()["error"]["code"] == "ENGINE_CONFIGURATION_CHANGED"

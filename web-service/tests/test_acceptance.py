@@ -113,7 +113,11 @@ def test_api_worker_queue_and_crash_recovery_as_one_flow(tmp_path):
             wait_for(marker.exists)
             assert marker.read_text(encoding="utf-8") == active.rsplit("/", 1)[1]
             # A second job is accepted while inference is blocked, using its own snapshot.
-            queued = api.post("/v1/jobs", files={"file": ("queued.wav", audio)})
+            queued = api.post(
+                "/v1/jobs",
+                files={"file": ("queued.wav", audio)},
+                data={"duplicate_policy": "create"},
+            )
             assert queued.status_code == 202
             queued = queued.headers["location"]
             changed = api.patch(

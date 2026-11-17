@@ -9,7 +9,12 @@ from stt_service.main import create_app
 
 
 def submit(client, filename="sample.wav", content=b"fixture"):
-    return client.post("/v1/jobs", files={"file": (filename, content, "audio/wav")})
+    # These tests deliberately create independent jobs; duplicate policy has its own suite.
+    return client.post(
+        "/v1/jobs",
+        files={"file": (filename, content, "audio/wav")},
+        data={"duplicate_policy": "create"},
+    )
 
 
 def test_acceptance_persistence_and_public_contract(client, app, config):

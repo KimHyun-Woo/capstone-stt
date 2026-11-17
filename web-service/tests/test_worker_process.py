@@ -77,7 +77,11 @@ def test_real_worker_lock_heartbeat_termination_and_recovery(config, tmp_path):
     with TestClient(app, base_url="http://127.0.0.1") as client:
 
         def submit():
-            response = client.post("/v1/jobs", files={"file": ("fixture.wav", b"fixture")})
+            response = client.post(
+                "/v1/jobs",
+                files={"file": ("fixture.wav", b"fixture")},
+                data={"duplicate_policy": "create"},
+            )
             assert response.status_code == 202
             return response.headers["location"]
 
