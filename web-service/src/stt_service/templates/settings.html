@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-heading"><div><p class="eyebrow">CONFIGURATION</p><h1>서버 설정</h1><p class="muted">새 작업에 사용할 제공사와 재전사 예산을 관리합니다.</p></div></div>
+{% include "connection_guide.html" %}
 <p id="settings-error" class="alert error" role="alert" hidden></p><p id="settings-success" class="alert success" role="status" hidden></p>
 <div class="settings-layout">
 <form id="settings-form" class="panel settings-panel">
@@ -45,7 +46,7 @@
       <label for="vertex-location">지역 (ADC)</label><input id="vertex-location" type="text" value="global" autocomplete="off">
       <label for="vertex-model">Gemini 모델 ID</label><input id="vertex-model" type="text" autocomplete="off" placeholder="Google Cloud 콘솔의 모델 ID">
       <label for="vertex-secret">새 API 키 (키 모드만)</label><input id="vertex-secret" type="password" autocomplete="new-password" spellcheck="false">
-      <div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="8"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="2048"></div></div>
+      <details class="connection-advanced"><summary>요청 수·출력 한도 — 처음에는 기본값을 사용하세요</summary><div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="8"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="2048"></div></div><p class="muted small">원본·재개 전체의 요청 한도와 요청별 출력 상한입니다. 계정 전체 지출을 제한하는 기능은 아닙니다.</p></details>
       <label class="connection-check"><input id="vertex-export" type="checkbox">이 연결 버전에서 전사 텍스트·주변 문맥의 외부 전송 허용</label>
     {% else %}
       <p class="muted small">장문 인식 빌더의 Invoke URL과 Secret Key를 입력하세요. NCP 범용 Access Key나 CLOVA Studio 키를 입력하는 곳이 아닙니다. 일반 작업의 구간 재전사·매핑은 아직 미연결입니다.</p>
@@ -56,15 +57,15 @@
     {% endif %}
       <label class="connection-check"><input id="{{ prefix }}-reuse" type="checkbox">표시 중인 버전의 인증을 재사용해 새 설정 버전 등록</label>
     </fieldset>
-    <div class="connection-actions"><button id="{{ prefix }}-save" type="button" class="button secondary small">새 버전 등록</button><button id="{{ prefix }}-check" type="button" class="button quiet small">설정 검사</button><button id="{{ prefix }}-publish" type="button" class="button primary small">{% if prefix == 'clova' %}사용할 연결 버전 지정{% else %}신규 작업에 적용{% endif %}</button><button id="{{ prefix }}-disable" type="button" class="button quiet small">신규 적용 중지</button></div>
-    <details class="connection-probe"><summary>실제 호출 시험·인증 버전 폐기</summary>
+    <div class="connection-actions"><button id="{{ prefix }}-save" data-connection-action="save" type="button" class="button secondary small">새 버전 등록</button><button id="{{ prefix }}-check" data-connection-action="check" type="button" class="button quiet small">설정 검사</button><button id="{{ prefix }}-publish" data-connection-action="publish" type="button" class="button primary small">{% if prefix == 'clova' %}사용할 연결 버전 지정{% else %}신규 작업에 적용{% endif %}</button><button id="{{ prefix }}-disable" data-connection-action="disable" type="button" class="button quiet small">신규 적용 중지</button></div>
+    <details class="connection-probe"><summary>실제 호출 시험<span class="connection-maintenance">·인증 버전 폐기</span></summary>
       <p class="muted small">{% if prefix == 'vertex' %}연결 확인용 고정 합성 문장 1회·출력 최대 32토큰. 사용자 전사문은 보내지 않습니다.{% else %}1초 합성 무음 WAV로 인식 1회. 사용자 음성은 보내지 않습니다.{% endif %} 금액·크레딧 적용은 미확인이며 시험 성공이 현재 가용성·무료 사용을 보장하지 않습니다.</p>
       <label class="connection-check"><input id="{{ prefix }}-probe-export" type="checkbox">표시한 합성 데이터의 외부 전송 확인</label>
       <label class="connection-check"><input id="{{ prefix }}-probe-cost" type="checkbox">과금 가능성 확인</label>
       <div class="connection-actions"><button id="{{ prefix }}-probe" type="button" class="button secondary small">같은 시험 요청 실행·확인</button><button id="{{ prefix }}-new-probe" type="button" class="button quiet small">새 시험 요청 준비</button></div>
       <p id="{{ prefix }}-probe-state" class="muted small" role="status"></p>
-      <label class="connection-check"><input id="{{ prefix }}-revoke-consent" type="checkbox">표시한 인증 버전을 폐기하면 과거 작업의 재개가 불가능해질 수 있음을 확인</label>
-      <button id="{{ prefix }}-revoke" type="button" class="button quiet small">표시한 인증 버전 폐기</button>
+      <label class="connection-check connection-maintenance"><input id="{{ prefix }}-revoke-consent" type="checkbox">표시한 인증 버전을 폐기하면 과거 작업의 재개가 불가능해질 수 있음을 확인</label>
+      <button id="{{ prefix }}-revoke" type="button" class="button quiet small connection-maintenance">표시한 인증 버전 폐기</button>
     </details>
   </section>
   {% endfor %}

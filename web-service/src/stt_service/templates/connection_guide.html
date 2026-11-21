@@ -1,0 +1,84 @@
+<section class="panel connection-start" aria-labelledby="connection-start-heading">
+  <div><h2 id="connection-start-heading">외부 서비스가 처음인가요?</h2><p class="muted small">계정 준비부터 인증 정보 찾기, 입력·검사·적용까지 순서대로 안내합니다.</p></div>
+  <button id="start-connection-guide" class="button primary" type="button">외부 서비스 연결 시작</button>
+</section>
+<dialog id="connection-guide" class="connection-guide" aria-labelledby="guide-heading">
+  <header class="guide-header"><div><p class="eyebrow">CONNECTION GUIDE</p><h2 id="guide-heading" tabindex="-1">외부 서비스 연결 도우미</h2><p id="guide-summary" class="muted small">어떤 기능을 연결할지 선택해 주세요.</p></div><button id="close-connection-guide" class="button quiet small" type="button">닫기</button></header>
+  <ol class="guide-steps" aria-label="연결 단계">
+    {% for label in ['서비스 선택', '계정·인증 준비', '정보 입력', '검사·시험', '적용·완료'] %}
+    <li data-guide-progress="{{ loop.index }}"><span>{{ loop.index }}</span>{{ label }}</li>
+    {% endfor %}
+  </ol>
+  <div class="guide-body">
+    <p id="guide-notice" class="alert warning" role="status" hidden></p>
+    <div id="guide-notifications"></div>
+    <section data-guide-pane="1" aria-labelledby="guide-service-heading">
+      <h3 id="guide-service-heading">1. 어떤 서비스를 연결할까요?</h3>
+      <div class="guide-choices">
+        <label class="guide-choice"><input type="radio" name="guide-provider" value="vertex"><span><strong>문장에서 의심되는 위치 찾기</strong><span>Google Cloud Vertex Gemini · 텍스트 LLM</span><small>로컬 전사문과 주변 문맥을 분석합니다. 음성은 보내지 않습니다.</small></span></label>
+        <label class="guide-choice"><input type="radio" name="guide-provider" value="clova"><span><strong>음성을 문자로 인식하는 서비스 준비</strong><span>NAVER Cloud CLOVA Speech · 외부 STT</span><small>현재 인증 등록·합성 음성 연결 시험까지 지원합니다. 일반 작업의 구간 재전사는 준비 중입니다.</small></span></label>
+      </div>
+      <p class="muted small">외부 서비스 없이 Mock을 사용할 수 있습니다. 계정 가입·결제 전환·모델 호출은 이 화면을 여는 것만으로 실행되지 않습니다.</p>
+    </section>
+    <section data-guide-pane="2" aria-labelledby="guide-prepare-heading" hidden>
+      <h3 id="guide-prepare-heading">2. 계정과 인증을 준비해요</h3>
+      <fieldset id="guide-auth-choices" class="guide-auth-choices" hidden><legend>Vertex에 로그인하는 두 가지 방법</legend>
+        <div class="guide-choices">
+          <label class="guide-choice"><input type="radio" name="guide-auth" value="api_key"><span><strong>발급한 API 키 입력</strong><span>Google Cloud Express</span><small>CLI 설치 없이 웹에서 준비합니다. Express 대상 계정·지원 모델·요금 조건을 확인해야 합니다.</small></span></label>
+          <label class="guide-choice"><input type="radio" name="guide-auth" value="adc"><span><strong>서버 PC의 Google 로그인 사용</strong><span>서버 ADC</span><small>서버 PC에 Google Cloud CLI를 설치하고 로그인합니다. 프로젝트·지역을 지정할 수 있습니다.</small></span></label>
+        </div>
+      </fieldset>
+      <p id="guide-auth-prompt" class="muted small" hidden>두 방식 중 하나를 고르면 필요한 준비 순서를 보여드려요. 나중에 돌아와 바꿀 수 있습니다.</p>
+      <div data-guide-path="vertex-api_key" class="guide-preparation" hidden>
+        <ol class="guide-instructions">
+          <li><strong>Google 계정으로 Express 사용 가능 여부를 확인해요.</strong><p>공식 안내의 Express 경로로 시작하세요. 현재 Gmail 계정 대상이며, 조직 계정이거나 Express를 사용할 수 없다면 위에서 서버 ADC를 선택하세요.</p><a href="https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/api-keys" target="_blank" rel="noopener noreferrer">Google Cloud API 키·Express 공식 안내 ↗</a></li>
+          <li><strong>Express 등록 화면에서 인증 키를 발급해요.</strong><p>공식 안내의 <b>Get an API key with express mode</b>로 이동해 계정 절차를 완료합니다. 일반 프로젝트 키·AI Studio 키를 대신 넣으면 이 앱의 Express 경로와 맞지 않을 수 있습니다.</p></li>
+          <li><strong>사용할 Gemini 모델 ID와 요금 조건을 확인해요.</strong><p>해당 계정에서 지원되는 모델 ID를 기록하고, 발급한 키는 다음 단계의 비밀번호 입력란에 넣으세요. 기본 모델은 자동으로 선택하지 않습니다.</p></li>
+        </ol>
+      </div>
+      <div data-guide-path="vertex-adc" class="guide-preparation" hidden>
+        <ol class="guide-instructions">
+          <li><strong>서버에서 사용할 Google Cloud 프로젝트를 준비해요.</strong><p>프로젝트 ID·결제 상태·호출 권한과 사용할 모델/지역을 확인합니다. 이 앱에서 요금제나 결제 계정을 자동으로 변경하지 않습니다.</p><a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud 콘솔 열기 ↗</a></li>
+          <li><strong>프로젝트의 Vertex API와 호출 권한을 준비해요.</strong><p>콘솔에서 Vertex AI API를 사용 설정하고, 로그인할 계정에 필요한 권한이 있는지 확인하세요.</p><a href="https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth" target="_blank" rel="noopener noreferrer">프로젝트·권한 준비 안내 ↗</a></li>
+          <li><strong>이 앱과 워커를 실행하는 서버 PC에 Google Cloud CLI를 설치해요.</strong><p>설치 후 새 터미널을 엽니다. 다른 PC의 Google 웹 로그인만으로 서버 인증이 준비되지는 않습니다.</p><a href="https://docs.cloud.google.com/sdk/docs/install" target="_blank" rel="noopener noreferrer">Windows용 Google Cloud CLI 설치 안내 ↗</a></li>
+          <li><strong>서버 실행 계정으로 ADC 로그인을 준비해요.</strong><p>아래 <code>YOUR_PROJECT_ID</code>를 실제 프로젝트 ID로 바꾸고 서버 PC 터미널에서 실행하세요. 명령은 복사만 하며 앱이 자동 실행하지 않습니다.</p><pre id="guide-adc-command" class="guide-command">gcloud config set project YOUR_PROJECT_ID
+gcloud auth application-default login
+gcloud auth application-default set-quota-project YOUR_PROJECT_ID</pre><button id="guide-copy-adc" type="button" class="button secondary small">명령 복사</button><p id="guide-copy-message" class="muted small" role="status"></p><a href="https://docs.cloud.google.com/docs/authentication/set-up-adc-local-dev-environment" target="_blank" rel="noopener noreferrer">ADC 로그인 공식 안내 ↗</a></li>
+        </ol>
+        <p class="muted small">브라우저에 인증 JSON·access/refresh token을 붙여 넣지 않습니다. 서버에서 로그인한 뒤 다음 단계에서 새 연결 버전으로 등록하세요.</p>
+      </div>
+      <div data-guide-path="clova" class="guide-preparation" hidden>
+        <ol class="guide-instructions">
+          <li><strong>NAVER Cloud 계정을 준비하고 콘솔에 로그인해요.</strong><p>계정의 서비스 이용·결제 조건을 확인하세요.</p><a href="https://console.ncloud.com/" target="_blank" rel="noopener noreferrer">NAVER Cloud 콘솔 열기 ↗</a></li>
+          <li><strong>CLOVA Speech 이용을 신청해요.</strong><p>콘솔의 AI Services에서 CLOVA Speech를 열고 Subscription의 이용 신청 절차를 진행합니다.</p><a href="https://guide.ncloud-docs.com/docs/clovaspeech-start" target="_blank" rel="noopener noreferrer">이용 신청 공식 안내 ↗</a></li>
+          <li><strong>장문 인식용 도메인을 만들어요.</strong><p>이용 조건과 필요한 저장소 설정을 확인해 도메인을 준비한 뒤 해당 도메인의 빌더를 실행합니다.</p><a href="https://guide.ncloud-docs.com/docs/clovaspeech-domain" target="_blank" rel="noopener noreferrer">도메인 생성 공식 안내 ↗</a></li>
+          <li><strong>빌더의 설정 → 연동 정보에서 두 값을 찾아요.</strong><p><b>CLOVA Speech Invoke URL</b>과 <b>Secret Key</b>를 다음 단계에 각각 입력합니다. NCP 범용 Access Key나 CLOVA Studio 키와는 다른 값입니다.</p><a href="https://guide.ncloud-docs.com/docs/clovaspeech-builder-long" target="_blank" rel="noopener noreferrer">인증 정보 찾는 위치 ↗</a></li>
+        </ol>
+        <p class="alert warning">이 앱은 현재 CLOVA 인증 정보 보관·합성 연결 시험까지 제공합니다. 일반 음성 작업의 구간 재전사·매핑은 아직 미연결입니다.</p>
+      </div>
+      <div id="guide-google-cost" class="alert warning" hidden>Google Cloud의 무료/체험·크레딧 적용은 계정과 서비스 조건에 따라 달라집니다. $300 잔액만으로 Vertex가 무료라고 판단하지 말고 적용 범위와 만료일을 확인하세요. <a href="https://docs.cloud.google.com/free/docs/free-cloud-features" target="_blank" rel="noopener noreferrer">공식 체험 조건 ↗</a></div>
+      <p class="muted small">이미 준비했다면 필요한 인증 방식을 고른 뒤 바로 정보 입력으로 이동할 수 있어요. 이 단계의 안내 확인은 실제 인증 검증을 뜻하지 않습니다.</p>
+    </section>
+    <section data-guide-pane="3" aria-labelledby="guide-input-heading" hidden>
+      <h3 id="guide-input-heading">3. 준비한 정보를 등록해요</h3>
+      <p id="guide-input-help" class="muted small"></p>
+      <p class="muted small">필요한 값을 입력한 뒤 <b>새 버전 등록</b>을 누르세요. 변경 없이 등록된 버전을 사용한다면 바로 다음으로 갈 수 있습니다. 키는 저장·닫기 후 비워집니다.</p>
+      <p class="muted small">인증 정보는 이 Windows 서버 실행 계정에 암호화해 보관하며 저장한 값을 다시 표시하지 않습니다. 다른 PC나 계정으로 옮길 때는 새로 등록하세요.</p>
+    </section>
+    <section data-guide-pane="4" aria-labelledby="guide-check-heading" hidden>
+      <h3 id="guide-check-heading">4. 입력과 서버 인증을 검사해요</h3>
+      <p id="guide-test-policy" class="muted small"></p>
+      <p id="guide-check-result" class="guide-result" role="status"></p>
+      <details id="guide-troubleshooting"><summary>막혔을 때 확인할 내용</summary><p id="guide-trouble-text" class="small"></p></details>
+    </section>
+    <section data-guide-pane="5" aria-labelledby="guide-apply-heading" hidden>
+      <h3 id="guide-apply-heading">5. 연결을 적용하고 사용 준비를 확인해요</h3>
+      <p id="guide-review" class="small"></p>
+      <p id="guide-apply-result" class="guide-result" role="status"></p>
+      <button id="guide-open-processing" class="button secondary small" type="button" hidden>전사 설정 마저 지정하기</button>
+    </section>
+    <div id="guide-card-slot"></div>
+    <button id="guide-reload" class="button quiet small" type="button" hidden>연결 정보 다시 불러오기</button>
+  </div>
+  <footer class="guide-footer"><button id="guide-back" class="button secondary" type="button">이전</button><span id="guide-progress-note" class="muted small" role="status"></span><button id="guide-next" class="button primary" type="button">다음</button><button id="guide-finish" class="button primary" type="button" hidden>마치기</button></footer>
+</dialog>

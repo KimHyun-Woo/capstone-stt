@@ -1,5 +1,6 @@
 import { $, json, message, bytes, durationLimit, llmLabel, showMode } from "./common.js";
 import { initConnections } from "./connections.js";
+import { initConnectionGuide } from "./connection-guide.js";
 
 export function initSettings() {
   const providers = { local_stt_provider: "local-provider", llm_provider: "llm-provider", cloud_stt_provider: "cloud-provider" };
@@ -96,6 +97,6 @@ export function initSettings() {
     if (!busy && !Object.keys(changes()).length) load();
     else { conflict = true; message("settings-error", "연결 설정이 변경됐습니다. 편집값은 유지하며 다시 불러온 뒤 전사 설정을 저장해 주세요."); controls(); }
   });
-  initConnections();
+  initConnectionGuide(initConnections());
   load();
 }

@@ -2,9 +2,23 @@ import { $, json, message, timestamp } from "./common.js";
 
 export function initConnections() {
   const root = "/v1/admin/connections", providers = { vertex: "vertex_gemini", clova: "clova" };
-  let csrf = null, busy = false, data = null;
+  let csrf = null, busy = false, data = null, lastAction = null;
+  const listeners = new Set();
   const selected = prefix => data?.connections.find(x => x.provider === providers[prefix]);
   const version = prefix => selected(prefix)?.versions.find(x => x.version_id === $(`${prefix}-version`).value);
+  function inputConfig(prefix) {
+    return prefix === "vertex" ? {
+      auth_mode: $("vertex-auth").value, project_id: $("vertex-auth").value === "adc" ? $("vertex-project").value : null,
+      location: $("vertex-auth").value === "adc" ? $("vertex-location").value : "global", model: $("vertex-model").value,
+      max_requests_per_job: Number($("vertex-max-requests").value), max_output_tokens: Number($("vertex-max-output").value), allow_text_export: $("vertex-export").checked,
+    } : { language: $("clova-language").value, allow_audio_export: $("clova-export").checked };
+  }
+  function stored(prefix) {
+    const row = version(prefix);
+    return !!row && !row.revoked && row.credential_configured && !$(`${prefix}-secret`).value &&
+      (prefix !== "clova" || !$("clova-url").value) &&
+      Object.entries(inputConfig(prefix)).every(([key, value]) => row.config[key] === value);
+  }
   function controls() {
     for (const prefix of Object.keys(providers)) {
       const row = version(prefix), enabled = !!row && !row.revoked;
@@ -22,6 +36,7 @@ export function initConnections() {
     $("vertex-project").disabled = busy || keyMode;
     $("vertex-location").disabled = busy || keyMode;
     $("reload-connections").disabled = busy;
+    for (const listener of listeners) listener();
   }
   function clearSecrets() { for (const id of ["vertex-secret", "clova-secret", "clova-url"]) $(id).value = ""; }
   function show(prefix) {
@@ -76,11 +91,7 @@ export function initConnections() {
     const connection = selected(prefix), row = version(prefix), base = `/${providers[prefix]}`;
     let path, payload, key;
     if (kind === "save") {
-      const config = prefix === "vertex" ? {
-        auth_mode: $("vertex-auth").value, project_id: $("vertex-auth").value === "adc" ? $("vertex-project").value : null,
-        location: $("vertex-auth").value === "adc" ? $("vertex-location").value : "global", model: $("vertex-model").value,
-        max_requests_per_job: Number($("vertex-max-requests").value), max_output_tokens: Number($("vertex-max-output").value), allow_text_export: $("vertex-export").checked,
-      } : { language: $("clova-language").value, allow_audio_export: $("clova-export").checked };
+      const config = inputConfig(prefix);
       payload = { expected_revision: connection.revision, config, secret: $(`${prefix}-secret`).value || null, invoke_url: prefix === "clova" ? $("clova-url").value || null : null, reuse_version: $(`${prefix}-reuse`).checked ? row?.version_id : null };
       path = base;
     } else if (kind === "probe") {
@@ -99,8 +110,9 @@ export function initConnections() {
       const result = await post(path, payload, key);
       if (result.connections) render(result, kind === "save" ? prefix : null);
       else { render(await json(root, { headers: { "X-STT-CSRF": csrf } })); message("connections-message", kind === "check" ? `설정 검사: ${result.state}. 모델 호출·권한 검증은 수행하지 않았습니다.` : `시험 결과: ${result.state}. ${result.report?.code || "사용량·금액은 제공사 기록에서도 확인하세요."}`); }
+      lastAction = { prefix, kind, ok: true, versionId: version(prefix)?.version_id, result };
       if (["publish", "disable", "revoke"].includes(kind)) window.dispatchEvent(new Event("connections-changed"));
-    } catch (error) { message("connections-error", `${error.message} 저장 응답이 불명확하면 다시 불러와 버전을 확인하세요. 자동 재전송하지 않습니다.`); }
+    } catch (error) { lastAction = { prefix, kind, ok: false, code: error.code }; message("connections-error", `${error.message} 저장 응답이 불명확하면 다시 불러와 버전을 확인하세요. 자동 재전송하지 않습니다.`); }
     finally { clearSecrets(); busy = false; controls(); }
   }
   for (const prefix of Object.keys(providers)) {
@@ -112,4 +124,9 @@ export function initConnections() {
   $("vertex-auth").addEventListener("change", () => { $("vertex-secret").value = ""; $("vertex-reuse").checked = false; controls(); });
   $("reload-connections").addEventListener("click", load);
   load();
+  return {
+    state: () => ({ busy, data, lastAction }), connection: selected, version, stored,
+    inputConfig, clearSecrets, reload: load, refresh: controls,
+    subscribe(listener) { listeners.add(listener); listener(); return () => listeners.delete(listener); },
+  };
 }

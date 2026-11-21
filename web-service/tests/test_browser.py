@@ -53,11 +53,11 @@ def web(tmp_path, browser):
     assert errors == []
 
 
-def screenshot(page, name):
+def screenshot(page, name, *, full_page=True):
     if directory := os.environ.get("STT_UI_ARTIFACTS"):
         target = Path(directory)
         target.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=target / f"{name}.png", full_page=True)
+        page.screenshot(path=target / f"{name}.png", full_page=full_page)
 
 
 def test_browser_resume_shows_reuse_parent_and_verified_plan_action(web, tmp_path):
