@@ -19,8 +19,10 @@
       "bytes": 3772
     },
     "whisper-large-v3-turbo/LICENSE": {
-      "sha256": "328df171594796be1ffa76628981c82bdbe2e391edb0204ac37acac6a63cc852",
-      "bytes": 1084
+      "sha256": "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d",
+      "bytes": 1063,
+      "bundled_file": "third_party_licenses/whisper-large-v3-turbo.LICENSE",
+      "text_newlines": "lf"
     },
     "whisper-large-v3-turbo/merges.txt": {
       "sha256": "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6",
@@ -53,6 +55,12 @@
     "whisper-large-v3-turbo/vocab.json": {
       "sha256": "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387",
       "bytes": 1036558
+    },
+    "pyannote-segmentation-3.0/LICENSE": {
+      "sha256": "14d7016ad68e7394d6e6b78d96cc2ae431c905287b89674cfdf021e79e62b8ba",
+      "bytes": 1061,
+      "bundled_file": "third_party_licenses/pyannote-segmentation-3.0.LICENSE",
+      "text_newlines": "lf"
     }
   },
   "sources": {
@@ -61,7 +69,11 @@
       "origin": "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0",
       "onnx_sha256": "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
       "conversion": "Frozen ONNX weights to torch.nn state_dict; LSTM IOFC to IFGO.",
-      "runtime_file": "pyannote-segmentation-3.0/model.pt"
+      "runtime_file": "pyannote-segmentation-3.0/model.pt",
+      "repo_id": "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0",
+      "revision": "9403a6902bb58e3d5ae8c7e77c3422de279db2e0",
+      "filename": "model.onnx",
+      "onnx_bytes": 5992913
     },
     "stt": {
       "model_id": "openai/whisper-large-v3-turbo",

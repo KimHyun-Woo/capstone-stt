@@ -1,0 +1,4 @@
+# Setup-only Windows/Python 3.13 tools, installed with --no-deps into .cache/conversion-deps.
+ml_dtypes==0.5.4 --hash=sha256:f21c9219ef48ca5ee78402d5cc831bd58ea27ce89beda894428bc67a52da5328
+onnx==1.20.1 --hash=sha256:9fe7f9a633979d50984b94bda8ceb7807403f59a341d09d19342dc544d0ca1d5
+protobuf==6.33.5 --hash=sha256:3093804752167bcab3998bec9f1048baae6e29505adaf1afd14a37bddede533c

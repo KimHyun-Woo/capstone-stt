@@ -11,22 +11,44 @@ speech2text-v2/
   transcription_pipeline/       # 실제 전사 엔진과 파이프 클라이언트
   tests/                        # 모델 가중치 없이 실행하는 계약·복구·프로세스 시험
   docs/                         # 입출력·블록·워커 계약
-  scripts/verify_assets.py      # 별도 모델 자산의 바이트·SHA-256 확인
+  scripts/download_models.py    # 고정 revision 다운로드·변환·검증
+  scripts/convert_vad.py        # ONNX → 검증된 PyTorch state_dict 변환
+  scripts/verify_assets.py      # 별도 모델 자산의 크기·SHA-256 확인
+  setup.ps1                    # 독립 환경 설치와 모델 준비
+  worker.cmd / transcribe.cmd  # 설치 설정을 읽어 실행
   third_party_licenses/         # 모델별 원본 라이선스
   pyproject.toml                # 설치 메타데이터와 console entry point
   requirements.txt              # 직접 의존성
   requirements-win-cu128.lock   # 검증 환경의 추이 의존성까지 해시 고정
+  requirements-conversion.lock # 런타임과 분리할 일회성 ONNX 변환 도구
   assets-manifest.json          # 필요한 모델 파일과 해시
   source-provenance.json        # 가져온 엔진 코드의 출처·해시·이전 검증 범위
 ```
 
-모델 가중치·녹음·정답·가상환경·wheel·배포 ZIP은 Git에 넣지 않는다. 모델을 실행 중 자동 다운로드하지 않는다.
+모델 가중치·녹음·정답·가상환경·wheel·배포 ZIP은 Git에 넣지 않는다. 설치 준비 단계에서 명시적으로 모델을 다운로드하고, 전사 실행 중에는 로컬 모델만 사용한다.
+
+## 설치부터 모델 준비까지
+
+Python 3.13 x64와 FFmpeg/FFprobe를 먼저 준비한 뒤 이 디렉터리에서 실행한다.
+
+```powershell
+.\setup.ps1 -Python "C:\Python313\python.exe" -FFmpegDir "C:\tools\ffmpeg\bin"
+.\transcribe.cmd --audio-path "D:\audio\input.wav" --output-path "D:\output\new.json"
+```
+
+setup은 `.venv` 생성·고정 의존성 설치·현재 패키지 설치·모델 다운로드·VAD 변환·전체 자산 검증·pip check를 수행한다. 모델의 기본 위치는 이 디렉터리의 models이며 `-AssetRoot`로 변경할 수 있다. FFmpeg/FFprobe가 PATH에 있으면 FFmpegDir를 생략한다. Python·FFmpeg·드라이버 자체를 자동 설치하지는 않는다.
+
+설치가 모두 성공한 뒤 `.cache/runtime-config.json`에 자산·도구 위치를 기록한다. worker.cmd는 이 설정으로 상주 워커를, transcribe.cmd는 단일 파일 CLI를 UTF-8 모드로 실행한다. 출력 부모 디렉터리는 미리 준비한다.
+
+유효한 기존 파일은 해시를 확인해 재사용하고 다운로드하지 않는다. 중단된 준비 작업도 완료된 파일부터 이어간다. 크기나 해시가 다른 기존 파일은 덮어쓰지 않고 실패한다. 문제가 있는 파일을 검토하거나 새 AssetRoot를 선택한 뒤 다시 실행한다. ONNX 원본은 `.cache/model-downloads`에 보관한다.
+
+패키지 wheel을 미리 준비했다면 `-Wheelhouse`를 지정할 수 있다. 이 폴더에는 runtime lock과 conversion lock에 필요한 wheel이 모두 있어야 한다. 모델이 아직 없으면 모델 다운로드에는 인터넷이 필요하다.
 
 ## 환경과 설치
 
 검증 대상은 Windows x64/Python 3.13, Torch 2.11.0+cu128, Transformers 5.17.0, RTX 5070 Ti 16 GB다. VAD는 CPU FP32이고 STT는 지원 GPU에서 BF16, 그 외 CUDA FP16 또는 CPU FP32다. CUDA가 없는 경우의 짧은 CPU 실행은 확인했지만, CPU 전용 Torch wheel/다른 GPU/다른 OS/새 PC 검증은 별도다.
 
-**웹 가상환경과 분리된 추론 환경**에 설치한다. 이 디렉터리를 cwd로 사용한다.
+**웹 가상환경과 분리된 추론 환경**에 설치한다. 다음은 엔진 코드만 수동 설치하는 방법이며 모델 준비까지 포함하려면 위 setup을 사용한다. 이 디렉터리를 cwd로 사용한다.
 
 ```powershell
 python -m venv .venv
@@ -54,12 +76,29 @@ lock에는 본 프로젝트의 wheel을 넣지 않았다. 위 마지막 설치�
     ...
 ```
 
-VAD의 model.pt는 기존 ONNX에서 추출해 검증한 고정 추론 state_dict다. 공식 원본 Torch 체크포인트를 같은 이름으로 바꾸어 사용할 수 없다. 현재는 기존에 준비한 모델 디렉터리나 별도 모델 묶음에서 제공하며, 이 Git 저장소가 가중치 다운로드 위치를 제공하는 것은 아니다. 모델 묶음의 전달·릴리스 위치는 별도로 관리한다.
+Whisper 파일은 assets-manifest.json에 고정한 Hugging Face revision에서 다운로드한다. VAD는 공개 ONNX 변환본의 고정 revision·원본 해시를 확인한 뒤 포함된 convert_vad.py로 PyTorch state_dict를 만든다. 생성된 파일은 기존 검증본의 크기·SHA-256과 일치해야 공개한다. 공식 원본 Torch 체크포인트를 이름만 바꾸어 사용하지 않는다. 두 모델의 가중치 파일은 Git에 포함하지 않아도 setup으로 준비할 수 있다.
+
+ONNX 1.20.1·protobuf·ml_dtypes는 `.cache/conversion-deps`에만 설치한다. 전사 런타임에는 ONNX Runtime·ONNX·pyannote.audio를 추가하지 않는다. Windows의 긴 경로를 지원하도록 설치용 임시 경로를 별도로 관리한다. 모델은 원본 바이트 해시로 확인하고, 번들 라이선스 텍스트만 LF 정규화 후 검증해 Windows 줄바꿈을 허용한다.
 
 ```powershell
 $env:STTP_ASSET_ROOT = "D:\stt-assets\models"
 $env:STTP_FFMPEG_DIR = "C:\tools\ffmpeg\bin"
 .\.venv\Scripts\python.exe scripts/verify_assets.py --asset-root $env:STTP_ASSET_ROOT
+```
+
+setup 이후 모델만 추가 준비하거나 다른 경로에 받으려면 다음을 실행한다.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/download_models.py --asset-root "D:\stt-assets\models"
+```
+
+변환 도구를 단독 실행할 수도 있다. setup에서 준비한 변환 의존성과 고정 ONNX 원본을 사용한다. 알려지지 않은 모델은 원본 해시 검사에서 거절하고 기존 출력은 덮어쓰지 않는다.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/convert_vad.py `
+  --onnx-path "D:\source\model.onnx" `
+  --output-path "D:\stt-assets\models\pyannote-segmentation-3.0\model.pt" `
+  --deps-dir ".cache\conversion-deps"
 ```
 
 STTP_ASSET_ROOT를 생략하면 이 패키지의 상위 디렉터리 아래 models를 사용한다. wheel 설치 위치와 관계없이 외부 자산 루트의 절대 경로를 지정하는 방식을 권장한다. STTP_FFMPEG_DIR를 생략하면 PATH에서 두 도구를 찾는다. 이 값들은 호스트의 내부 설정이며 요청 JSON 필드가 아니다.

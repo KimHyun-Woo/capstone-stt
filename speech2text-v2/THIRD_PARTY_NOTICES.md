@@ -6,3 +6,5 @@ No project-code redistribution license is selected by adding this directory. The
 - openai/whisper-large-v3-turbo: MIT, Copyright (c) 2022 OpenAI. Revision and file hashes are in assets-manifest.json. Original upstream text: [whisper-large-v3-turbo.LICENSE](third_party_licenses/whisper-large-v3-turbo.LICENSE). Upstream: https://github.com/openai/whisper/blob/main/LICENSE .
 
 Python dependencies retain their own licenses and original distribution notices. Python, model weights, CUDA wheels, FFmpeg and FFprobe binaries are not committed here. If a product bundles those components, preserve and review the notices for the exact distributed artifacts.
+
+The explicit setup process downloads pinned model files from the sources recorded in assets-manifest.json. The setup-only converter uses ONNX 1.20.1, protobuf and ml_dtypes in an isolated .cache/conversion-deps directory; their original wheel licenses remain there. These tools are not dependencies of the transcription runtime. Both model licenses are copied beside prepared model assets.

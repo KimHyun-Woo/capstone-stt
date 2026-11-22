@@ -1,4 +1,4 @@
-# Windows x64 / CPython 3.13 / Torch CUDA 12.8. Install with --no-index --require-hashes.
+# Windows x64 / CPython 3.13 / Torch CUDA 12.8. Hash-pinned runtime; online or complete wheel cache.
 annotated-doc==0.0.5 --hash=sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101
 anyio==4.15.1 --hash=sha256:6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101
 certifi==2026.7.22 --hash=sha256:62f22742b58a1a33014a2b6b706588a8d7e2a88ae7bd1a6ebe8c992928483775

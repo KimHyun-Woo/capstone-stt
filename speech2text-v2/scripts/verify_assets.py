@@ -1,35 +1,31 @@
 """Verify externally supplied assets without loading models or downloading."""
 import argparse
-import hashlib
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from assets_common import asset_path, verify_file
+
+
+def verify_assets(root, manifest=None):
+    if manifest is None:
+        manifest = json.loads((Path(__file__).resolve().parents[1] / "assets-manifest.json").read_text(encoding="utf-8"))
+    for name, expected in manifest["files"].items():
+        verify_file(asset_path(root, name), expected)
+    return len(manifest["files"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--asset-root", required=True, type=Path)
     args = parser.parse_args()
-    root = args.asset_root.resolve()
-    manifest = json.loads((Path(__file__).resolve().parents[1] / "assets-manifest.json").read_text(encoding="utf-8"))
     try:
-        for name, expected in manifest["files"].items():
-            relative = PurePosixPath(name)
-            if relative.is_absolute() or ".." in relative.parts:
-                raise ValueError(f"Invalid manifest path: {name}")
-            path = (root / Path(*relative.parts)).resolve(strict=True)
-            if not path.is_relative_to(root):
-                raise ValueError(f"Asset path escapes root: {name}")
-            if path.stat().st_size != expected["bytes"]:
-                raise ValueError(f"Wrong asset size: {name}")
-            with path.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if digest != expected["sha256"]:
-                raise ValueError(f"Wrong asset checksum: {name}")
+        count = verify_assets(args.asset_root)
     except (OSError, ValueError) as error:
         print(f"ASSET_VERIFICATION_FAILED: {error}", file=sys.stderr)
         return 1
-    print(f"Verified {len(manifest['files'])} model files for {manifest['engine_version']}.")
+    print(f"Verified {count} model files.")
     return 0
 
 
