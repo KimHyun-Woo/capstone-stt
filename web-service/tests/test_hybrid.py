@@ -134,6 +134,24 @@ def test_bad_request_and_bad_body_do_not_retry():
     assert client.transcribe(b"wav").error.code == "PROVIDER_RESPONSE_INVALID" and len(calls) == 1
 
 
+def test_timing_quirks_do_not_fail_the_clip():
+    body = {
+        "result": "COMPLETED",
+        "segments": [
+            {"start": 100, "end": 100, "text": "가"},  # zero length
+            {"start": 1.5, "end": 2.0, "text": "나"},  # float times
+        ],
+    }
+    client, _ = client_with([(200, body)])
+    assert client.transcribe(b"wav").text == "가 나"
+
+
+def test_failed_result_reports_clova_status_words():
+    client, _ = client_with([(200, {"result": "FAILED", "message": "Invalid audio"})])
+    error = client.transcribe(b"wav").error
+    assert "FAILED" in error.message and "Invalid audio" in error.message
+
+
 def test_empty_recognition_is_empty_text_not_error():
     client, _ = client_with([(200, {"result": "COMPLETED", "segments": []})])
     result = client.transcribe(b"wav")

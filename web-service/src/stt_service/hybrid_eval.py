@@ -131,6 +131,18 @@ def ensure_clova(rec: Recording, wav: Path, client: ClovaClient, cache: Path) ->
         if s.segment_id in done:
             continue
         result = client.transcribe(cut_wav(wav, s.start_ms, s.end_ms))  # ClovaStopped propagates
+        if result.error is not None and result.error.code == "PROVIDER_RESPONSE_INVALID":
+            # CLOVA answered but did not finish this clip: count it, keep local text, go on.
+            print(
+                f"  {rec.id} 구간 {s.segment_id}: {result.error.message} → 로컬 글자 유지",
+                flush=True,
+            )
+            failed = cache.with_name("clova_failed.json")
+            ids = json.loads(failed.read_text(encoding="utf-8")) if failed.exists() else []
+            _write(failed, sorted(set(ids) | {s.segment_id}))
+            done[s.segment_id] = ""
+            _write(cache, done)
+            continue
         if result.error is not None:
             raise SystemExit(
                 f"{rec.id} 구간 {s.segment_id} CLOVA 실패: {result.error.code}. "

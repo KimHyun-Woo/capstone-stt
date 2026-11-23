@@ -15,11 +15,32 @@ from pathlib import Path
 
 import httpx
 
-from stt_service.adapters.provider_probe import normalize_clova
 from stt_service.domain.models import ErrorInfo, ServiceError
 
 SAMPLE_RATE = 16_000
 MAX_RESPONSE_BYTES = 1_048_576
+
+
+def _clip_text(body: dict) -> str:
+    """Text of one clip. Only "result" and text are needed; segment times are not used here.
+
+    The strict normalize_clova (start/end checks) stopped real runs on harmless
+    timing quirks, so a clip only fails when CLOVA itself did not complete.
+    The error keeps CLOVA's own result/message status words, never transcript text.
+    """
+    result = body.get("result")
+    if result != "COMPLETED":
+        message = str(body.get("message", ""))[:80]
+        raise ValueError(f"CLOVA 인식 미완료 (result={result!r}, message={message!r})")
+    pieces = body.get("segments") or []
+    if not isinstance(pieces, list):
+        raise ValueError("CLOVA segments가 목록이 아닙니다.")
+    text = " ".join(
+        p["text"].strip() for p in pieces if isinstance(p, dict) and isinstance(p.get("text"), str)
+    ).strip()
+    if not text and isinstance(body.get("text"), str):
+        text = body["text"].strip()
+    return text
 
 
 class ClovaStopped(Exception):
@@ -133,19 +154,18 @@ class ClovaClient:
             )
         try:
             body = response.json()
-            if not isinstance(body, dict):
-                raise ValueError()
-            pieces = normalize_clova(body)
-        except (ValueError, ServiceError):
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
             return (
                 None,
-                _error("PROVIDER_RESPONSE_INVALID", "CLOVA 응답 형식이 다릅니다.", False),
+                _error("PROVIDER_RESPONSE_INVALID", "CLOVA 응답이 JSON이 아닙니다.", False),
                 status,
             )
-        text = " ".join(p["text"].strip() for p in pieces if p["text"].strip())
-        if not text and isinstance(body.get("text"), str):
-            text = body["text"].strip()
-        return text, None, status
+        try:
+            return _clip_text(body), None, status
+        except ValueError as reason:
+            return None, _error("PROVIDER_RESPONSE_INVALID", str(reason), False), status
 
     def transcribe(self, clip: bytes) -> ClipResult:
         """Send one clip; retry once on a temporary error."""
