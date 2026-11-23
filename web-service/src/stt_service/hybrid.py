@@ -4,13 +4,13 @@ Runs outside the web worker so the service's result contract stays untouched.
 
     uv run python -m stt_service.hybrid ^
         --audio recording.wav ^
-        --segments job-segments.json ^
+        --transcript 서우결과.json ^
         --clova var\\clova.json ^
-        --budget 0.5 --scorer nll ^
+        --budget 0.5 ^
         --out hybrid-result.json
 
---segments: the JSON from GET /api/jobs/{job_id}/segments (or any JSON with a
-"segments" list in the service's Segment format).
+--transcript: 서우 speech2text-v2 result JSON (default scorer nll_word, word-level NLL).
+--segments: instead, the JSON from GET /api/jobs/{job_id}/segments (default scorer nll).
 --clova: JSON file with "invoke_url" and "key" (or set CLOVA_INVOKE_URL /
 CLOVA_SECRET_KEY). The key is never printed or written to the output.
 """
@@ -22,13 +22,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from stt_service.adapters.engines.clova import ClipResult, ClovaClient, ClovaStopped, cut_wav
+from stt_service.adapters.transcript_v2 import load_v2
 from stt_service.domain.models import mock_allowed_units
 from stt_service.domain.results import Segment
-from stt_service.domain.selection import SelectionConfig, billable_units, select_segments
+from stt_service.domain.selection import (
+    SCORERS,
+    SelectionConfig,
+    WordScore,
+    billable_units,
+    select_segments,
+)
 
 WON_PER_UNIT = 5  # CLOVA: 15초당 5원 (VAT 별도)
 
@@ -39,6 +46,7 @@ def run_hybrid(
     budget_ratio: float,
     config: SelectionConfig,
     send: Callable[[int, int], ClipResult],
+    words: Mapping[str, Sequence[WordScore]] | None = None,
 ) -> dict:
     """Pure merge logic. `send(start_ms, end_ms)` returns the CLOVA result for that clip.
 
@@ -46,7 +54,7 @@ def run_hybrid(
     error, ends the job as failed; results so far are kept and returned.
     """
     budget_units = mock_allowed_units(duration_ms, budget_ratio)
-    chosen = select_segments(segments, budget_units, config)
+    chosen = select_segments(segments, budget_units, config, words)
     texts = {s.segment_id: s.local_text for s in segments}
     sources = {s.segment_id: "local" for s in segments}
     windows, failure = [], None
@@ -144,10 +152,14 @@ def _duration_ms(path: Path) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="고르기 → CLOVA → 병합 한 바퀴")
     parser.add_argument("--audio", type=Path, required=True)
-    parser.add_argument("--segments", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--transcript", type=Path, help="서우 speech2text-v2 결과 JSON")
+    source.add_argument("--segments", type=Path, help="웹 GET /api/jobs/{id}/segments 결과 JSON")
     parser.add_argument("--clova", type=Path)
     parser.add_argument("--budget", type=float, default=0.5)
-    parser.add_argument("--scorer", choices=["nll", "nll_llm"], default="nll")
+    parser.add_argument(
+        "--scorer", choices=sorted(SCORERS), help="기본: --transcript면 nll_word, --segments면 nll"
+    )
     parser.add_argument("--selector", choices=["segment_top"], default="segment_top")
     parser.add_argument("--llm-weight", type=float, default=3.0)
     parser.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
@@ -157,9 +169,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.out.exists():
         sys.exit(f"출력 파일이 이미 있습니다: {args.out}")
 
-    payload = json.loads(args.segments.read_text(encoding="utf-8"))
-    segments = [Segment.model_validate(s) for s in payload["segments"]]
-    config = SelectionConfig(scorer=args.scorer, selector=args.selector, llm_weight=args.llm_weight)
+    if args.transcript:
+        segments, words = load_v2(json.loads(args.transcript.read_text(encoding="utf-8")))
+        scorer = args.scorer or "nll_word"
+    else:
+        payload = json.loads(args.segments.read_text(encoding="utf-8"))
+        segments, words = [Segment.model_validate(s) for s in payload["segments"]], None
+        scorer = args.scorer or "nll"
+    config = SelectionConfig(scorer=scorer, selector=args.selector, llm_weight=args.llm_weight)
     with tempfile.TemporaryDirectory(prefix="hybrid-") as folder:
         wav = _normalize(args.audio, Path(folder), args.ffmpeg)
         duration = _duration_ms(wav)
@@ -174,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             def send(start, end):
                 return client.transcribe(cut_wav(wav, start, end))
 
-        report = run_hybrid(segments, duration, args.budget, config, send)
+        report = run_hybrid(segments, duration, args.budget, config, send, words)
     report["dry_run"] = args.dry_run
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     b, c = report["budget"], report["cost"]

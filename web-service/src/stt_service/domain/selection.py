@@ -10,7 +10,7 @@ config name. Nothing else in the pipeline needs to change.
 """
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -20,7 +20,7 @@ from .results import Segment
 
 UNIT_MS = 15_000  # CLOVA bills in 15-second units.
 
-ScorerName = Literal["nll", "nll_llm"]
+ScorerName = Literal["nll", "nll_llm", "nll_word", "nll_word_llm"]
 SelectorName = Literal["segment_top"]
 
 
@@ -54,8 +54,20 @@ def billable_units(duration_ms: int) -> int:
 # ---------- scorers ----------
 
 
+@dataclass(frozen=True)
+class WordScore:
+    """One word-level unit from the local STT (서우 v2 output: words[].text, words[].nll)."""
+
+    text: str
+    nll: float
+
+
 def _char_count(text: str) -> int:
     return sum(1 for ch in text if not ch.isspace())
+
+
+def _uncertainty(nll: float) -> float:
+    return 1.0 - math.exp(-max(0.0, nll))
 
 
 def _nll_term(segment: Segment) -> float:
@@ -63,7 +75,30 @@ def _nll_term(segment: Segment) -> float:
     c = segment.confidence
     if c is None or c.kind != "whisper_mean_token_nll":
         return 0.0
-    return 1.0 - math.exp(-max(0.0, c.value))
+    return _uncertainty(c.value)
+
+
+def _char_uncertainty(segment: Segment, words: Sequence[WordScore] | None) -> list[float]:
+    """Uncertainty per character of local_text.
+
+    With words: each word's own NLL, matched to local_text in order (words are
+    joined with spaces). Without words, or if they do not line up with the text:
+    the segment's mean NLL for every character.
+    """
+    text = segment.local_text
+    if words:
+        values, cursor = [0.0] * len(text), 0
+        for word in words:
+            at = text.find(word.text, cursor)
+            if at < 0:
+                break
+            u = _uncertainty(word.nll)
+            for i in range(at, at + len(word.text)):
+                values[i] = u
+            cursor = at + len(word.text)
+        else:
+            return values
+    return [_nll_term(segment)] * len(text)
 
 
 def _llm_char_risk(segment: Segment) -> list[float] | None:
@@ -80,30 +115,51 @@ def _llm_char_risk(segment: Segment) -> list[float] | None:
     return risk
 
 
-def score_nll(segment: Segment, config: SelectionConfig) -> ScoredSegment:
-    score = _char_count(segment.local_text) * _nll_term(segment)
-    return ScoredSegment(segment.segment_id, segment.start_ms, segment.end_ms, score, False)
-
-
-def score_nll_llm(segment: Segment, config: SelectionConfig) -> ScoredSegment:
-    """Σ over non-space chars of (1 - exp(-NLL)) + λ × risk.
+def _score(segment, config, words, *, use_llm: bool) -> ScoredSegment:
+    """Σ over non-space chars of (1 - exp(-NLL)) [+ λ × LLM risk].
 
     Same shape as the experiment (Σ chars × (1-exp(-NLL) + λ × risk/3)), with the
-    service's 0~1 risk standing in for risk/3. Falls back to NLL only when the
-    segment has no LLM assessment (e.g. the LLM failed).
+    service's 0~1 risk standing in for risk/3. Without an LLM assessment (e.g. the
+    LLM failed) the LLM term is simply left out.
     """
-    risk = _llm_char_risk(segment)
+    u = _char_uncertainty(segment, words)
+    risk = _llm_char_risk(segment) if use_llm else None
     if risk is None:
-        return score_nll(segment, config)
-    u = _nll_term(segment)
+        risk = [0.0] * len(u)
     score = sum(
-        u + config.llm_weight * r for ch, r in zip(segment.local_text, risk) if not ch.isspace()
+        ui + config.llm_weight * ri
+        for ch, ui, ri in zip(segment.local_text, u, risk)
+        if not ch.isspace()
     )
-    return ScoredSegment(segment.segment_id, segment.start_ms, segment.end_ms, score, True)
+    used = use_llm and segment.llm_assessment is not None
+    return ScoredSegment(segment.segment_id, segment.start_ms, segment.end_ms, score, used)
 
 
-Scorer = Callable[[Segment, SelectionConfig], ScoredSegment]
-SCORERS: dict[str, Scorer] = {"nll": score_nll, "nll_llm": score_nll_llm}
+def score_nll(segment: Segment, config: SelectionConfig, words=None) -> ScoredSegment:
+    """Segment mean NLL only (web service v1 output has no word NLL)."""
+    return _score(segment, config, None, use_llm=False)
+
+
+def score_nll_llm(segment: Segment, config: SelectionConfig, words=None) -> ScoredSegment:
+    return _score(segment, config, None, use_llm=True)
+
+
+def score_nll_word(segment: Segment, config: SelectionConfig, words=None) -> ScoredSegment:
+    """Each word's own NLL (서우 v2 output); falls back to segment mean without words."""
+    return _score(segment, config, words, use_llm=False)
+
+
+def score_nll_word_llm(segment: Segment, config: SelectionConfig, words=None) -> ScoredSegment:
+    return _score(segment, config, words, use_llm=True)
+
+
+Scorer = Callable[..., ScoredSegment]
+SCORERS: dict[str, Scorer] = {
+    "nll": score_nll,
+    "nll_llm": score_nll_llm,
+    "nll_word": score_nll_word,
+    "nll_word_llm": score_nll_word_llm,
+}
 
 
 # ---------- selectors ----------
@@ -129,11 +185,19 @@ SELECTORS: dict[str, Selector] = {"segment_top": select_segment_top}
 
 
 def select_segments(
-    segments: Sequence[Segment], budget_units: int, config: SelectionConfig | None = None
+    segments: Sequence[Segment],
+    budget_units: int,
+    config: SelectionConfig | None = None,
+    words: Mapping[str, Sequence[WordScore]] | None = None,
 ) -> list[ScoredSegment]:
-    """Score every segment, then pick the ones to re-transcribe within budget_units."""
+    """Score every segment, then pick the ones to re-transcribe within budget_units.
+
+    words: optional word-level NLL per segment_id (used by the nll_word scorers).
+    """
     config = config or SelectionConfig()
     if budget_units <= 0 or not segments:
         return []
     scorer, selector = SCORERS[config.scorer], SELECTORS[config.selector]
-    return selector([scorer(s, config) for s in segments], budget_units)
+    words = words or {}
+    scored = [scorer(s, config, words.get(s.segment_id)) for s in segments]
+    return selector(scored, budget_units)

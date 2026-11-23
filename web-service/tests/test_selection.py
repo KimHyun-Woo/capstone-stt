@@ -40,7 +40,7 @@ def seg(sid, start, end, text, nll=None, spans=None):
 
 
 def test_names_are_registered():
-    assert set(SCORERS) == {"nll", "nll_llm"}
+    assert set(SCORERS) == {"nll", "nll_llm", "nll_word", "nll_word_llm"}
     assert set(SELECTORS) == {"segment_top"}
     with pytest.raises(ValueError):
         SelectionConfig(scorer="unknown")
