@@ -338,7 +338,10 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
                 try:
                     clova = ensure_clova(rec, wav, client, clova_cache)
                 except ClovaStopped as stop:
-                    sys.exit(f"CLOVA 인증 문제로 멈춤: {stop.error.code}")
+                    sys.exit(
+                        f"CLOVA 멈춤 ({stop.error.code}): {stop.error.message} "
+                        "· 받은 구간은 저장돼 있어요."
+                    )
             elif clova_cache.exists():
                 clova = json.loads(clova_cache.read_text(encoding="utf-8"))
             else:

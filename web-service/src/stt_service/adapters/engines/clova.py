@@ -19,6 +19,7 @@ from stt_service.domain.models import ErrorInfo, ServiceError
 
 SAMPLE_RATE = 16_000
 MAX_RESPONSE_BYTES = 1_048_576
+QUOTA_WORDS = ("초과", "exceed", "quota", "limit")
 
 
 def _clip_text(body: dict) -> str:
@@ -161,6 +162,12 @@ class ClovaClient:
                 None,
                 _error("PROVIDER_RESPONSE_INVALID", "CLOVA 응답이 JSON이 아닙니다.", False),
                 status,
+            )
+        message = str(body.get("message", ""))
+        if body.get("result") == "FAILED" and any(w in message for w in QUOTA_WORDS):
+            # Every later clip would fail the same way (e.g. free recognition time used up).
+            raise ClovaStopped(
+                _error("PROVIDER_QUOTA_EXCEEDED", f"CLOVA 사용 한도: {message[:120]}", False)
             )
         try:
             return _clip_text(body), None, status
