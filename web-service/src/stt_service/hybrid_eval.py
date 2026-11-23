@@ -138,6 +138,8 @@ def ensure_clova(rec: Recording, wav: Path, client: ClovaClient, cache: Path) ->
             )
         done[s.segment_id] = result.text or ""
         _write(cache, done)
+        if len(done) % 10 == 0 or len(done) == len(rec.segments):
+            print(f"  {rec.id} CLOVA {len(done)}/{len(rec.segments)}", flush=True)
     return done
 
 
@@ -159,6 +161,7 @@ def ensure_llm(rec: Recording, variant: Mapping, gemini_path: Path, cache: Path,
         return json.loads(cache.read_text(encoding="utf-8"))
     from stt_service import hybrid_llm
 
+    print(f"  {rec.id} Gemini {variant['name']} 판별 중...", flush=True)
     overrides = {k: variant[k] for k in ("batch_size", "max_output_tokens") if k in variant}
     assessor = hybrid_llm.load_gemini(gemini_path, transport=transport, overrides=overrides)
     inputs = hybrid_llm.llm_inputs(rec.segments)
