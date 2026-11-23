@@ -89,6 +89,18 @@ def _rows(path):
         return list(csv.DictReader(f))
 
 
+def test_without_yes_only_prints_cost(tmp_path, capsys):
+    archive, audio, clova, gemini = _setup(tmp_path)
+    args = ["--zip", str(archive), "--audio-dir", str(audio), "--work", str(tmp_path / "w")]
+    code = main(
+        args + ["--clova", str(clova)], clova_factory=lambda *a: pytest.fail("CLOVA called")
+    )
+    assert code == 0
+    assert "약 10원" in capsys.readouterr().out  # 2 segments x 1 unit x 5원
+    with pytest.raises(SystemExit, match="gemini 파일이 없습니다"):
+        main(args + ["--gemini", str(tmp_path / "none.json")])
+
+
 def test_full_run_then_cached_rerun(tmp_path, capsys):
     archive, audio, clova, gemini = _setup(tmp_path)
     work = tmp_path / "work"
@@ -97,7 +109,7 @@ def test_full_run_then_cached_rerun(tmp_path, capsys):
     args += ["--lambdas", "0,3", "--budgets", "0.34"]
     FakeClova.calls = 0
     code = main(
-        args + ["--clova", str(clova), "--gemini", str(gemini)],
+        args + ["--clova", str(clova), "--gemini", str(gemini), "--yes"],
         gemini_transport=fake_gemini(spans),
         clova_factory=FakeClova,
     )

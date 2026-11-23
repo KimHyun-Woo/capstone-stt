@@ -250,7 +250,12 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
     p.add_argument("--budgets", default="0.1,0.2,0.3,0.5")
     p.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
     p.add_argument("--work", type=Path, required=True, help="캐시·결과 폴더")
+    p.add_argument("--yes", action="store_true", help="예상 비용 확인 후 실제 호출")
     args = p.parse_args(argv)
+    for option in ("clova", "gemini", "prompts"):
+        path = getattr(args, option)
+        if path is not None and not path.exists():
+            sys.exit(f"--{option} 파일이 없습니다: {path}")
     args.work.mkdir(parents=True, exist_ok=True)
     variants = (
         json.loads(args.prompts.read_text(encoding="utf-8")) if args.prompts else [{"name": "base"}]
@@ -274,6 +279,24 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
             label = json.loads(archive.read(f"label/{rid}.json").decode("utf-8-sig"))
             loaded[rid] = (stt, label["utterance"])
 
+    if (args.clova or args.gemini) and not args.yes:
+        units = 0
+        for rid in ids:
+            cache = args.work / rid / "clova.json"
+            done = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+            segments, _ = load_v2(loaded[rid][0])
+            units += sum(
+                billable_units(s.end_ms - s.start_ms) for s in segments if s.segment_id not in done
+            )
+        print("실제 호출 전 확인 (아직 아무것도 보내지 않았어요)")
+        if args.clova:
+            print(
+                f"  CLOVA 남은 {units}단위 × {WON_PER_UNIT}원 = 약 {units * WON_PER_UNIT}원 (VAT 별도)"
+            )
+        if args.gemini:
+            print(f"  Gemini 프롬프트 {len(variants)}개 × 파일 {len(ids)}개 (토큰은 끝나고 표로)")
+        print("진행하려면 같은 명령 끝에 --yes 를 붙여 다시 실행하세요.")
+        return 0
     client = None
     if args.clova:
         from stt_service.hybrid import _load_clova
