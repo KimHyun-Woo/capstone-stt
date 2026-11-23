@@ -36,6 +36,7 @@ from stt_service.domain.results import Segment
 from stt_service.domain.selection import SelectionConfig, billable_units, select_segments
 
 WON_PER_UNIT = 5
+AUDIO_SUFFIXES = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".mp4"}
 
 
 # ---------- accuracy ----------
@@ -195,7 +196,12 @@ def pick_ids(available: Sequence[str], count: int | None, ids: str | None) -> li
 def find_audio(root: Path, wanted: set[str]) -> dict[str, Path]:
     found = {}
     for path in root.rglob("*"):
-        if path.stem in wanted and path.is_file() and path.stem not in found:
+        if (
+            path.stem in wanted
+            and path.suffix.lower() in AUDIO_SUFFIXES
+            and path.stem not in found
+            and path.is_file()
+        ):
             found[path.stem] = path
     return found
 
@@ -251,7 +257,12 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
     with zipfile.ZipFile(args.zip) as archive:
         names = set(archive.namelist())
         stt_ids = sorted(n[4:-5] for n in names if n.startswith("stt/") and n.endswith(".json"))
-        ids = pick_ids(stt_ids, args.count, args.ids)
+        audio = find_audio(args.audio_dir, set(stt_ids))
+        if not audio:
+            sys.exit(f"{args.audio_dir}에서 전사 결과와 같은 번호의 음성을 찾지 못했습니다.")
+        # Only recordings whose audio is on this computer can go to CLOVA.
+        ids = pick_ids(sorted(audio), args.count, args.ids)
+        print(f"음성 있는 전사 {len(audio)}개 중 {len(ids)}개 시험: {', '.join(ids)}")
         loaded = {}
         for rid in ids:
             if f"label/{rid}.json" not in names:
@@ -260,7 +271,6 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
             label = json.loads(archive.read(f"label/{rid}.json").decode("utf-8-sig"))
             loaded[rid] = (stt, label["utterance"])
 
-    audio = find_audio(args.audio_dir, set(ids))
     client = None
     if args.clova:
         from stt_service.hybrid import _load_clova
