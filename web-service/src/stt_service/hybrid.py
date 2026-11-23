@@ -13,6 +13,10 @@ Runs outside the web worker so the service's result contract stays untouched.
 --segments: instead, the JSON from GET /api/jobs/{job_id}/segments (default scorer nll).
 --clova: JSON file with "invoke_url" and "key" (or set CLOVA_INVOKE_URL /
 CLOVA_SECRET_KEY). The key is never printed or written to the output.
+--gemini: Vertex config JSON (same as var/vertex.json) -> Gemini risk spans,
+default scorer becomes nll_word_llm / nll_llm. The spans are saved in the report.
+--llm-from: reuse the "llm" block of an earlier report (no Gemini call), handy
+for trying other --llm-weight / --budget values on the same file.
 """
 
 import argparse
@@ -27,7 +31,7 @@ from pathlib import Path
 
 from stt_service.adapters.engines.clova import ClipResult, ClovaClient, ClovaStopped, cut_wav
 from stt_service.adapters.transcript_v2 import load_v2
-from stt_service.domain.models import mock_allowed_units
+from stt_service.domain.models import ServiceError, mock_allowed_units
 from stt_service.domain.results import Segment
 from stt_service.domain.selection import (
     SCORERS,
@@ -156,9 +160,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     source.add_argument("--transcript", type=Path, help="서우 speech2text-v2 결과 JSON")
     source.add_argument("--segments", type=Path, help="웹 GET /api/jobs/{id}/segments 결과 JSON")
     parser.add_argument("--clova", type=Path)
+    llm = parser.add_mutually_exclusive_group()
+    llm.add_argument("--gemini", type=Path, help="Vertex Gemini 설정 JSON (위험 위치 판별)")
+    llm.add_argument("--llm-from", type=Path, help="이전 결과 JSON의 LLM 판별 재사용")
     parser.add_argument("--budget", type=float, default=0.5)
     parser.add_argument(
-        "--scorer", choices=sorted(SCORERS), help="기본: --transcript면 nll_word, --segments면 nll"
+        "--scorer",
+        choices=sorted(SCORERS),
+        help="기본: --transcript면 nll_word, --segments면 nll (LLM 있으면 뒤에 _llm)",
     )
     parser.add_argument("--selector", choices=["segment_top"], default="segment_top")
     parser.add_argument("--llm-weight", type=float, default=3.0)
@@ -171,11 +180,29 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.transcript:
         segments, words = load_v2(json.loads(args.transcript.read_text(encoding="utf-8")))
-        scorer = args.scorer or "nll_word"
+        scorer = "nll_word"
     else:
         payload = json.loads(args.segments.read_text(encoding="utf-8"))
         segments, words = [Segment.model_validate(s) for s in payload["segments"]], None
-        scorer = args.scorer or "nll"
+        scorer = "nll"
+    llm_block = None
+    if args.gemini or args.llm_from:
+        from stt_service import hybrid_llm
+
+        if args.gemini:
+            try:
+                llm_block = hybrid_llm.assess(hybrid_llm.load_gemini(args.gemini), segments)
+            except ServiceError as exc:
+                sys.exit(
+                    f"Gemini 판별 실패 ({exc.info.code}): {exc.info.message} · CLOVA 호출 안 함"
+                )
+        else:
+            llm_block = json.loads(args.llm_from.read_text(encoding="utf-8")).get("llm")
+            if not llm_block:
+                sys.exit(f"{args.llm_from}에 llm 판별 결과가 없습니다.")
+        segments = hybrid_llm.attach(segments, llm_block["assessments"])
+        scorer += "_llm"
+    scorer = args.scorer or scorer
     config = SelectionConfig(scorer=scorer, selector=args.selector, llm_weight=args.llm_weight)
     with tempfile.TemporaryDirectory(prefix="hybrid-") as folder:
         wav = _normalize(args.audio, Path(folder), args.ffmpeg)
@@ -193,6 +220,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         report = run_hybrid(segments, duration, args.budget, config, send, words)
     report["dry_run"] = args.dry_run
+    report["llm"] = llm_block
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     b, c = report["budget"], report["cost"]
     print(
