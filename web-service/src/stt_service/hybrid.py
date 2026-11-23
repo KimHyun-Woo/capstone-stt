@@ -171,6 +171,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--selector", choices=["segment_top"], default="segment_top")
     parser.add_argument("--llm-weight", type=float, default=3.0)
+    parser.add_argument(
+        "--llm-max-output-tokens", type=int, help="Gemini 출력 토큰 상한 덮어쓰기 (생각 토큰 포함)"
+    )
     parser.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
     parser.add_argument("--dry-run", action="store_true", help="CLOVA 호출 없이 고른 구간만 출력")
     parser.add_argument("--out", type=Path, required=True)
@@ -190,12 +193,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         from stt_service import hybrid_llm
 
         if args.gemini:
+            overrides = {}
+            if args.llm_max_output_tokens:
+                overrides["max_output_tokens"] = args.llm_max_output_tokens
             try:
-                llm_block = hybrid_llm.assess(hybrid_llm.load_gemini(args.gemini), segments)
+                assessor = hybrid_llm.load_gemini(args.gemini, overrides=overrides)
+                llm_block = hybrid_llm.assess(assessor, segments)
             except ServiceError as exc:
+                usage = getattr(exc, "usage", None) or {}
+                requests = [
+                    {
+                        k: r.get(k)
+                        for k in (
+                            "state",
+                            "http_status",
+                            "output_tokens",
+                            "thoughts_tokens",
+                            "total_tokens",
+                        )
+                    }
+                    for r in usage.get("requests", [])
+                ]
                 sys.exit(
-                    f"Gemini 판별 실패 ({exc.info.code}): {exc.info.message} · CLOVA 호출 안 함"
+                    f"Gemini 판별 실패 ({exc.info.code}): {exc.info.message}\n"
+                    f"  원인: {hybrid_llm.explain(exc) or '-'}\n"
+                    f"  요청 {len(requests)}개, 마지막: {requests[-1] if requests else '-'}\n"
+                    "  CLOVA 호출 안 함"
                 )
+            if llm_block.get("repairs"):
+                print(f"Gemini 답 일부 보정: {llm_block['repairs']}")
         else:
             llm_block = json.loads(args.llm_from.read_text(encoding="utf-8")).get("llm")
             if not llm_block:
