@@ -97,9 +97,7 @@ def score_nll_llm(segment: Segment, config: SelectionConfig) -> ScoredSegment:
         return score_nll(segment, config)
     u = _nll_term(segment)
     score = sum(
-        u + config.llm_weight * r
-        for ch, r in zip(segment.local_text, risk)
-        if not ch.isspace()
+        u + config.llm_weight * r for ch, r in zip(segment.local_text, risk) if not ch.isspace()
     )
     return ScoredSegment(segment.segment_id, segment.start_ms, segment.end_ms, score, True)
 
