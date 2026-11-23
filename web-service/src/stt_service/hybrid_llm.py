@@ -32,10 +32,10 @@ def llm_inputs(segments: Sequence[Segment]) -> list[dict]:
     ]
 
 
-def load_gemini(path: Path, *, transport=None) -> VertexRiskAssessor:
+def load_gemini(path: Path, *, transport=None, overrides=None) -> VertexRiskAssessor:
     data = json.loads(path.read_text(encoding="utf-8"))
     key = data.pop("api_key", None) or os.environ.get("GEMINI_API_KEY")
-    config = VertexRiskConfig.model_validate(data)
+    config = VertexRiskConfig.model_validate(data | dict(overrides or {}))
     headers = None
     if config.auth_mode == "api_key":
         if not key:
@@ -46,13 +46,23 @@ def load_gemini(path: Path, *, transport=None) -> VertexRiskAssessor:
 
 def assess(assessor: VertexRiskAssessor, segments: Sequence[Segment]) -> dict:
     """Call Gemini once per batch. Returns the report's "llm" block."""
-    evaluation = assessor.assess(uuid4(), llm_inputs(segments))
-    usage = evaluation.run.external_usage
+    return assess_inputs(assessor, llm_inputs(segments))
+
+
+def assess_inputs(assessor: VertexRiskAssessor, inputs: list[dict]) -> dict:
+    evaluation = assessor.assess(uuid4(), inputs)
+    requests = evaluation.run.external_usage.requests if evaluation.run.external_usage else []
+
+    def total(field):
+        return sum(getattr(r, field) or 0 for r in requests)
+
     return {
         "provider": "vertex_gemini",
         "model": evaluation.run.model,
         "request_count": evaluation.run.request_count,
-        "total_tokens": sum(r.total_tokens or 0 for r in usage.requests) if usage else None,
+        "prompt_tokens": total("prompt_tokens"),
+        "output_tokens": total("output_tokens"),
+        "total_tokens": total("total_tokens"),
         "assessments": [a.model_dump(mode="json") for a in evaluation.response.assessments],
     }
 

@@ -1,0 +1,429 @@
+"""Find good λ / budget / Gemini prompt values on 서우's results + AI Hub answer labels.
+
+Expensive calls happen once and are cached in --work:
+  1. Gemini, once per prompt variant per file  -> work/<id>/llm_<variant>.json (spans + tokens)
+  2. CLOVA, once per segment per file           -> work/<id>/clova.json (resumes if stopped)
+Then every (variant, λ, budget) combination is computed offline for free.
+
+    .venv\\Scripts\\python -m stt_service.hybrid_eval ^
+        --zip "...\\stt처리샘플500.zip" --audio-dir C:\\aihub\\71314\\Validation\\01.원천데이터 ^
+        --count 10 --clova var\\clova.json --gemini var\\vertex.json ^
+        --prompts hybrid-prompts.example.json --work var\\eval
+
+Accuracy = character error rate (CER) against the label's utterance "form" text,
+spaces and punctuation ignored. Each answer utterance is given to the segment its
+middle falls in, so every combination is scored on the same split.
+Outputs (numbers only, no transcript text): work/summary.csv, work/per_file.csv,
+work/gemini_tokens.csv.
+"""
+
+import argparse
+import csv
+import json
+import shutil
+import sys
+import tempfile
+import zipfile
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+
+from stt_service.adapters.engines.clova import ClovaClient, ClovaStopped, cut_wav
+from stt_service.adapters.transcript_v2 import load_v2
+from stt_service.domain.models import ServiceError, mock_allowed_units
+from stt_service.domain.results import Segment
+from stt_service.domain.selection import SelectionConfig, billable_units, select_segments
+
+WON_PER_UNIT = 5
+
+
+# ---------- accuracy ----------
+
+
+def normalize(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def edit_distance(a: str, b: str) -> int:
+    if len(a) < len(b):
+        a, b = b, a
+    previous = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        current = [i]
+        for j, y in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (x != y)))
+        previous = current
+    return previous[-1]
+
+
+def references_by_segment(utterances: Sequence[Mapping], segments: Sequence[Segment]) -> dict:
+    """Give each answer utterance to the segment whose time slot holds its middle.
+
+    Slot borders are halfway between neighbouring segments, so audio no segment
+    covers still counts (as deletions) against the nearest one.
+    """
+    if not segments:
+        return {}
+    borders = [
+        (segments[i].end_ms + segments[i + 1].start_ms) / 2 for i in range(len(segments) - 1)
+    ]
+    chunks = defaultdict(list)
+    for item in utterances:
+        middle = (float(item["start"]) + float(item["end"])) * 500  # seconds -> ms, halved
+        index = sum(middle >= b for b in borders)
+        chunks[segments[index].segment_id].append(item.get("form") or "")
+    return {s.segment_id: normalize("".join(chunks[s.segment_id])) for s in segments}
+
+
+# ---------- one file ----------
+
+
+class Recording:
+    def __init__(self, rid, segments, words, references, duration_ms):
+        self.id, self.segments, self.words = rid, segments, words
+        self.references, self.duration_ms = references, duration_ms
+        self.ref_chars = sum(len(r) for r in references.values())
+        self.local_edits = {
+            s.segment_id: edit_distance(normalize(s.local_text), references[s.segment_id])
+            for s in segments
+        }
+
+    def clova_edits(self, clova: Mapping[str, str]) -> dict:
+        return {
+            sid: edit_distance(normalize(text), self.references[sid])
+            for sid, text in clova.items()
+            if text
+        }
+
+
+def combination(rec: Recording, clova_edits, assessments, scorer, weight, budget) -> dict:
+    segments = rec.segments
+    if assessments is not None:
+        from stt_service import hybrid_llm
+
+        segments = hybrid_llm.attach(segments, assessments)
+    units = mock_allowed_units(rec.duration_ms, budget)
+    config = SelectionConfig(scorer=scorer, llm_weight=weight)
+    chosen = select_segments(segments, units, config, rec.words)
+    picked = {c.segment_id for c in chosen}
+    edits = sum(
+        clova_edits.get(sid, rec.local_edits[sid]) if sid in picked else rec.local_edits[sid]
+        for sid in rec.local_edits
+    )
+    sent = sum(c.units for c in chosen)
+    return {"edits": edits, "sent_units": sent, "chosen": len(chosen)}
+
+
+# ---------- cached expensive calls ----------
+
+
+def _write(path: Path, data) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def ensure_clova(rec: Recording, wav: Path, client: ClovaClient, cache: Path) -> dict:
+    done = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+    for s in rec.segments:
+        if s.segment_id in done:
+            continue
+        result = client.transcribe(cut_wav(wav, s.start_ms, s.end_ms))  # ClovaStopped propagates
+        if result.error is not None:
+            raise SystemExit(
+                f"{rec.id} 구간 {s.segment_id} CLOVA 실패: {result.error.code}. "
+                "저장된 구간은 남아 있어요. 다시 실행하면 이어서 해요."
+            )
+        done[s.segment_id] = result.text or ""
+        _write(cache, done)
+    return done
+
+
+@contextmanager
+def _system_prompt(text: str | None):
+    from stt_service.adapters.engines import vertex
+
+    original = vertex.SYSTEM_PROMPT
+    if text:
+        vertex.SYSTEM_PROMPT = text
+    try:
+        yield
+    finally:
+        vertex.SYSTEM_PROMPT = original
+
+
+def ensure_llm(rec: Recording, variant: Mapping, gemini_path: Path, cache: Path, transport=None):
+    if cache.exists():
+        return json.loads(cache.read_text(encoding="utf-8"))
+    from stt_service import hybrid_llm
+
+    overrides = {k: variant[k] for k in ("batch_size", "max_output_tokens") if k in variant}
+    assessor = hybrid_llm.load_gemini(gemini_path, transport=transport, overrides=overrides)
+    inputs = hybrid_llm.llm_inputs(rec.segments)
+    if not variant.get("context", True):
+        inputs = [i | {"context_before": None, "context_after": None} for i in inputs]
+    if not variant.get("confidence", True):
+        inputs = [i | {"confidence": None} for i in inputs]
+    with _system_prompt(variant.get("system_prompt")):
+        block = hybrid_llm.assess_inputs(assessor, inputs)
+    _write(cache, block)
+    return block
+
+
+# ---------- inputs ----------
+
+
+def pick_ids(available: Sequence[str], count: int | None, ids: str | None) -> list[str]:
+    if ids:
+        wanted = [i.strip() for i in ids.split(",") if i.strip()]
+        missing = [i for i in wanted if i not in available]
+        if missing:
+            sys.exit(f"전사 결과에 없는 번호: {missing}")
+        return wanted
+    by_topic = defaultdict(list)
+    for rid in sorted(available):
+        by_topic[rid[0]].append(rid)
+    order = []
+    while len(order) < min(count or 10, len(available)):
+        for topic in sorted(by_topic):  # round-robin so topics are mixed
+            if by_topic[topic] and len(order) < (count or 10):
+                order.append(by_topic[topic].pop(0))
+    return order
+
+
+def find_audio(root: Path, wanted: set[str]) -> dict[str, Path]:
+    found = {}
+    for path in root.rglob("*"):
+        if path.stem in wanted and path.is_file() and path.stem not in found:
+            found[path.stem] = path
+    return found
+
+
+def wav_16k(audio: Path, folder: Path, ffmpeg: str) -> Path:
+    import wave
+
+    try:
+        with wave.open(str(audio), "rb") as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2):
+                return audio
+    except (wave.Error, EOFError):
+        pass
+    from stt_service.hybrid import _normalize
+
+    return _normalize(audio, folder, ffmpeg)
+
+
+def wav_ms(path: Path) -> int:
+    import wave
+
+    with wave.open(str(path), "rb") as w:
+        return w.getnframes() * 1000 // w.getframerate()
+
+
+def _floats(text: str) -> list[float]:
+    return [float(x) for x in text.split(",") if x.strip()]
+
+
+# ---------- main ----------
+
+
+def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_factory=None) -> int:
+    p = argparse.ArgumentParser(description="λ·예산·프롬프트 적정값 시험")
+    p.add_argument("--zip", type=Path, required=True, help="stt/ 와 label/ 이 든 zip")
+    p.add_argument("--audio-dir", type=Path, required=True, help="원본 음성 폴더 (하위 폴더 포함)")
+    p.add_argument("--count", type=int, default=10)
+    p.add_argument("--ids", help="쉼표로 번호 지정 (예: A221611,C221236)")
+    p.add_argument("--clova", type=Path, help="없으면 CLOVA 없이 저장된 결과만 사용")
+    p.add_argument("--gemini", type=Path, help="Vertex 설정 JSON. 없으면 LLM 없는 결과만")
+    p.add_argument("--prompts", type=Path, help="프롬프트 버전 목록 JSON")
+    p.add_argument("--lambdas", default="0,1,2,3,4,6")
+    p.add_argument("--budgets", default="0.1,0.2,0.3,0.5")
+    p.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
+    p.add_argument("--work", type=Path, required=True, help="캐시·결과 폴더")
+    args = p.parse_args(argv)
+    args.work.mkdir(parents=True, exist_ok=True)
+    variants = (
+        json.loads(args.prompts.read_text(encoding="utf-8")) if args.prompts else [{"name": "base"}]
+    )
+    lambdas, budgets = _floats(args.lambdas), _floats(args.budgets)
+
+    with zipfile.ZipFile(args.zip) as archive:
+        names = set(archive.namelist())
+        stt_ids = sorted(n[4:-5] for n in names if n.startswith("stt/") and n.endswith(".json"))
+        ids = pick_ids(stt_ids, args.count, args.ids)
+        loaded = {}
+        for rid in ids:
+            if f"label/{rid}.json" not in names:
+                sys.exit(f"{rid} 정답 라벨이 zip에 없습니다.")
+            stt = json.loads(archive.read(f"stt/{rid}.json").decode("utf-8-sig"))
+            label = json.loads(archive.read(f"label/{rid}.json").decode("utf-8-sig"))
+            loaded[rid] = (stt, label["utterance"])
+
+    audio = find_audio(args.audio_dir, set(ids))
+    client = None
+    if args.clova:
+        from stt_service.hybrid import _load_clova
+
+        url, key = _load_clova(args.clova)
+        client = (clova_factory or ClovaClient)(url, key)
+
+    per_file, token_rows = [], []
+    with tempfile.TemporaryDirectory(prefix="hybrid-eval-") as tmp:
+        for rid in ids:
+            folder = args.work / rid
+            folder.mkdir(exist_ok=True)
+            segments, words = load_v2(loaded[rid][0])
+            wav = None
+            if rid in audio:
+                wav = wav_16k(audio[rid], Path(tmp), args.ffmpeg)
+                duration = wav_ms(wav)
+            else:
+                duration = max((s.end_ms for s in segments), default=0)
+            refs = references_by_segment(loaded[rid][1], segments)
+            rec = Recording(rid, segments, words, refs, duration)
+
+            clova_cache = folder / "clova.json"
+            if client is not None:
+                if wav is None:
+                    sys.exit(f"{rid} 음성 파일을 {args.audio_dir}에서 찾지 못했습니다.")
+                try:
+                    clova = ensure_clova(rec, wav, client, clova_cache)
+                except ClovaStopped as stop:
+                    sys.exit(f"CLOVA 인증 문제로 멈춤: {stop.error.code}")
+            elif clova_cache.exists():
+                clova = json.loads(clova_cache.read_text(encoding="utf-8"))
+            else:
+                clova = {}
+            c_edits = rec.clova_edits(clova)
+            complete = all(s.segment_id in clova for s in segments)
+
+            llm = {}
+            for v in variants:
+                cache = folder / f"llm_{v['name']}.json"
+                if args.gemini or cache.exists():
+                    try:
+                        block = ensure_llm(rec, v, args.gemini, cache, gemini_transport)
+                    except ServiceError as exc:
+                        hint = (
+                            " → vertex.json의 max_requests_per_job을 늘려 주세요"
+                            if exc.info.code == "LLM_REQUEST_LIMIT"
+                            else ""
+                        )
+                        sys.exit(f"{rid} Gemini({v['name']}) 실패: {exc.info.code}{hint}")
+                    llm[v["name"]] = block
+                    token_rows.append(
+                        {
+                            "file": rid,
+                            "variant": v["name"],
+                            "requests": block.get("request_count"),
+                            "prompt_tokens": block.get("prompt_tokens"),
+                            "output_tokens": block.get("output_tokens"),
+                            "total_tokens": block.get("total_tokens"),
+                            "flagged_segments": sum(1 for a in block["assessments"] if a["spans"]),
+                            "segments": len(block["assessments"]),
+                        }
+                    )
+
+            base = {"file": rid, "ref_chars": rec.ref_chars, "clova_complete": complete}
+            local = sum(rec.local_edits.values())
+            cloud = sum(c_edits.get(sid, e) for sid, e in rec.local_edits.items())
+            all_units = sum(billable_units(s.end_ms - s.start_ms) for s in segments)
+            per_file.append(
+                base
+                | {
+                    "variant": "-",
+                    "lambda": "-",
+                    "budget": 0,
+                    "mode": "local_only",
+                    "edits": local,
+                    "sent_units": 0,
+                    "chosen": 0,
+                }
+            )
+            per_file.append(
+                base
+                | {
+                    "variant": "-",
+                    "lambda": "-",
+                    "budget": 1,
+                    "mode": "clova_all",
+                    "edits": cloud,
+                    "sent_units": all_units,
+                    "chosen": len(segments),
+                }
+            )
+            for budget in budgets:
+                row = combination(rec, c_edits, None, "nll_word", 0, budget)
+                per_file.append(
+                    base | {"variant": "-", "lambda": 0, "budget": budget, "mode": "nll_only"} | row
+                )
+                for name, block in llm.items():
+                    for weight in lambdas:
+                        row = combination(
+                            rec, c_edits, block["assessments"], "nll_word_llm", weight, budget
+                        )
+                        per_file.append(
+                            base
+                            | {
+                                "variant": name,
+                                "lambda": weight,
+                                "budget": budget,
+                                "mode": "nll_llm",
+                            }
+                            | row
+                        )
+
+    _save(args.work / "per_file.csv", per_file)
+    _save(args.work / "gemini_tokens.csv", token_rows)
+    summary = summarize(per_file)
+    _save(args.work / "summary.csv", summary)
+    best = sorted((r for r in summary if r["mode"] != "clova_all"), key=lambda r: r["cer"])[:5]
+    print(f"파일 {len(ids)}개 · 결과 {args.work / 'summary.csv'}")
+    for r in best:
+        print(
+            f"  CER {r['cer']:.4f} · {r['mode']} λ={r['lambda']} 예산={r['budget']} "
+            f"프롬프트={r['variant']} · 추정 {r['estimated_won']}원"
+        )
+    if any(not r["clova_complete"] for r in per_file):
+        print("주의: CLOVA 결과가 없는 구간이 있어 그 구간은 로컬 글자로 계산했어요.")
+    return 0
+
+
+def summarize(rows: Sequence[Mapping]) -> list[dict]:
+    groups = defaultdict(lambda: {"edits": 0, "ref_chars": 0, "sent_units": 0, "files": 0})
+    for r in rows:
+        key = (r["mode"], r["variant"], r["lambda"], r["budget"])
+        g = groups[key]
+        g["edits"] += r["edits"]
+        g["ref_chars"] += r["ref_chars"]
+        g["sent_units"] += r["sent_units"]
+        g["files"] += 1
+    out = []
+    for (mode, variant, weight, budget), g in groups.items():
+        out.append(
+            {
+                "mode": mode,
+                "variant": variant,
+                "lambda": weight,
+                "budget": budget,
+                "files": g["files"],
+                "cer": g["edits"] / g["ref_chars"] if g["ref_chars"] else 0.0,
+                "sent_units": g["sent_units"],
+                "estimated_won": WON_PER_UNIT * g["sent_units"],
+            }
+        )
+    return sorted(out, key=lambda r: (str(r["budget"]), r["cer"]))
+
+
+def _save(path: Path, rows: Sequence[Mapping]) -> None:
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        if not rows:
+            return
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
