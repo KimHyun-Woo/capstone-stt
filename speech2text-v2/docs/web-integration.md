@@ -2,6 +2,8 @@
 
 이 단계는 speech2text-v2 엔진을 추가하며 웹의 기존 v1 호출은 변경하지 않는다. 기준은 feature/web-service-mvp의 6a8280e다.
 
+출력 계약 v1.1은 엔진 JSON에 vad_regions를 추가한다. 현재 웹의 v2 리더는 추가 필드를 무시하므로 VAD 정보는 보존·노출하지 않는다. 이 계약 확장에서는 web-service의 리더·제공사·DB·HTTP·UI를 변경하지 않는다.
+
 ## 후속 연결 구조
 
 ```text

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from .contracts import Word, mean_nll, require, validate_chunks, validate_document, validate_stt_result
+from .contracts import Word, mean_nll, require, validate_chunks, validate_document, validate_spans, validate_stt_result
 from .runtime import RATE
 
 
@@ -71,7 +71,8 @@ def repair_words(words, tokens, length):
     return stack
 
 
-def merge_with_length(sample_count, chunks, results):
+def merge_with_length(sample_count, chunks, results, *, vad_regions):
+    validate_spans(vad_regions, sample_count)
     validate_chunks(chunks, sample_count)
     expected = [c.segment_id for c in chunks]
     actual = [r.segment_id for r in results]
@@ -91,11 +92,12 @@ def merge_with_length(sample_count, chunks, results):
         segments.append({"segment_id": chunk.segment_id,
                          "tokens": [{"token_id": t.token_id, "nll": t.nll} for t in result.tokens],
                          "words": words})
-    document = {"segments": segments}
+    document = {"vad_regions": [{"start_sec": span.start_sample / RATE, "end_sec": span.end_sample / RATE}
+                                for span in vad_regions], "segments": segments}
     validate_document(document, sample_count)
     return document
 
 
-def merge_results(wav_path, chunks, results):
+def merge_results(wav_path, chunks, results, *, vad_regions):
     from .audio import standard_sample_count
-    return merge_with_length(standard_sample_count(wav_path), chunks, results)
+    return merge_with_length(standard_sample_count(wav_path), chunks, results, vad_regions=vad_regions)

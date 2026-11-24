@@ -134,7 +134,15 @@ def validate_stt_result(result, chunk):
 
 def validate_document(document, sample_count: int):
     require(integer(sample_count) and sample_count > 0, "Final result requires nonempty decoded audio.")
-    require(type(document) is dict and set(document) == {"segments"}, "Invalid result object.")
+    require(type(document) is dict and set(document) == {"vad_regions", "segments"}, "Invalid result object.")
+    require(type(document["vad_regions"]) is list, "vad_regions must be an array.")
+    previous_vad_end = 0.0
+    for region in document["vad_regions"]:
+        require(type(region) is dict and set(region) == {"start_sec", "end_sec"}, "Invalid VAD region fields.")
+        a, b = region["start_sec"], region["end_sec"]
+        require(finite_number(a) and finite_number(b) and 0 <= a < b <= sample_count / RATE, "Invalid VAD timestamp.")
+        require(previous_vad_end <= a, "VAD regions overlap or are out of order.")
+        previous_vad_end = b
     require(type(document["segments"]) is list, "segments must be an array.")
     previous_id, previous_end = 0, 0.0
     for segment in document["segments"]:

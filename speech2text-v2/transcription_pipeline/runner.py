@@ -173,7 +173,7 @@ class PipelineSession:
                     self.stt = WhisperStt(settings, cancellation=cancellation, log=log)
                 results = transcribe_batches(wav_path, chunks, self.stt, settings, cancellation, log)
             cancellation.check()
-            document = merge_results(wav_path, chunks, results)
+            document = merge_results(wav_path, chunks, results, vad_regions=regions)
             workspace.publish(document, count, cancellation)
             log(f"SAVED: {output}")
         return output

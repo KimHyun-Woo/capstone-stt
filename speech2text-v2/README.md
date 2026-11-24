@@ -1,6 +1,6 @@
 # speech2text-v2
 
-한국어 음성 전사 엔진 `sttp-transcription 0.2.0rc1`이다. PyTorch CPU pyannote VAD, Whisper large-v3-turbo, 단어 중심 timestamp와 토큰 NLL을 제공한다. 파일 사이에서 모델을 유지하는 UTF-8 NDJSON 워커다.
+한국어 음성 전사 엔진 `sttp-transcription 0.2.0rc2`이다. PyTorch CPU pyannote VAD, Whisper large-v3-turbo, 단어 중심 timestamp와 토큰 NLL을 제공한다. 파일 사이에서 모델을 유지하는 UTF-8 NDJSON 워커다.
 
 이 디렉터리는 엔진을 독립 패키지로 추가하는 단계다. **web-service는 아직 기존 v1 실행체를 호출한다.** 웹 어댑터·설치 도구·결과 모델 전환은 [웹 연결 경계](docs/web-integration.md)에 정리했다. v1의 stdin envelope나 CLI 인자는 이 워커와 호환되지 않는다.
 
@@ -131,8 +131,11 @@ with WorkerClient() as worker:
 
 ## 결과
 
+출력 계약 v1.1은 최상위 vad_regions와 그 하위 start_sec/end_sec만 추가한다. 기존 segments와 요청·응답·오류·복구·저장 정책은 유지한다. 최상위 키를 엄격하게 검사하는 소비자는 갱신해야 하며 JSON에 schema_version은 추가하지 않는다.
+
 ```json
 {
+  "vad_regions": [{"start_sec": 0.1, "end_sec": 0.5}],
   "segments": [
     {
       "segment_id": 1,
@@ -145,7 +148,7 @@ with WorkerClient() as worker:
 }
 ```
 
-예시 token_id는 실제 토큰 매핑을 의미하지 않는다. 시간은 원본 오디오 기준이고 전역 비중첩이다. words 항목이 언어학적 한 단어임을 보장하지 않는다. NLL은 원래 전체 vocabulary 확률 기준이며 높을수록 불확실하다. 오류 확률이 아니다. 최종 JSON에 모델 메타데이터·성공/실패 상태는 넣지 않는다. [출력 계약](docs/transcription-output-contract.md)
+vad_regions는 VAD의 최종 검출 구간이며 청크 패딩·묶기 전 원본 시간이다. STT 제외 이후에도 보존하고, 음성 미검출이면 빈 배열이다. 단어 시간이 VAD 안에 있어야 한다는 조건은 없다. 예시 token_id는 실제 토큰 매핑을 의미하지 않는다. 시간은 원본 오디오 기준이고 전역 비중첩이다. words 항목이 언어학적 한 단어임을 보장하지 않는다. NLL은 원래 전체 vocabulary 확률 기준이며 높을수록 불확실하다. 오류 확률이 아니다. 최종 JSON에 모델 메타데이터·성공/실패 상태는 넣지 않는다. [출력 계약](docs/transcription-output-contract.md)
 
 ## 복구와 완전성
 

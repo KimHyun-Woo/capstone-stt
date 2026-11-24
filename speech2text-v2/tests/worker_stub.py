@@ -49,7 +49,7 @@ class StubSession:
         print("PYTHON_LOG: processing", flush=True)
         os.write(1, b"NATIVE_LOG: processing\n")
         with Workspace(output, self.log) as workspace:
-            workspace.publish({"segments": []}, 1, self.cancellation)
+            workspace.publish({"vad_regions": [], "segments": []}, 1, self.cancellation)
         if source.stem == "lost_ack":
             os._exit(17)  # Test the real commit/acknowledgement gap.
 

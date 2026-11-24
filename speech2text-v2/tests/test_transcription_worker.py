@@ -206,12 +206,20 @@ class SessionTests(OwnedDirectory):
         self.assertEqual((vad.calls, stt.calls), (3, 2))
         self.assertEqual(stt.closes, 0)
         self.assertFalse((self.directory / "failed.json").exists())
-        self.assertEqual(json.loads((self.directory / "silence.json").read_text()), {"segments": []})
+        self.assertEqual(json.loads((self.directory / "silence.json").read_text()), {"vad_regions": [], "segments": []})
         self.assertEqual((self.directory / "first.json").read_bytes(), (self.directory / "second.json").read_bytes())
         self.assertEqual(list(self.directory.glob(".stt-work-*")), [])
         self.session.close()
         self.session.close()
         self.assertEqual((vad.closes, stt.closes), (1, 1))
+
+    def test_output_keeps_vad_before_chunk_padding(self):
+        self.session.vad = SimpleNamespace(detect=lambda _: [Span(1, 2)])
+        self.execute(self.audio, "unpadded-vad.json")
+        result = json.loads((self.directory / "unpadded-vad.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["vad_regions"], [{"start_sec": 1 / 16000, "end_sec": 2 / 16000}])
+        self.assertEqual(result["segments"][0]["words"][0]["start_sec"], 0)
+        self.assertEqual(result["segments"][0]["words"][0]["end_sec"], 3 / 16000)
 
     def test_silence_and_preflight_errors_do_not_load_whisper(self):
         silence = self.directory / "silence.wav"
@@ -337,7 +345,7 @@ class WorkerProcessTests(OwnedDirectory):
         with WorkerClient(command=self.command, log=self.logs.append) as client:
             with self.assertRaisesRegex(WorkerConnectionError, "outcome is unknown"):
                 client.transcribe(self.source("lost_ack"), output, timeout=10)
-        self.assertEqual(json.loads(output.read_text()), {"segments": []})
+        self.assertEqual(json.loads(output.read_text()), {"vad_regions": [], "segments": []})
 
     def test_timeout_closes_connection_without_automatic_retry(self):
         output = self.directory / "not-published.json"
