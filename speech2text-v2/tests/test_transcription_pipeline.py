@@ -43,6 +43,10 @@ class OwnedDirectory(unittest.TestCase):
 
 
 class ChunkTests(unittest.TestCase):
+    def test_default_excludes_long_non_speech_prefix_and_tail(self):
+        chunks = build_chunks(1000 * RATE, [Span(400 * RATE, 405 * RATE)])
+        self.assertEqual(chunks, [Chunk(1, (Span(round(399.8 * RATE), round(405.2 * RATE)),))])
+
     def test_quarters_partition_packed_audio_across_source_gaps(self):
         parent = Chunk(9, (Span(0, 3), Span(10, 15)))
         self.assertEqual(quarter_chunk(parent), [
@@ -57,7 +61,8 @@ class ChunkTests(unittest.TestCase):
             self.assertEqual([c.segment_id for _, c in parts], list(range(1, len(parts) + 1)))
 
     def test_preserve_every_sample_and_use_vad_end(self):
-        chunks = build_chunks(40 * RATE, [Span(RATE, 5 * RATE), Span(8 * RATE, 13 * RATE)])
+        chunks = build_chunks(40 * RATE, [Span(RATE, 5 * RATE), Span(8 * RATE, 13 * RATE)],
+                              replace(Settings(), chunk_policy="preserve_all"))
         self.assertEqual(chunks[0].spans, (Span(0, round(13.2 * RATE)),))
         self.assertEqual(chunks[-1].spans[-1].end_sample, 40 * RATE)
         self.assertEqual(sum(c.length for c in chunks), 40 * RATE)
@@ -67,6 +72,15 @@ class ChunkTests(unittest.TestCase):
     def test_no_speech_and_short_audio(self):
         self.assertEqual(build_chunks(100, []), [])
         self.assertEqual(build_chunks(100, [Span(2, 99)]), [Chunk(1, (Span(0, 100),))])
+
+    def test_default_excludes_non_speech_and_keeps_padded_speech(self):
+        regions = [Span(RATE, 4 * RATE), Span(8 * RATE, 12 * RATE)]
+        chunks = build_chunks(20 * RATE, regions)
+        self.assertEqual(Settings().chunk_policy, "skip_non_speech")
+        self.assertEqual(chunks, [Chunk(1, (
+            Span(RATE - RATE // 5, 4 * RATE + RATE // 5),
+            Span(8 * RATE - RATE // 5, 12 * RATE + RATE // 5)))])
+        self.assertEqual(sum(chunk.length for chunk in chunks), round(7.8 * RATE))
 
     def test_hard_split_long_speech_and_tail(self):
         chunks = build_chunks(31 * RATE, [Span(0, 31 * RATE)])
