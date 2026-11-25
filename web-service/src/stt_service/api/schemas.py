@@ -16,6 +16,7 @@ from stt_service.domain.models import (
 )
 from stt_service.domain.results import Cost, Metrics, Segment, StageWarning
 from stt_service.domain.timing import JobTimings, public_timings
+from stt_service.domain.transcript_v2 import V2Document
 
 
 class JobAccepted(BaseModel):
@@ -70,6 +71,7 @@ class Job(BaseModel):
     outcome: Outcome | None
     progress_percent: float | None = Field(ge=0, le=100)
     pipeline_mode: Literal["mock", "local"]
+    local_stt_provider: Literal["mock", "v1", "v2"] = "mock"
     llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
     settings_revision: int
     created_at: str
@@ -92,6 +94,7 @@ class Job(BaseModel):
             "cost",
             "error",
             "llm_provider",
+            "local_stt_provider",
             "timings",
             "warnings",
             "root_job_id",
@@ -104,6 +107,9 @@ class Job(BaseModel):
             llm_provider=ExecutionSettings.model_validate_json(
                 row.settings_snapshot_json
             ).llm_provider,
+            local_stt_provider=ExecutionSettings.model_validate_json(
+                row.settings_snapshot_json
+            ).local_stt_provider,
             error=ErrorInfo.model_validate_json(row.error_json) if row.error_json else None,
             metrics=Metrics.model_validate_json(row.metrics_json)
             if row.metrics_json
@@ -141,6 +147,12 @@ class SegmentCollection(BaseModel):
     segments: list[Segment]
     llm: RiskRun | None = None
     warnings: list[StageWarning] = Field(default_factory=list)
+
+
+class V2Transcript(BaseModel):
+    job_id: UUID
+    producer: str
+    transcription: V2Document
 
 
 class Limits(BaseModel):
@@ -226,7 +238,9 @@ class Settings(ExecutionSettings):
             **value.model_dump(),
             revision=revision,
             supported_providers={
-                "local_stt": ["mock", "v1"] if config.local_engine else ["mock"],
+                "local_stt": ["mock", config.local_engine.provider]
+                if config.local_engine
+                else ["mock"],
                 "llm": ["none", *config.llm_profiles] if config.local_engine else ["none"],
                 "cloud_stt": ["mock", "none"] if config.local_engine else ["mock"],
             },

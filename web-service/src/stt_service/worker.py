@@ -99,10 +99,17 @@ class Worker:
                 return
 
     def __exit__(self, exc_type, exc, traceback):
+        cleanup_failed = False
+        close = getattr(self.processor.pipeline, "close", None)
+        if close:
+            try:
+                close()
+            except Exception:
+                cleanup_failed = True
+                logger.error("전사 엔진 종료에 실패했습니다.")
         self._heartbeat_stop.set()
         if self._heartbeat_thread:
             self._heartbeat_thread.join()
-        cleanup_failed = False
         try:
             self.store.worker_heartbeat(self.worker_id, online=False)
         except Exception:
@@ -226,7 +233,9 @@ def run() -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-    parser = argparse.ArgumentParser(description="Capstone STT single worker (Mock / local v1)")
+    parser = argparse.ArgumentParser(
+        description="Capstone STT single worker (Mock / local v1 / v2)"
+    )
     parser.add_argument("--once", action="store_true", help="대기 작업 최대 한 건 처리 후 종료")
     options = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")

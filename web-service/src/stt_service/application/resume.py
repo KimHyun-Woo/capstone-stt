@@ -20,6 +20,7 @@ from stt_service.domain.resume import (
     llm_inputs,
     state_revision,
 )
+from stt_service.domain.transcript_v2 import V2Document
 
 
 class ResumeService:
@@ -40,7 +41,11 @@ class ResumeService:
     def _profiles(self, settings):
         if settings.pipeline_mode == "local":
             profile = self.config.local_engine
-            if profile is None or profile.fingerprint != settings.local_engine_revision:
+            if (
+                profile is None
+                or profile.provider != settings.local_stt_provider
+                or profile.fingerprint != settings.local_engine_revision
+            ):
                 self.unavailable("접수 당시의 로컬 실행 설정을 사용할 수 없습니다.")
             if settings.llm_provider != "none" and (
                 self.llm_profile(settings) is None
@@ -72,6 +77,20 @@ class ResumeService:
             or manifest.get("settings_sha256") != settings_hash
         ):
             self.unavailable("단계 결과의 입력·설정·스키마가 원본과 일치하지 않습니다.")
+        if ref.stage == "v2_output":
+            metadata = manifest["metadata"]
+            settings = ExecutionSettings.model_validate_json(parent.settings_snapshot_json)
+            if (
+                settings.local_stt_provider != "v2"
+                or metadata.get("engine_revision") != settings.local_engine_revision
+                or metadata.get("contract") != "sttp-output-1.1"
+            ):
+                self.unavailable("v2 원본 결과의 실행체·계약이 일치하지 않습니다.")
+            path = self.files.verify_streamed(ref)
+            V2Document.model_validate(json.loads(path.read_bytes())).validate_duration(
+                metadata["duration_ms"]
+            )
+            return path
         if ref.stage != "normalized_audio":
             value = json.loads(self.files.read_verified(ref))
             if ref.stage in {"local_baseline", "final_candidate"}:
@@ -158,6 +177,7 @@ class ResumeService:
             final = latest.get(("final_candidate", "result"))
             baseline = latest.get(("local_baseline", "transcript"))
             normalized = latest.get(("normalized_audio", "audio"))
+            v2_output = latest.get(("v2_output", "transcript"))
             missing = 0
             history = self._history(state, exclude_job_id)
             inherited_final = False
@@ -207,6 +227,8 @@ class ResumeService:
                         )
             elif settings.pipeline_mode == "local" and normalized:
                 include(normalized)
+                if settings.local_stt_provider == "v2" and v2_output:
+                    include(v2_output)
                 stage = "local_transcription"
                 metadata = json.loads(normalized.manifest_json)["metadata"]
                 duration = (

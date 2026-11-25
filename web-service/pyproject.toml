@@ -39,7 +39,7 @@ stt-worker = "stt_service.worker:run"
 packages = ["src/stt_service"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["src", "tests", "windows", "setup.bat", "run.bat", "stop.bat", "pyproject.toml", "uv.lock", "README.md", ".python-version", "local-engine.example.json", "llm.example.json", "vertex.example.json"]
+only-include = ["src", "tests", "windows", "setup.bat", "run.bat", "stop.bat", "pyproject.toml", "uv.lock", "README.md", ".python-version", "local-engine.example.json", "local-engine-v2.example.json", "llm.example.json", "vertex.example.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

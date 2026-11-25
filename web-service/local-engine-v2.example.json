@@ -1,0 +1,17 @@
+{
+  "provider": "v2",
+  "command": ["D:/capstone/speech2text-v2/.venv/Scripts/python.exe", "-u", "-m", "transcription_pipeline"],
+  "working_directory": "D:/capstone/speech2text-v2",
+  "environment": {
+    "STTP_ASSET_ROOT": "D:/stt-assets/models",
+    "STTP_FFMPEG_DIR": "C:/tools/ffmpeg/bin"
+  },
+  "max_duration_ms": 10800000,
+  "timeout_seconds": 3600,
+  "max_result_bytes": 33554432,
+  "language": "ko",
+  "package_version": "0.2.0rc2",
+  "model_version": "whisper-large-v3-turbo",
+  "code_revision": "0000000000000000000000000000000000000000",
+  "assets_revision": "0000000000000000000000000000000000000000000000000000000000000000"
+}

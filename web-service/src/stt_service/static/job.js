@@ -59,6 +59,7 @@ export function initJob() {
     $("job-duration").textContent = duration(job.duration_ms);
     $("job-created").textContent = timestamp(job.created_at);
     $("job-llm-mode").textContent = llmLabel(job.llm_provider || "none");
+    $("job-stt-mode").textContent = job.local_stt_provider === "v2" ? "로컬 STT · v2" : job.local_stt_provider === "v1" ? "로컬 STT · v1" : "Mock · 모의 제공사";
     $("job-lineage").hidden = !job.parent_job_id;
     if (job.parent_job_id) {
       $("job-parent").href = `/jobs/${job.parent_job_id}`;
@@ -158,7 +159,7 @@ export function initJob() {
     $("result-note").textContent = job.pipeline_mode === "local" ? "설정한 v1 실행체의 로컬 전사 원문입니다. 외부 재전사·LLM 교정은 적용하지 않았습니다." : "Mock 예시 구간으로 생성한 결과이며 전체 음성을 인식한 전사문이 아닙니다.";
     if (collection.llm) $("result-note").textContent = `로컬 전사 원문입니다. ${collection.llm.model}의 의심 위치·위험도를 구간 상세에서 확인할 수 있습니다. 문장 교정·외부 재전사는 적용하지 않았습니다.`;
     if (collection.llm?.reused_batch_count) $("result-note").textContent += ` 이전에 성공한 판별 ${collection.llm.reused_batch_count}개 배치를 재사용했습니다.`;
-    if (!transcript.text) $("result-note").textContent = "로컬 실행체가 빈 전사 결과를 반환했습니다. 무음일 수 있습니다.";
+    if (!transcript.text) $("result-note").textContent = "로컬 실행체가 빈 전사 결과를 반환했습니다. 무음 또는 복구 후 전사 제외 결과일 수 있으며, 실제 음성 부재를 보증하지 않습니다.";
     $("job-ratio").textContent = percent(job.metrics.retranscription_ratio);
     $("job-failed-count").textContent = `${job.metrics.failed_window_count}건`;
     $("job-cost").textContent = cost(job.cost);

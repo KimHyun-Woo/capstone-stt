@@ -5,7 +5,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Literal
 
-CheckpointStage = Literal["normalized_audio", "local_baseline", "llm_batch", "final_candidate"]
+CheckpointStage = Literal[
+    "normalized_audio", "v2_output", "local_baseline", "llm_batch", "final_candidate"
+]
 
 
 class CheckpointStorageError(RuntimeError):

@@ -97,6 +97,11 @@ class ProviderConnections:
             return self._config(session)
 
     def validate_selection(self, session, execution):
+        if execution.pipeline_mode == "local" and (
+            self.config.local_engine is None
+            or execution.local_stt_provider != self.config.local_engine.provider
+        ):
+            raise ServiceError("ENGINE_UNAVAILABLE", "선택한 로컬 STT 실행체 설정이 필요합니다.")
         if (
             execution.llm_provider != "none"
             and execution.llm_provider not in self._config(session).llm_profiles
@@ -106,6 +111,7 @@ class ProviderConnections:
             )
 
     def bind(self, session, execution):
+        self.validate_selection(session, execution)
         if execution.llm_provider != "vertex_gemini":
             return execution.model_copy(update={"vertex_connection_version": None})
         head = session.get(ConnectionHeadRow, "vertex_gemini")

@@ -14,13 +14,13 @@ export function initSettings() {
   }
   function controls() {
     for (const id of [...Object.values(providers), "budget-percent"]) $(id).disabled = busy || !loaded;
-    const local = $("local-provider").value === "v1";
+    const local = ["v1", "v2"].includes($("local-provider").value);
     if (loaded) {
       if (!local) $("llm-provider").value = "none";
       $("llm-provider").disabled = busy || !local;
       $("llm-mode-summary").textContent = `${$("llm-provider").value === loaded.llm_provider ? "새 작업 LLM" : "저장 후 적용할 LLM"}: ${llmLabel($("llm-provider").value)}`;
       $("llm-mode-help").textContent = !local
-        ? "LLM 판별은 로컬 STT(v1)를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
+        ? "LLM 판별은 로컬 STT를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
         : "준비된 모드만 선택할 수 있습니다. 서버 파일 변경은 재시작 후, 웹 Vertex 연결 변경은 신규 작업부터 적용합니다. LLM은 원문을 교정하지 않고 의심 위치·위험도를 판별합니다.";
       $("cloud-provider").value = local ? "none" : "mock";
       $("cloud-provider").disabled = true;
@@ -39,7 +39,7 @@ export function initSettings() {
       const options = choices.map(choice => {
         const provider = choice.provider;
         const option = document.createElement("option");
-        option.value = provider; option.textContent = provider === "none" ? "사용 안 함" : provider === "mock" ? "Mock · 모의 제공사" : provider === "v1" ? "로컬 STT · v1 실행체" : provider === "ollama" ? `로컬 LLM · ${value.llm_models.ollama}` : provider === "vertex_gemini" ? `Vertex Gemini · ${value.llm_models.vertex_gemini}` : provider;
+        option.value = provider; option.textContent = provider === "none" ? "사용 안 함" : provider === "mock" ? "Mock · 모의 제공사" : ["v1", "v2"].includes(provider) ? `로컬 STT · ${provider} 실행체` : provider === "ollama" ? `로컬 LLM · ${value.llm_models.ollama}` : provider === "vertex_gemini" ? `Vertex Gemini · ${value.llm_models.vertex_gemini}` : provider;
         if (role === "llm") {
           option.textContent = `${choice.label || llmLabel(provider)}${choice.model ? ` · ${choice.model}` : ""}${choice.selectable ? "" : " · 준비 필요"}`;
           option.disabled = !choice.selectable;

@@ -213,7 +213,7 @@ def run(
             api = start("stt_service.main", "api", "--port", str(config.port))
             ready(api)
             settings = _request(opener, url, "/v1/admin/settings")
-            provider = "v1" if config.mode == "local" else "mock"
+            provider = profile.provider if profile is not None else "mock"
             if settings["local_stt_provider"] != provider:
                 _request(
                     opener,
@@ -304,6 +304,7 @@ def main() -> int:
     setup.add_argument("--inference-python")
     setup.add_argument("--model-path")
     setup.add_argument("--repo-root")
+    setup.add_argument("--engine-profile", help="준비한 v1/v2 로컬 실행체 JSON")
     run_parser = sub.add_parser("run")
     run_parser.add_argument("--no-browser", action="store_true")
     sub.add_parser("stop")
@@ -320,6 +321,7 @@ def main() -> int:
                 inference_python=args.inference_python,
                 model_path=args.model_path,
                 repo_root=args.repo_root,
+                engine_profile=args.engine_profile,
             )
             return 0
         if args.command == "run":

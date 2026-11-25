@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from test_worker import LongInspector
 
+from stt_service.adapters.engines.process import ProcessGroup
 from stt_service.main import create_app
 from stt_service.worker import Worker
 
@@ -63,12 +64,15 @@ def blocking_worker(data_dir, marker, release):
             stdout=log,
             stderr=log,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            start_new_session=os.name != "nt",
         )
+        # A Windows venv executable may launch another Python process. Own the
+        # complete test tree, otherwise terminate() can leave its heartbeat alive.
+        group = ProcessGroup(process)
         try:
             yield process
         finally:
-            if process.poll() is None:
-                process.terminate()
+            group.close()
             process.wait(timeout=10)
 
 
@@ -116,7 +120,8 @@ def test_real_worker_lock_heartbeat_termination_and_recovery(config, tmp_path):
             with TestClient(create_app(config), base_url="http://127.0.0.1") as restarted_api:
                 assert restarted_api.get(interrupted).json()["status"] == "running"
                 assert restarted_api.get("/healthz").json()["worker_available"]
-        assert client.get("/healthz").json()["worker_available"] is False
+        # Job Object termination is asynchronous for descendant processes.
+        wait_for(lambda: client.get("/healthz").json()["worker_available"] is False)
         assert client.get(interrupted).json()["status"] == "running"
         recovered = worker_command(config.data_dir, "--once")
         assert recovered.returncode == 0, recovered.stderr.decode(errors="replace")

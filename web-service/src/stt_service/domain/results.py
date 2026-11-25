@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .llm import ExternalLlmUsage, RiskAssessment, RiskRun
 from .models import ErrorInfo, ExecutionSettings, mock_allowed_units
+from .transcript_v2 import V2Document
 
 
 class Metrics(BaseModel):
@@ -54,6 +55,9 @@ class LocalProvenance(BaseModel):
     source_duration_ms: int = Field(gt=0, strict=True)
     normalized_duration_ms: int = Field(gt=0, strict=True)
     normalization: Literal["pcm-s16le-16khz-mono-v1"] = "pcm-s16le-16khz-mono-v1"
+    package_version: str | None = None
+    code_revision: str | None = None
+    assets_revision: str | None = None
 
 
 class Segment(BaseModel):
@@ -110,7 +114,7 @@ class PipelineResult(BaseModel):
     """Persisted Mock or local-only output; hybrid mapping remains a separate contract."""
 
     schema_version: Literal[
-        "web-result-0.1", "web-result-0.2", "web-result-0.3", "web-result-0.4"
+        "web-result-0.1", "web-result-0.2", "web-result-0.3", "web-result-0.4", "web-result-0.5"
     ] = "web-result-0.1"
     job_id: UUID
     pipeline_mode: Literal["mock", "local"] = "mock"
@@ -121,11 +125,14 @@ class PipelineResult(BaseModel):
     windows: list[Window]
     metrics: Metrics
     cost: Cost
-    producer: Literal["mock-pipeline-v1", "v1-local-pipeline-v1"] = "mock-pipeline-v1"
+    producer: Literal["mock-pipeline-v1", "v1-local-pipeline-v1", "v2-local-pipeline-v1"] = (
+        "mock-pipeline-v1"
+    )
     local_engine: LocalProvenance | None = None
     llm: RiskRun | None = None
     warnings: list[StageWarning] = Field(default_factory=list)
     baseline_transcript_id: UUID | None = None
+    transcription_v2: V2Document | None = None
 
     @property
     def text(self) -> str:
@@ -144,6 +151,7 @@ class PipelineResult(BaseModel):
             raise ValueError("Mock jobs must not contain real LLM assessments")
         if (
             self.producer != "mock-pipeline-v1"
+            or self.transcription_v2 is not None
             or self.local_engine is not None
             or self.schema_version != "web-result-0.1"
             or self.cost.kind != "mock"
@@ -223,11 +231,12 @@ class PipelineResult(BaseModel):
         return self
 
     def validate_local(self) -> "PipelineResult":
+        v2 = self.producer == "v2-local-pipeline-v1"
         fallback = bool(self.warnings)
         if fallback and (
             len(self.warnings) != 1
             or self.outcome != "partial_success"
-            or self.schema_version != "web-result-0.4"
+            or self.schema_version != ("web-result-0.5" if v2 else "web-result-0.4")
             or self.llm is not None
         ):
             raise ValueError("Invalid local fallback result")
@@ -263,9 +272,15 @@ class PipelineResult(BaseModel):
         if (
             self.schema_version
             != (
-                "web-result-0.4" if fallback else "web-result-0.3" if self.llm else "web-result-0.2"
+                "web-result-0.5"
+                if v2
+                else "web-result-0.4"
+                if fallback
+                else "web-result-0.3"
+                if self.llm
+                else "web-result-0.2"
             )
-            or self.producer != "v1-local-pipeline-v1"
+            or self.producer not in {"v1-local-pipeline-v1", "v2-local-pipeline-v1"}
             or self.local_engine is None
         ):
             raise ValueError("Local engine provenance missing")
@@ -297,13 +312,36 @@ class PipelineResult(BaseModel):
                 assessment.validate_text(segment.local_text)
             if (
                 segment.source != "local"
-                or segment.review is None
+                or (not v2 and segment.review is None)
                 or segment.retranscribed_text is not None
                 or segment.error is not None
                 or segment.text != segment.local_text
                 or segment.text != segment.original_text
             ):
                 raise ValueError("Local baseline was modified")
+        if v2:
+            if self.transcription_v2 is None or not all(
+                (
+                    self.local_engine.package_version,
+                    self.local_engine.code_revision,
+                    self.local_engine.assets_revision,
+                )
+            ):
+                raise ValueError("V2 data/provenance missing")
+            self.transcription_v2.validate_duration(self.duration_ms)
+            # Validate the projection again when loading persisted/checkpointed data.
+            expected = [
+                Segment.model_validate(s)
+                for s in self.transcription_v2.web_segments(self.duration_ms)
+            ]
+            if len(expected) != len(self.segments) or any(
+                (a.segment_id, a.start_ms, a.end_ms, a.local_text, a.confidence, a.review)
+                != (b.segment_id, b.start_ms, b.end_ms, b.local_text, b.confidence, b.review)
+                for a, b in zip(expected, self.segments)
+            ):
+                raise ValueError("V2 projection differs from engine data")
+        elif self.transcription_v2 is not None:
+            raise ValueError("V1 result cannot contain v2 data")
         return self
 
     def validate_context(self, context: PipelineContext) -> None:
@@ -321,6 +359,10 @@ class PipelineResult(BaseModel):
         ):
             raise ValueError("엔진 응답이 작업 실행 문맥과 일치하지 않습니다.")
         if self.pipeline_mode == "local":
+            if (context.settings.local_stt_provider == "v2") != (
+                self.producer == "v2-local-pipeline-v1"
+            ):
+                raise ValueError("Local provider/result mismatch")
             if (
                 self.local_engine is None
                 or self.local_engine.engine_revision != context.settings.local_engine_revision

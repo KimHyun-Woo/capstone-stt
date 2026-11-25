@@ -143,7 +143,7 @@ class Store:
                 | patch.changes()
             )
             if "local_stt_provider" in patch.changes():
-                local = values["local_stt_provider"] == "v1"
+                local = values["local_stt_provider"] in {"v1", "v2"}
                 if "cloud_stt_provider" in patch.changes() and values["cloud_stt_provider"] != (
                     "none" if local else "mock"
                 ):
@@ -160,7 +160,7 @@ class Store:
                     values["llm_provider"] = "none"
             values["llm_profile_revision"] = None
             values["vertex_connection_version"] = None
-            if values["local_stt_provider"] == "v1":
+            if values["local_stt_provider"] in {"v1", "v2"}:
                 values["billing_policy_version"] = (
                     "vertex-llm-v1"
                     if values["llm_provider"] == "vertex_gemini"

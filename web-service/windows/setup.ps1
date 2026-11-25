@@ -4,6 +4,7 @@ param(
     [string]$InferencePython = '',
     [string]$ModelPath = '',
     [string]$RepoRoot = '',
+    [string]$EngineProfile = '',
     [switch]$NoPrompt,
     [switch]$Offline
 )
@@ -112,6 +113,7 @@ try {
     if ($InferencePython) { $setupArgs += @('--inference-python', $InferencePython) }
     if ($ModelPath) { $setupArgs += @('--model-path', $ModelPath) }
     if ($RepoRoot) { $setupArgs += @('--repo-root', $RepoRoot) }
+    if ($EngineProfile) { $setupArgs += @('--engine-profile', $EngineProfile) }
     & $python @setupArgs
     if ($LASTEXITCODE -ne 0) { throw 'Launcher configuration was not completed.' }
     Write-Host 'Ready. Double-click run.bat. Use stop.bat or close the run window to stop.'

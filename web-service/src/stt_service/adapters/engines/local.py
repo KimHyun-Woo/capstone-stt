@@ -1,12 +1,16 @@
+import json
 import os
 import shutil
 import tempfile
 import wave
 from pathlib import Path
+from uuid import uuid4
 
+from stt_service.adapters.transcript_v2 import project_v2
 from stt_service.config import RuntimeConfig
 from stt_service.domain.checkpoints import checkpoint, reserve_output
 from stt_service.domain.llm import RiskAssessor
+from stt_service.domain.local_engine import V2EngineConfig
 from stt_service.domain.models import ServiceError
 from stt_service.domain.results import (
     Cost,
@@ -18,23 +22,37 @@ from stt_service.domain.results import (
 )
 from stt_service.domain.resume import current_resume, llm_inputs
 from stt_service.domain.timing import timed_call
+from stt_service.domain.transcript_v2 import V2Document
 
 from .llm import OllamaRiskAssessor
 from .mock import MockPipeline
 from .process import exchange
 from .v1 import V1Transcriber
+from .v2 import V2Transcriber
 from .vertex import VertexRiskAssessor
 
 
 class LocalPipeline:
     def __init__(self, config: RuntimeConfig):
         self.config = config
+        self.v2 = (
+            V2Transcriber(config.local_engine)
+            if isinstance(config.local_engine, V2EngineConfig)
+            else None
+        )
+
+    def close(self):
+        if self.v2:
+            self.v2.close()
 
     def process(self, context: PipelineContext) -> PipelineResult:
         profile = self.config.local_engine
         if profile is None:
             raise ServiceError("ENGINE_UNAVAILABLE", "로컬 전사 실행체가 설정되지 않았습니다.")
-        if context.settings.local_engine_revision != profile.fingerprint:
+        if (
+            context.settings.local_stt_provider != profile.provider
+            or context.settings.local_engine_revision != profile.fingerprint
+        ):
             raise ServiceError(
                 "ENGINE_CONFIGURATION_CHANGED",
                 "접수 후 로컬 실행체 설정이 바뀌었습니다. 이전 설정을 복원하거나 새 작업으로 제출해 주세요.",
@@ -138,11 +156,58 @@ class LocalPipeline:
                 normalization="pcm-s16le-16khz-mono-v1",
                 source_duration_ms=context.duration_ms,
             )
-        request_id, producer, segments = V1Transcriber(profile).transcribe(
-            normalized, str(context.job_id), duration
-        )
+        document = None
+        if self.v2:
+            request_id = uuid4()
+            runtime = current_resume()
+            if runtime and runtime.v2_output is not None:
+                document = V2Document.model_validate(json.loads(runtime.v2_output.read_bytes()))
+                document.validate_duration(duration)
+                runtime.notice("v2_output", "transcript", "local_transcription")
+            else:
+                # Keep unacknowledged output outside TemporaryDirectory. Never
+                # delete/overwrite it or automatically retry a lost response.
+                output = normalized.parent.parent / f"v2-output-{request_id}.json"
+                reserve_output(profile.max_result_bytes)
+                document = timed_call(
+                    "local_transcription", self.v2.transcribe, normalized, output, duration
+                )
+                checkpoint(
+                    "v2_output",
+                    "transcript",
+                    output,
+                    duration_ms=duration,
+                    engine_revision=profile.fingerprint,
+                    contract="sttp-output-1.1",
+                )
+                # Exact engine bytes are now preserved in the immutable checkpoint.
+                output.unlink()
+            segments, _ = project_v2(document, duration)
+            provenance = LocalProvenance(
+                request_id=request_id,
+                model_version=profile.model_version,
+                config_version="sttp-output-1.1/web-projection-1",
+                engine_revision=profile.fingerprint,
+                source_duration_ms=context.duration_ms,
+                normalized_duration_ms=duration,
+                package_version=profile.package_version,
+                code_revision=profile.code_revision,
+                assets_revision=profile.assets_revision,
+            )
+        else:
+            request_id, producer, segments = V1Transcriber(profile).transcribe(
+                normalized, str(context.job_id), duration
+            )
+            provenance = LocalProvenance(
+                request_id=request_id,
+                model_version=producer.model_version,
+                config_version=producer.config_version,
+                engine_revision=profile.fingerprint,
+                source_duration_ms=context.duration_ms,
+                normalized_duration_ms=duration,
+            )
         return PipelineResult(
-            schema_version="web-result-0.2",
+            schema_version="web-result-0.5" if self.v2 else "web-result-0.2",
             job_id=context.job_id,
             pipeline_mode="local",
             settings_revision=context.settings_revision,
@@ -152,19 +217,16 @@ class LocalPipeline:
             windows=[],
             metrics=Metrics(retranscription_ratio=0, successful_retranscription_ratio=0),
             cost=Cost(kind="unavailable", estimated_billable_seconds=0),
-            producer="v1-local-pipeline-v1",
-            local_engine=LocalProvenance(
-                request_id=request_id,
-                model_version=producer.model_version,
-                config_version=producer.config_version,
-                engine_revision=profile.fingerprint,
-                source_duration_ms=context.duration_ms,
-                normalized_duration_ms=duration,
-            ),
+            producer="v2-local-pipeline-v1" if self.v2 else "v1-local-pipeline-v1",
+            local_engine=provenance,
+            transcription_v2=document,
         )
 
 
 class ConfiguredPipeline:
+    def close(self):
+        self.local.close()
+
     def __init__(
         self,
         config: RuntimeConfig,
@@ -273,7 +335,9 @@ class ConfiguredPipeline:
                 raise
             updated = result.model_dump(mode="json")
             updated.update(
-                schema_version="web-result-0.4",
+                schema_version="web-result-0.5"
+                if result.transcription_v2 is not None
+                else "web-result-0.4",
                 outcome="partial_success",
                 warnings=[
                     StageWarning(
@@ -288,7 +352,12 @@ class ConfiguredPipeline:
             return PipelineResult.model_validate(updated)
         by_id = {a.segment_id: a for a in evaluation.response.assessments}
         updated = result.model_dump(mode="json")
-        updated.update(schema_version="web-result-0.3", llm=evaluation.run.model_dump(mode="json"))
+        updated.update(
+            schema_version="web-result-0.5"
+            if result.transcription_v2 is not None
+            else "web-result-0.3",
+            llm=evaluation.run.model_dump(mode="json"),
+        )
         if evaluation.run.external_usage is not None:
             updated["cost"] = Cost.for_external_usage(evaluation.run.external_usage).model_dump(
                 mode="json"

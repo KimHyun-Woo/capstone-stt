@@ -15,6 +15,7 @@ from collections.abc import Mapping
 
 from stt_service.domain.results import Confidence, Segment
 from stt_service.domain.selection import WordScore
+from stt_service.domain.transcript_v2 import V2Document
 
 
 class TranscriptFormatError(ValueError):
@@ -80,3 +81,21 @@ def load_v2(payload: Mapping) -> tuple[list[Segment], dict[str, list[WordScore]]
         )
         words_by_id[segment_id] = [WordScore(p[2], p[3]) for p in parsed]
     return segments, words_by_id
+
+
+def project_v2(
+    document: V2Document, duration_ms: int
+) -> tuple[list[Segment], dict[str, list[WordScore]]]:
+    """Lossless document is stored separately; this is the versioned web-text projection.
+
+    No v1 review policy is invented for v2. review=None means not assessed by
+    that policy, not "safe". Optional LLM risk judging remains a separate step.
+    """
+    return (
+        [Segment.model_validate(s) for s in document.web_segments(duration_ms)],
+        {
+            str(s.segment_id): [WordScore(w.text, w.nll) for w in s.words]
+            for s in document.segments
+            if s.words
+        },
+    )
