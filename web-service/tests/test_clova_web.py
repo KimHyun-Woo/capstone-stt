@@ -337,9 +337,9 @@ def test_resume_after_llm_failure_confirms_clova_before_any_audio_is_sent(tmp_pa
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("gemini", [False, True])
+@pytest.mark.parametrize("gemini, clova_status", [(False, 200), (True, 200), (False, 400)])
 def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
-    tmp_path, browser, monkeypatch, gemini
+    tmp_path, browser, monkeypatch, gemini, clova_status
 ):
     config = RuntimeConfig(
         data_dir=tmp_path / "data",
@@ -359,6 +359,7 @@ def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
         candidate.bind(("127.0.0.1", 0))
         port = candidate.getsockname()[1]
     context = browser.new_context(accept_downloads=True)
+    context.grant_permissions(["clipboard-read", "clipboard-write"])
     page = context.new_page()
     try:
         with live_server(config.data_dir, port) as api:
@@ -375,6 +376,12 @@ def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
                 assert response.status_code == 200, response.text
             page.goto(str(api.base_url))
             expect(page.locator("#clova-upload-confirmation")).to_be_visible()
+            expect(page.locator("#upload-llm")).to_contain_text("로컬 STT · v2")
+            expect(page.locator("#upload-llm")).to_contain_text("CLOVA Speech 예산 100%")
+            mode = page.locator("#mode-description")
+            expect(mode).to_contain_text("CLOVA Speech · 동의한 작업의 선택 음성 구간")
+            if gemini:
+                expect(mode).to_contain_text("Vertex Gemini · 전사 텍스트와 문맥")
             page.locator("#audio-file").set_input_files(
                 {"name": "fixture.wav", "mimeType": "audio/wav", "buffer": wave_bytes(1)}
             )
@@ -382,9 +389,25 @@ def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
             page.locator("#confirm-clova-audio").check()
             page.locator("#submit-upload").click()
             page.wait_for_url("**/jobs/*")
+            job_id = page.url.rsplit("/", 1)[-1]
+            settings = api.get("/v1/admin/settings").json()
+            updated = api.patch(
+                "/v1/admin/settings",
+                json={
+                    "expected_revision": settings["revision"],
+                    "cloud_stt_provider": "none",
+                    "llm_provider": "none",
+                },
+            )
+            assert updated.status_code == 200, updated.text
+            expect(mode).to_contain_text("CLOVA Speech")
+            if gemini:
+                expect(mode).to_contain_text("Vertex Gemini")
             with worker(
                 config,
-                lambda _: httpx.Response(200, json={"result": "COMPLETED", "text": "CLOVA 결과"}),
+                lambda _: httpx.Response(
+                    clova_status, json={"result": "COMPLETED", "text": "CLOVA 결과"}
+                ),
             ) as service:
                 if gemini:
                     service.processor.pipeline.risk_providers["vertex_gemini"] = assessor(
@@ -394,15 +417,41 @@ def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
                         ),
                     )
                 assert service.run_once()
-            expect(page.locator("#transcript-text")).to_have_text("CLOVA 결과")
+            expected_text = "CLOVA 결과" if clova_status == 200 else "오늘 회의를"
+            expect(page.locator("#transcript-text")).to_have_text(expected_text)
+            expect(page.locator("#v2-summary")).to_have_text(
+                "Whisper v2 원본 · VAD 구간 1개 · 단어 2개"
+            )
+            expect(page.locator("#job-quality")).to_be_hidden()
+            page.locator("#copy-transcript").click()
+            expect(page.locator("#copy-transcript-status")).to_have_text(
+                "최종 전사문을 복사했습니다."
+            )
+            assert page.evaluate("navigator.clipboard.readText()") == expected_text
             page.locator(".segments-panel > summary").click()
-            expect(page.get_by_text("CLOVA 결과 채택")).to_be_visible()
-            page.get_by_text("로컬 원문 보기").click()
-            expect(page.get_by_text("오늘 회의를")).to_be_visible()
+            if clova_status == 200:
+                expect(page.get_by_text("CLOVA 결과 채택")).to_be_visible()
+                comparison = page.locator(".segment-comparison")
+                expect(comparison.locator("h3")).to_have_text(["Whisper 원문", "최종문"])
+                expect(comparison.locator("p")).to_have_text(["오늘 회의를", "CLOVA 결과"])
+            else:
+                expect(page.locator("#job-ratio")).to_have_text("0%")
+                expect(page.locator("#job-attempt-ratio")).not_to_have_text("0%")
+                expect(page.locator("#job-failed-count")).to_have_text("1구간")
             if gemini:
                 expect(page.get_by_text("LLM 유효 위치 1곳 · 잘못된 위치 1곳 제외")).to_be_visible()
+                expect(page.locator(".segment-comparison mark")).to_have_text("오")
             with page.expect_download() as pending:
                 page.locator("#download-txt").click()
-            assert pending.value.path().read_text(encoding="utf-8") == "CLOVA 결과"
+            assert pending.value.path().read_text(encoding="utf-8") == expected_text
+            page.goto(str(api.base_url))
+            expect(mode).not_to_contain_text("CLOVA Speech")
+            listing = page.get_by_role("row").filter(has=page.locator(f'a[href="/jobs/{job_id}"]'))
+            badges = ["로컬 STT · v2", "CLOVA Speech"]
+            if gemini:
+                badges.insert(1, "외부 LLM · Vertex Gemini")
+            expect(listing.locator(".job-engine")).to_have_text(badges)
+            if clova_status == 400:
+                expect(listing.locator('[data-field="ratio"]')).to_have_text("0%")
     finally:
         context.close()

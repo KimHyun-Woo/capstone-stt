@@ -11,16 +11,22 @@ router = APIRouter(tags=["health"])
 
 @router.get("/healthz")
 def health(request: Request) -> Health:
-    mode = request.app.state.store.settings()[1].pipeline_mode
+    _, settings = request.app.state.store.settings()
+    report = Health(
+        pipeline_mode=settings.pipeline_mode,
+        llm_provider=settings.llm_provider,
+        cloud_stt_provider=settings.cloud_stt_provider,
+        budget_ratio=settings.budget_ratio,
+    )
     runtime = request.app.state.store.worker_runtime()
     if runtime is None:
-        return Health(pipeline_mode=mode)
+        return report
     age = (
         datetime.now(timezone.utc) - datetime.fromisoformat(runtime.last_seen_at)
     ).total_seconds()
     available = (
         runtime.online and 0 <= age <= 5 and worker_is_locked(request.app.state.config.data_dir)
     )
-    return Health(
-        pipeline_mode=mode, worker_available=available, worker_last_seen_at=runtime.last_seen_at
-    )
+    report.worker_available = available
+    report.worker_last_seen_at = runtime.last_seen_at
+    return report

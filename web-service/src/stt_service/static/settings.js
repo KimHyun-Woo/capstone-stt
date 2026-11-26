@@ -1,4 +1,4 @@
-import { $, json, message, bytes, durationLimit, llmLabel, showMode } from "./common.js";
+import { $, json, message, bytes, durationLimit, llmLabel, showMode, scaleBudget } from "./common.js";
 import { initConnections } from "./connections.js";
 import { initConnectionGuide } from "./connection-guide.js";
 
@@ -9,7 +9,8 @@ export function initSettings() {
     const patch = {};
     if (!loaded) return patch;
     for (const [key, id] of Object.entries(providers)) if ($(id).value !== loaded[key]) patch[key] = $(id).value;
-    if ($("budget-percent").value !== baselinePercent) patch.budget_ratio = Number($("budget-percent").value) / 100;
+    const budgetPercent = $("budget-percent").valueAsNumber;
+    if (Number.isFinite(budgetPercent) && budgetPercent !== baselinePercent) patch.budget_ratio = scaleBudget(budgetPercent, -2);
     return patch;
   }
   function controls() {
@@ -22,19 +23,34 @@ export function initSettings() {
       $("llm-mode-help").textContent = !local
         ? "LLM 판별은 로컬 STT를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
         : "준비된 모드만 선택할 수 있습니다. 서버 파일 변경은 재시작 후, 웹 Vertex 연결 변경은 신규 작업부터 적용합니다. LLM은 원문을 교정하지 않고 의심 위치·위험도를 판별합니다.";
+      if ($("llm-provider").value === "vertex_gemini") {
+        $("llm-mode-help").textContent += " Vertex Gemini는 전사 텍스트와 주변 문맥을 Google Cloud로 전송합니다.";
+      }
       const cloud = $("cloud-provider");
-      const clovaReady = ["resident", "v2"].includes($("local-provider").value) && loaded.supported_providers.cloud_stt.includes("clova");
+      const clovaEngineSelected = ["resident", "v2"].includes($("local-provider").value);
+      const clovaEngineAvailable = loaded.supported_providers.local_stt.some(provider => ["resident", "v2"].includes(provider));
+      const clovaConnectionReady = loaded.supported_providers.cloud_stt.includes("clova");
+      const clovaReady = clovaEngineSelected && clovaConnectionReady;
       for (const option of cloud.options) {
         option.disabled = (option.value === "mock" && local) || (option.value === "clova" && !clovaReady);
       }
       if (!local) cloud.value = "mock";
       else if (!clovaReady || cloud.value !== "clova") cloud.value = "none";
       cloud.disabled = busy || !clovaReady;
-      $("budget-percent").disabled = busy || (local && cloud.value !== "clova");
-      if (cloud.value === "clova") {
+      const clovaSelected = cloud.value === "clova";
+      const budget = $("budget-percent");
+      budget.disabled = busy || (local && !clovaSelected);
+      if (!clovaEngineAvailable) $("provider-note").textContent = "CLOVA 구간 재전사를 사용하려면 서버에 v2 또는 상주 워커 실행체를 먼저 설정하세요.";
+      else if (!clovaEngineSelected) $("provider-note").textContent = "CLOVA 구간 재전사를 사용하려면 로컬 STT에서 v2 또는 상주 워커를 선택하세요.";
+      else if (!clovaConnectionReady) $("provider-note").textContent = "외부 서비스 연결에서 작업 음성 전송을 허용한 CLOVA 연결 버전을 등록하고 적용하세요.";
+      else $("provider-note").textContent = "제출자가 전송을 확인한 작업의 선택 음성 구간을 CLOVA에 보낼 수 있습니다.";
+      message("clova-budget-warning", clovaSelected && budget.valueAsNumber === 0
+        ? "예산이 0%면 CLOVA를 호출하지 않습니다. 재전사를 사용하려면 0%보다 큰 예산을 입력하세요."
+        : "");
+      if (clovaSelected) {
         $("budget-help").textContent = "전체 오디오의 CLOVA 예상 비용 대비 상한입니다. 15초 단위로 추정하며 실제 청구액은 별도입니다.";
       } else {
-        $("budget-help").textContent = local ? "외부 STT를 선택하면 예산이 적용됩니다. Vertex LLM 비용은 별도입니다." : "전체 음성을 클라우드 STT로 처리할 때의 비용 대비 예산입니다. 0%는 로컬 전사만 사용합니다. LLM 비용은 별도이며 Mock에서는 실제 과금이 발생하지 않습니다.";
+        $("budget-help").textContent = local ? "외부 STT를 선택하면 예산이 적용됩니다. Vertex LLM 비용은 별도입니다." : "Mock 재전사에 사용하는 모의 예산입니다.";
       }
     }
     $("save-settings").disabled = busy || conflict || !loaded || !$("settings-form").checkValidity() || !Object.keys(changes()).length;
@@ -62,11 +78,10 @@ export function initSettings() {
       }
       $(id).replaceChildren(...options); $(id).value = value[key];
     }
-    $("budget-percent").value = String(value.budget_ratio * 100);
-    baselinePercent = $("budget-percent").value;
-    showMode(value.pipeline_mode);
+    $("budget-percent").value = String(scaleBudget(value.budget_ratio, 2));
+    baselinePercent = $("budget-percent").valueAsNumber;
+    showMode(value);
     $("settings-mode-tag").textContent = value.pipeline_mode === "local" ? "LOCAL" : "MOCK";
-    $("provider-note").textContent = value.local_engine_configured ? "Vertex Gemini는 전사 텍스트·문맥을 Google Cloud로 전송합니다. 상주 워커에서 CLOVA를 선택하면 제출자가 확인한 작업의 선택 구간을 CLOVA에 보냅니다." : "현재 Mock 제공사만 실행할 수 있습니다. 서버에 로컬 실행체 설정 파일을 지정하면 로컬 전사를 선택할 수 있습니다.";
     const availability = (value.llm_options || []).filter(choice => choice.provider !== "none").map(choice => {
       const item = document.createElement("li");
       item.textContent = `${choice.label}: ${choice.reason}`;
@@ -98,7 +113,8 @@ export function initSettings() {
         body: JSON.stringify({ ...patch, expected_revision: loaded.revision }),
       });
       render(value); message("settings-error");
-      message("settings-success", "설정을 저장했습니다. 새로 접수하는 작업부터 적용됩니다.");
+      const noClovaCalls = value.cloud_stt_provider === "clova" && value.budget_ratio === 0;
+      message("settings-success", `설정을 저장했습니다. 새로 접수하는 작업부터 적용됩니다.${noClovaCalls ? " 예산이 0%여서 CLOVA는 호출하지 않습니다." : ""}`);
     } catch (error) {
       conflict = error.status === 409;
       message("settings-error", conflict ? "다른 화면에서 설정이 변경되었습니다. 입력값을 확인한 후 ‘다시 불러오기’로 최신 설정을 불러와 주세요." : error.message);

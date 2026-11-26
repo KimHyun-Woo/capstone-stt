@@ -2,11 +2,12 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from typing import get_args
 from uuid import uuid4
 
 import portalocker
 from pydantic import ValidationError
-from sqlalchemy import and_, event, or_, text, update
+from sqlalchemy import and_, event, func, or_, text, update
 from sqlmodel import Session, create_engine, select
 
 from stt_service.domain.intake import UploadReceipt, effective_settings
@@ -14,6 +15,8 @@ from stt_service.domain.llm import ExternalLlmUsage
 from stt_service.domain.models import (
     ErrorInfo,
     ExecutionSettings,
+    JobListStatus,
+    Outcome,
     ServiceError,
     SettingsPatch,
     utc_now,
@@ -303,16 +306,39 @@ class Store:
                 raise ServiceError("JOB_NOT_FOUND", "해당 작업을 찾을 수 없습니다.")
             return row
 
+    @staticmethod
+    def _job_page_query(limit: int, offset: int):
+        return (
+            select(JobRow)
+            .order_by(JobRow.created_at.desc(), JobRow.job_id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+
     def list_jobs(self, limit: int, offset: int) -> list[JobRow]:
         with Session(self.engine) as session:
-            return list(
-                session.exec(
-                    select(JobRow)
-                    .order_by(JobRow.created_at.desc(), JobRow.job_id.desc())
-                    .offset(offset)
-                    .limit(limit)
-                ).all()
-            )
+            return list(session.exec(self._job_page_query(limit, offset)).all())
+
+    def job_page(
+        self, limit: int, offset: int, *, query: str, status: JobListStatus | None
+    ) -> tuple[list[JobRow], int, int]:
+        filters = []
+        if query:
+            filters.append(func.instr(func.lower(JobRow.original_filename), func.lower(query)) > 0)
+        if status in get_args(Outcome):
+            filters.append(JobRow.outcome == status)
+        elif status is not None:
+            filters.append(JobRow.status == status)
+        count = select(func.count()).select_from(JobRow)
+        with Session(self.engine) as session:
+            # Start the SQLite read transaction before the first SELECT so the counts and rows share a snapshot.
+            session.exec(text("BEGIN"))
+            overall_total = session.exec(count).one()
+            total = session.exec(count.where(*filters)).one() if filters else overall_total
+            if offset >= total:
+                return [], total, overall_total
+            rows = session.exec(self._job_page_query(limit, offset).where(*filters)).all()
+            return list(rows), total, overall_total
 
     def file(self, job_id: str, role: str) -> JobFileRow:
         with Session(self.engine) as session:

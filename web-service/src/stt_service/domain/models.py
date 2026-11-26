@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 SUPPORTED_EXTENSIONS = (".wav", ".flac", ".mp3", ".aac", ".m4a")
 JobStatus = Literal["queued", "running", "completed", "cancelled"]
 Outcome = Literal["success", "partial_success", "failure"]
+JobListStatus = Literal[JobStatus, Outcome]
 
 
 def utc_timestamp(moment: datetime) -> str:

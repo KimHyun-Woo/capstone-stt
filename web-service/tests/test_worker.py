@@ -83,6 +83,8 @@ def test_partial_failure_preserves_original(worker_client, config, failures):
         worker.run_once()
     job = worker_client.get(location).json()
     assert job["outcome"] == "partial_success"
+    listing = worker_client.get("/v1/jobs?status=partial_success").json()
+    assert listing["total"] == 1 and listing["items"][0]["job_id"] == job["job_id"]
     assert job["metrics"]["failed_window_count"] == len(failures)
     segments = worker_client.get(location + "/segments").json()["segments"]
     failed = [s for s in segments if s["source"] == "retranscription_failed"]

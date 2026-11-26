@@ -6,7 +6,7 @@
 <section class="panel job-overview" aria-label="작업 정보">
   <div class="job-state-row"><span id="job-state" class="badge">조회 중</span><button id="cancel-job" class="button quiet small" type="button" hidden>대기 취소</button><button id="retry-job" class="button quiet small" type="button">다시 조회</button></div>
   <p id="job-cancel-error" class="alert error" role="alert" hidden></p>
-  <dl class="metadata"><div><dt>음성 길이</dt><dd id="job-duration">—</dd></div><div><dt>접수 일시</dt><dd id="job-created">—</dd></div><div class="job-id"><dt>작업 ID</dt><dd>{{ job_id }}</dd></div></dl>
+  <dl class="metadata"><div><dt>음성 길이</dt><dd id="job-duration">—</dd></div><div><dt>접수 일시 (KST)</dt><dd id="job-created">—</dd></div><div class="job-id"><dt>작업 ID</dt><dd>{{ job_id }}</dd></div></dl>
   <p id="job-llm-usage" class="muted small" hidden></p>
   <p class="muted small">이 작업 LLM: <span id="job-llm-mode">확인 중…</span></p>
   <p class="muted small">이 작업 STT: <span id="job-stt-mode">확인 중…</span></p>
@@ -17,7 +17,7 @@
   <div class="panel-heading"><h2 id="timings-heading">단계별 소요 시간</h2><button id="download-timings" type="button" class="button secondary small" disabled>시간 기록 저장</button></div>
   <dl class="metrics"><div><dt>대기</dt><dd id="timing-queue">—</dd></div><div><dt>워커 처리</dt><dd id="timing-worker">—</dd></div><div><dt>작업 등록 후 총 경과</dt><dd id="timing-total">—</dd></div></dl>
   <p id="timings-note" class="muted small">시간 기록을 확인하고 있습니다.</p>
-  <div id="timings-table" class="table-scroll" hidden><table><caption class="sr-only">단계별 시작·종료 시각과 소요 시간</caption><thead><tr><th scope="col">단계</th><th scope="col">상태</th><th scope="col">시작 (UTC)</th><th scope="col">종료 (UTC)</th><th scope="col">소요 시간</th></tr></thead><tbody id="timings-body"></tbody></table></div>
+  <div id="timings-table" class="table-scroll" hidden><table><caption class="sr-only">단계별 시작·종료 시각과 소요 시간</caption><thead><tr><th scope="col">단계</th><th scope="col">상태</th><th scope="col">시작 (KST)</th><th scope="col">종료 (KST)</th><th scope="col">소요 시간</th></tr></thead><tbody id="timings-body"></tbody></table></div>
   <p class="muted fine">로컬 전사에는 실행체 시작·모델 로딩, LLM에는 인증·통신이 포함됩니다. 파일 업로드와 접수 시 초기 검사는 총 경과에서 제외됩니다.</p>
 </section>
 <p id="job-cancelled" class="panel cancellation-note" role="status" hidden>대기 작업을 취소했습니다. 전사는 실행하지 않았으며 접수 정보와 원본 파일은 보존합니다.</p>
@@ -41,13 +41,19 @@
   <div class="resume-actions"><button id="submit-resume" class="button primary small" type="button" hidden>새 작업으로 재개</button><button id="reset-resume" class="button quiet small" type="button" hidden>요청 기록을 지우고 계획 다시 확인</button></div>
 </section>
 <div id="job-result" hidden>
-  <dl class="metrics"><div><dt>재전사 비율</dt><dd id="job-ratio">—</dd></div><div><dt>재전사 실패 요청</dt><dd id="job-failed-count">—</dd></div><div><dt>예상 비용</dt><dd id="job-cost">미설정</dd></div><div><dt>예상 과금 음성</dt><dd id="job-billing">—</dd></div></dl>
-  <section class="panel quality-panel" aria-labelledby="quality-heading">
+  <dl class="metrics"><div><dt>재전사 반영 비율</dt><dd id="job-ratio">—</dd></div><div><dt>재전사 시도 비율</dt><dd id="job-attempt-ratio">—</dd><dt class="small muted">실패·미확정</dt><dd class="metric-note" id="job-failed-count">—</dd></div><div><dt>예상 비용</dt><dd id="job-cost">미설정</dd></div><div><dt>예상 과금 음성</dt><dd id="job-billing">—</dd></div></dl>
+  <section class="panel transcript-panel" aria-labelledby="transcript-heading">
+    <div class="panel-heading"><h2 id="transcript-heading">최종 전사문</h2><div class="transcript-actions"><span class="mock-tag" id="result-mode-tag">확인 중</span><button id="copy-transcript" class="button secondary small" type="button" disabled>전사문 복사</button></div></div>
+    <pre id="transcript-text" class="transcript" tabindex="0"></pre>
+    <p id="v2-summary" class="result-note muted small" hidden></p>
+    <p id="result-note" class="result-note muted small"></p>
+    <p id="copy-transcript-status" class="result-note small" role="status" hidden></p>
+  </section>
+  <section id="job-quality" class="panel quality-panel" aria-labelledby="quality-heading" hidden>
     <div class="panel-heading"><h2 id="quality-heading">품질 지표</h2></div>
     <p id="quality-note" class="muted small">미측정</p>
     <dl id="quality-values" class="quality-values" hidden></dl>
   </section>
-  <section class="panel transcript-panel" aria-labelledby="transcript-heading"><div class="panel-heading"><h2 id="transcript-heading">최종 전사문</h2><span class="mock-tag" id="result-mode-tag">확인 중</span></div><pre id="transcript-text" class="transcript" tabindex="0"></pre><p class="result-note muted small" id="result-note"></p></section>
   <details class="panel segments-panel"><summary>구간 상세 <span id="segment-count" class="muted small"></span></summary><ol id="segments-list" class="segments-list"></ol></details>
 </div>
 {% endblock %}

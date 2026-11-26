@@ -124,9 +124,10 @@ def test_browser_queue_limit_cancel_and_retained_file(web):
     page, api, _ = web
     paths = []
     for index in range(10):
+        filename = "긴회의파일명" * 20 + ".wav" if index == 9 else f"대기-{index}.wav"
         response = api.post(
             "/v1/jobs",
-            files={"file": (f"대기-{index}.wav", wave_bytes())},
+            files={"file": (filename, wave_bytes())},
             data={"duplicate_policy": "create"},
         )
         assert response.status_code == 202
@@ -134,6 +135,10 @@ def test_browser_queue_limit_cancel_and_retained_file(web):
     page.goto(str(api.base_url))
     expect(page.locator("#queue-summary")).to_contain_text("대기 10건")
     expect(page.locator("#upload-limits")).to_contain_text("WAV")
+    page.set_viewport_size({"width": 1280, "height": 900})
+    expect(page.locator("#jobs-table-wrapper")).to_be_visible()
+    assert page.locator("#jobs-table-wrapper").evaluate("el => el.scrollWidth <= el.clientWidth")
+    expect(page.locator("#upload-batch-summary")).to_be_hidden()
     page.locator("#audio-file").set_input_files(
         {"name": "선택 유지.wav", "mimeType": "audio/wav", "buffer": wave_bytes()}
     )
@@ -142,7 +147,8 @@ def test_browser_queue_limit_cancel_and_retained_file(web):
     screenshot(page, "queue-full-desktop")
     page.get_by_role("button", name="대기-0.wav 대기 취소", exact=True).click()
     expect(page.locator("#queue-summary")).to_contain_text("대기 9건")
-    expect(page.locator("#selected-name")).to_have_text("선택 유지.wav")
+    expect(page.get_by_text("선택 유지.wav")).to_have_count(1)
+    expect(page.locator("#upload-items .upload-item-name")).to_have_text("1. 선택 유지.wav")
     expect(page.locator("#submit-upload")).to_be_enabled()
     cancelled_row = page.locator("#jobs-body tr").filter(has_text="대기-0.wav")
     expect(cancelled_row.locator('[data-field="status"]')).to_have_text("취소됨")
@@ -195,6 +201,7 @@ def test_browser_duplicate_notice_requires_new_intent_for_rerun(web):
     page.locator("#submit-upload").click()
     duplicate = page.locator('.upload-item[data-status="duplicate"]')
     expect(duplicate).to_be_visible()
+    expect(duplicate).to_contain_text("외부 LLM이나 CLOVA Speech를 다시 호출하면 추가 비용")
     expect(page.locator("#pending-upload")).to_be_hidden()
     expect(page.locator("#upload-error")).to_be_hidden()
     expect(page.locator("#submit-upload")).to_be_disabled()
@@ -345,6 +352,70 @@ def test_browser_validation_and_single_post(web):
     assert len(api.get("/v1/jobs").json()["items"]) == 1
 
 
+def test_browser_upload_progress_preserves_other_rows_and_focus(web):
+    page, api, _ = web
+    page.add_init_script("""(() => {
+      const send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function (body) {
+        if (body instanceof FormData && body.has('file')) window.currentTestUpload = this.upload;
+        return send.call(this, body);
+      };
+    })()""")
+    posts, held = [], []
+
+    def hold_second(route):
+        if route.request.method == "POST":
+            posts.append(route.request)
+            if len(posts) == 2:
+                held.append(route)
+                return
+        route.continue_()
+
+    page.route("**/v1/jobs", hold_second)
+    page.goto(str(api.base_url))
+    expect(page.locator("#upload-limits")).to_contain_text("WAV")
+    page.locator("#audio-file").set_input_files(
+        [
+            {"name": "first.wav", "mimeType": "audio/wav", "buffer": wave_bytes(0.25)},
+            {"name": "second.wav", "mimeType": "audio/wav", "buffer": wave_bytes(0.5)},
+        ]
+    )
+    expect(page.locator("#upload-batch-summary")).to_contain_text("목록 2개 · 합계")
+    page.locator("#submit-upload").click()
+    first_link = page.locator('.upload-item[data-status="accepted"] a')
+    expect(first_link).to_be_visible()
+    page.wait_for_function(
+        "window.currentTestUpload && document.querySelector('.upload-item[data-status=sending] progress')"
+    )
+    expect(page.locator('.upload-item[data-status="sending"]')).to_contain_text("second.wav")
+    first_link.focus()
+    stats = page.evaluate("""() => {
+      const list = document.querySelector('#upload-items');
+      const first = list.firstElementChild;
+      const link = document.activeElement;
+      const progress = list.querySelector('progress');
+      const upload = window.currentTestUpload;
+      upload.dispatchEvent(new ProgressEvent('progress', {lengthComputable: true, loaded: 1, total: 4}));
+      const value = progress.value;
+      upload.dispatchEvent(new ProgressEvent('load'));
+      return {
+        value, sameRow: list.firstElementChild === first,
+        sameProgress: progress === list.querySelector('progress'),
+        sameFocus: link === document.activeElement, determinate: progress.hasAttribute('value')
+      };
+    }""")
+    assert stats == {
+        "value": 25,
+        "sameRow": True,
+        "sameProgress": True,
+        "sameFocus": True,
+        "determinate": False,
+    }
+    assert len(held) == 1
+    held[0].continue_()
+    expect(page.locator('.upload-item[data-status="accepted"]')).to_have_count(2)
+
+
 def test_browser_settings_conflict_and_new_job_only(web):
     page, api, _ = web
     before = api.post("/v1/jobs", files={"file": ("before.wav", wave_bytes())}).json()["job_id"]
@@ -354,7 +425,7 @@ def test_browser_settings_conflict_and_new_job_only(web):
     page.locator("#budget-percent").fill("20.5")
     assert (
         api.patch(
-            "/v1/admin/settings", json={"expected_revision": 1, "budget_ratio": 0.3}
+            "/v1/admin/settings", json={"expected_revision": 1, "budget_ratio": 0.29}
         ).status_code
         == 200
     )
@@ -363,7 +434,7 @@ def test_browser_settings_conflict_and_new_job_only(web):
     expect(page.locator("#budget-percent")).to_have_value("20.5")
     expect(page.locator("#save-settings")).to_be_disabled()
     page.locator("#reload-settings").click()
-    expect(page.locator("#budget-percent")).to_have_value("30")
+    expect(page.locator("#budget-percent")).to_have_value("29")
     page.locator("#budget-percent").fill("20.5")
     page.locator("#save-settings").click()
     expect(page.locator("#settings-success")).to_contain_text("새로 접수")
@@ -456,22 +527,41 @@ def test_browser_result_read_failure_is_retryable(web):
 def test_browser_pagination_keeps_current_page_after_read_failure(web):
     page, api, data = web
     for index in range(21):
-        seed(data, filename=f"회의-{index:02d}.wav")
+        seed(data, filename="지난회의_Archive.wav" if index == 0 else f"회의-{index:02d}.wav")
     page.goto(str(api.base_url))
     expect(page.locator(".filename-link")).to_have_count(20)
+    expect(page.locator("#jobs-count")).to_have_text("총 21건")
     expect(page.locator("#next-page")).to_be_enabled()
-    page.route("**/v1/jobs?limit=21&offset=20", lambda route: route.abort())
+    page.route("**/v1/jobs?limit=20&offset=20", lambda route: route.abort())
     page.locator("#next-page").click()
     expect(page.locator("#jobs-error")).to_be_visible()
     expect(page.locator("#page-label")).to_have_text("1 페이지")
     expect(page.locator(".filename-link")).to_have_count(20)
-    page.unroute("**/v1/jobs?limit=21&offset=20")
+    page.unroute("**/v1/jobs?limit=20&offset=20")
     page.locator("#next-page").click()
     expect(page.locator("#page-label")).to_have_text("2 페이지")
     expect(page.locator(".filename-link")).to_have_count(1)
     expect(page.locator("#next-page")).to_be_disabled()
     page.locator("#previous-page").click()
     expect(page.locator("#page-label")).to_have_text("1 페이지")
+    expect(page.get_by_role("link", name="지난회의_Archive.wav")).to_have_count(0)
+    query = page.get_by_role("searchbox", name="파일명 검색")
+    query.fill("archive")
+    query.press("Enter")
+    expect(page.locator("#jobs-count")).to_have_text("검색 결과 1건 · 전체 21건")
+    expect(page.locator(".filename-link")).to_have_text("지난회의_Archive.wav")
+    expect(page.locator("#next-page")).to_be_disabled()
+    page.locator("#jobs-status-filter").select_option("success")
+    expect(page.locator("#jobs-count")).to_have_text("검색 결과 1건 · 전체 21건")
+    page.locator("#jobs-status-filter").select_option("failure")
+    expect(page.locator("#jobs-count")).to_have_text("검색 결과 0건 · 전체 21건")
+    expect(page.locator("#jobs-empty-title")).to_have_text("조건에 맞는 작업이 없습니다.")
+    page.locator("#reset-jobs-filters").click()
+    expect(page.locator("#jobs-count")).to_have_text("총 21건")
+    expect(query).to_have_value("")
+    expect(page.locator("#jobs-status-filter")).to_have_value("")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 @pytest.mark.skipif(
@@ -676,6 +766,8 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
         if case in {"mixed", "all_excluded", "empty"}:
             offsets = {"mixed": [(0, 1), (0, 99)], "all_excluded": [(0, 99)], "empty": []}
             value = vertex_with_positions(request, [offsets[case]])
+        if case == "empty":
+            value["usageMetadata"].pop("thoughtsTokenCount")
         return httpx.Response(200, json=value)
 
     with selected_client(config) as client:
@@ -700,7 +792,7 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
         with live_server(data, port) as api:
             page.goto(str(api.base_url) + "/settings")
             expect(page.locator("#llm-provider")).to_have_value("vertex_gemini")
-            expect(page.locator("#provider-note")).to_contain_text("Google Cloud로 전송")
+            expect(page.locator("#llm-mode-help")).to_contain_text("Google Cloud로 전송")
             page.locator("#llm-provider").select_option("none")
             page.locator("#save-settings").click()
             expect(page.locator("#settings-success")).to_be_visible()
@@ -710,6 +802,12 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
             assert api.get("/v1/admin/settings").json()["llm_provider"] == "vertex_gemini"
             page.goto(str(api.base_url) + f"/jobs/{job_id}")
             expect(page.locator("#job-llm-usage")).to_contain_text("요청 시도 1회")
+            expect(page.locator("#job-llm-usage")).to_contain_text("gemini-test-double")
+            expect(page.locator("#job-llm-usage")).to_contain_text("입력 토큰 42")
+            expect(page.locator("#job-llm-usage")).to_contain_text("출력 토큰 12")
+            expect(page.locator("#job-llm-usage")).to_contain_text(
+                "추론 토큰 미보고" if case == "empty" else "추론 토큰 3"
+            )
             expect(page.locator("#job-llm-usage")).to_contain_text("보고된 총 토큰 57")
             expect(page.locator("#job-llm-usage")).to_contain_text("크레딧 적용은 Google Cloud")
             if case == "failed":
@@ -735,6 +833,8 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
             elif case in {"mixed", "all_excluded", "empty"}:
                 expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
                 page.locator(".segments-panel > summary").click()
+                if case == "mixed":
+                    expect(page.locator("#segments-list mark")).to_have_text("😀")
                 expect(page.locator("#job-resume")).to_be_hidden()
                 if case == "empty":
                     expect(page.locator("#job-state")).to_have_text("성공")
@@ -805,3 +905,72 @@ def test_browser_phase_timings_and_json_download_survive_reload(web):
     page.reload()
     expect(page.locator("#timings-body tr")).to_have_count(4)
     screenshot(page, "job-phase-timings")
+
+
+def test_browser_live_processing_stages_and_long_segment_timecodes(web):
+    page, api, data = web
+    job_id = seed(data)
+    path = f"/v1/jobs/{job_id}"
+    job = api.get(path).json()
+    job.update(
+        duration_ms=10_800_000,
+        pipeline_mode="local",
+        local_stt_provider="v2",
+        llm_provider="vertex_gemini",
+        status="running",
+        outcome=None,
+        progress_percent=None,
+        timings=None,
+        created_at="2026-11-26T17:32:47.099034Z",
+    )
+    page.route(f"**{path}", lambda route: route.fulfill(json=job))
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(str(api.base_url) + f"/jobs/{job_id}")
+    title = page.locator("#processing-title")
+    expect(title).to_have_text("작업을 처리하고 있습니다")
+    stages = []
+    for key, label in (
+        ("local_transcription", "로컬 전사"),
+        ("llm_risk", "Vertex Gemini 판별"),
+        ("clova_retranscription", "CLOVA 구간 재전사"),
+        ("result_save", "결과 파일·DB 저장"),
+    ):
+        stage = {"stage": key, "status": "running", "started_at": job["created_at"]}
+        stages.append(stage)
+        job["timings"] = {"stages": stages}
+        expect(title).to_have_text(f"{label} 진행 중")
+        assert page.locator("#processing-progress").get_attribute("value") is None
+        stage["status"] = "completed"
+    segment = {
+        "segment_id": "s1",
+        "text": "결과",
+        "local_text": "결과",
+        "original_text": "결과",
+        "source": "local",
+    }
+    page.route(f"**{path}/transcript", lambda route: route.fulfill(json={"text": "결과"}))
+    page.route(
+        f"**{path}/segments",
+        lambda route: route.fulfill(
+            json={
+                "segments": [
+                    segment | {"start_ms": 3_599_000, "end_ms": 3_600_000},
+                    segment | {"segment_id": "s2", "start_ms": 3_912_000, "end_ms": 10_800_000},
+                ]
+            }
+        ),
+    )
+    job.update(status="completed", outcome="success")
+    expect(page.locator("#job-result")).to_be_visible()
+    expect(page.locator("#job-created")).to_have_text("11. 27. 02:32")
+    expect(page.locator("#timings-table th")).to_contain_text(
+        ["단계", "상태", "시작 (KST)", "종료 (KST)", "소요 시간"]
+    )
+    expect(page.locator("#timings-body tr:first-child td:nth-child(3)")).to_have_text(
+        "11. 27. 02:32:47"
+    )
+    assert page.locator("#timings-table").evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.locator(".segments-panel > summary").click()
+    expect(page.locator(".segment-time")).to_have_text(
+        ["00:59:59 – 01:00:00", "01:05:12 – 03:00:00"]
+    )

@@ -69,6 +69,17 @@ export function poll(task, onError, interval = 2000) {
   } };
 }
 export const percent = (value) => value == null ? "—" : `${(value * 100).toLocaleString("ko-KR", { maximumFractionDigits: 1 })}%`;
+export function scaleBudget(value, places) {
+  const [digits, exponent = "0"] = String(value).split("e");
+  return Number(`${digits}e${Number(exponent) + places}`);
+}
+export function retranscriptionApplied(job) {
+  if (job.status !== "completed") return "—";
+  const { attempted_window_count, retranscription_ratio, successful_retranscription_ratio } = job.metrics;
+  if (successful_retranscription_ratio == null) return "기록 없음";
+  if (successful_retranscription_ratio === 0 && !attempted_window_count && !retranscription_ratio) return "미시도";
+  return percent(successful_retranscription_ratio);
+}
 export function bytes(value) {
   const units = ["B", "KiB", "MiB", "GiB"];
   let index = 0;
@@ -89,12 +100,23 @@ export function durationLimit(ms) {
 export function llmLabel(provider) {
   return { none: "사용 안 함", ollama: "로컬 LLM · Ollama", vertex_gemini: "외부 LLM · Vertex Gemini" }[provider] || "확인 중";
 }
-export function timestamp(value) {
-  return new Intl.DateTimeFormat("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
+export function localSttLabel(provider) {
+  return { v2: "로컬 STT · v2", v1: "로컬 STT · v1", resident: "로컬 STT · 상주 워커", mock: "Mock · 모의 제공사" }[provider] || "STT 확인 중";
 }
-export function timecode(ms) {
+const kstTimeOptions = { timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+const kstMinutes = new Intl.DateTimeFormat("ko-KR", kstTimeOptions);
+const kstSeconds = new Intl.DateTimeFormat("ko-KR", { ...kstTimeOptions, second: "2-digit" });
+export function timestamp(value, showSeconds = false) {
+  if (value == null) return "—";
+  const time = new Date(value);
+  return Number.isNaN(time.getTime()) ? "—" : (showSeconds ? kstSeconds : kstMinutes).format(time);
+}
+export function timecode(ms, showHours = false) {
   const seconds = Math.floor(ms / 1000);
-  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  const hours = Math.floor(seconds / 3600);
+  const minutesAndSeconds = [Math.floor(seconds / 60) % 60, seconds % 60];
+  const parts = hours || showHours ? [hours, ...minutesAndSeconds] : minutesAndSeconds;
+  return parts.map(part => String(part).padStart(2, "0")).join(":");
 }
 export function cost(value) {
   if (value?.hybrid_estimated_amount == null || !value.currency) return "미설정";
@@ -108,14 +130,20 @@ export function badge(element, job) {
   element.className = `badge ${style}`;
 }
 export let workerAvailable = null;
-export function showMode(mode) {
-  $("mode-tag").textContent = mode === "local" ? "LOCAL" : "MOCK";
-  $("mode-description").textContent = mode === "local" ? "로컬 전사 모드 · 서버에 설정한 전사 엔진을 사용합니다." : "모의 전사 모드 · 실제 음성 인식 결과가 아닙니다.";
+export function showMode(settings) {
+  const local = settings.pipeline_mode === "local";
+  const external = [];
+  if (local && settings.llm_provider === "vertex_gemini") external.push("Vertex Gemini · 전사 텍스트와 문맥");
+  if (local && settings.cloud_stt_provider === "clova" && settings.budget_ratio > 0) external.push("CLOVA Speech · 동의한 작업의 선택 음성 구간");
+  $("mode-tag").textContent = local ? "LOCAL" : "MOCK";
+  $("mode-description").textContent = local
+    ? `로컬 STT로 전사합니다.${external.length ? ` 외부 전송 가능 · ${external.join(" / ")}.` : ""}`
+    : "모의 전사 모드 · 실제 음성 인식 결과가 아닙니다.";
 }
 export function initHealth() {
   poll(async (signal) => {
     const health = await json("/healthz", { signal });
-    if (document.body.dataset.page !== "job") showMode(health.pipeline_mode);
+    if (document.body.dataset.page !== "job") showMode(health);
     workerAvailable = health.worker_available;
     $("worker-status").className = `worker-status ${workerAvailable ? "is-online" : "is-offline"}`;
     $("worker-label").textContent = workerAvailable ? "처리기 연결됨" : "처리기 연결 안 됨";

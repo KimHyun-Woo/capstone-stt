@@ -136,11 +136,39 @@ def test_list_order_and_path_filename(client, config):
     b = submit(client, r"C:\private\second.wav").json()["job_id"]
     result = client.get("/v1/jobs?limit=1").json()
     assert result["limit"] == 1 and result["offset"] == 0
+    assert result["total"] == result["overall_total"] == 2
     assert result["items"][0]["job_id"] == b
     assert client.get("/v1/jobs?limit=1&offset=1").json()["items"][0]["job_id"] == a
     paths = list((config.data_dir / "jobs").glob("*/input.wav"))
     assert len(paths) == 2
     assert not (config.data_dir / "unsafe.wav").exists()
+
+
+def test_job_listing_search_and_status_counts_ignore_page_boundaries(client, app):
+    running = submit(client, "회의_Report%01.wav").json()["job_id"]
+    cancelled = submit(client, "회의XReport101.wav").json()["job_id"]
+    queued = submit(client, "회의_Report%02.wav").json()["job_id"]
+    failed = submit(client, "회의_Report%03.wav", b"").json()["job_id"]
+    assert app.state.store.claim("test-worker").job_id == running
+    assert client.post(f"/v1/jobs/{cancelled}/cancel").status_code == 200
+
+    def listing(**params):
+        response = client.get("/v1/jobs", params=params)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["overall_total"] == 4
+        return data["total"], [item["job_id"] for item in data["items"]]
+
+    assert listing(q=" _report% ", limit=1) == (3, [failed])
+    assert listing(q="_REPORT%", limit=1, offset=2) == (3, [running])
+    assert listing(q="_REPORT%", limit=1, offset=30) == (3, [])
+    assert listing(q="_REPORT%", status="queued") == (1, [queued])
+    assert listing(q="_REPORT%", status="cancelled") == (0, [])
+    assert listing(status="cancelled") == (1, [cancelled])
+    assert listing(status="running") == (1, [running])
+    assert listing(status="completed") == (1, [failed])
+    assert listing(status="failure") == (1, [failed])
+    assert client.get("/v1/jobs", params={"status": "invalid"}).status_code == 422
 
 
 def test_tool_failure_and_db_failure_cleanup(client, app, config, monkeypatch):

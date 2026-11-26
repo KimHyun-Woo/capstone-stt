@@ -30,7 +30,7 @@
 <div class="workspace">
   <header class="topbar"><span>음성 전사 관리</span><span id="worker-status" class="worker-status" role="status"><span class="status-dot" aria-hidden="true"></span><span id="worker-label">처리기 확인 중</span></span></header>
   <main id="main-content">
-    <div class="mock-notice" id="mode-notice"><span class="mock-tag" id="mode-tag">{{ 'LOCAL' if current_mode == 'local' else 'MOCK' if current_mode == 'mock' else '확인 중' }}</span><span id="mode-description">{{ '로컬 전사 모드 · 서버에 설정한 전사 엔진을 사용합니다.' if current_mode == 'local' else '모의 전사 모드 · 실제 음성 인식 결과가 아닙니다.' if current_mode == 'mock' else '작업의 실행 모드를 확인하고 있습니다.' }}</span></div>
+    <div class="mock-notice" id="mode-notice"><span class="mock-tag" id="mode-tag">{{ 'LOCAL' if current_mode == 'local' else 'MOCK' if current_mode == 'mock' else '확인 중' }}</span><span id="mode-description">{{ '로컬 STT로 전사합니다. 외부 전송 설정을 확인하고 있습니다.' if current_mode == 'local' else '모의 전사 모드 · 실제 음성 인식 결과가 아닙니다.' if current_mode == 'mock' else '작업의 실행 모드를 확인하고 있습니다.' }}</span></div>
     <noscript><p class="alert error">파일 제출과 결과 조회를 위해 JavaScript를 켜 주세요.</p></noscript>
     {% block content %}{% endblock %}
     <footer>Capstone STT <span aria-hidden="true">·</span> 파일 접수부터 결과 확인까지</footer>

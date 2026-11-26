@@ -78,6 +78,8 @@ class Job(BaseModel):
     pipeline_mode: Literal["mock", "local"]
     local_stt_provider: Literal["mock", "v1", "resident", "v2"] = "mock"
     llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
+    cloud_stt_provider: Literal["mock", "none", "clova"] = "mock"
+    budget_ratio: float | None = None
     settings_revision: int
     created_at: str
     started_at: str | None
@@ -100,21 +102,22 @@ class Job(BaseModel):
             "error",
             "llm_provider",
             "local_stt_provider",
+            "cloud_stt_provider",
+            "budget_ratio",
             "timings",
             "warnings",
             "root_job_id",
             "queue_position",
         }
+        settings = ExecutionSettings.model_validate_json(row.settings_snapshot_json)
         return cls(
             **{name: getattr(row, name) for name in public_fields},
             root_job_id=row.root_job_id or row.job_id,
             queue_position=queue_position if row.status == "queued" else None,
-            llm_provider=ExecutionSettings.model_validate_json(
-                row.settings_snapshot_json
-            ).llm_provider,
-            local_stt_provider=ExecutionSettings.model_validate_json(
-                row.settings_snapshot_json
-            ).local_stt_provider,
+            llm_provider=settings.llm_provider,
+            local_stt_provider=settings.local_stt_provider,
+            cloud_stt_provider=settings.cloud_stt_provider,
+            budget_ratio=settings.budget_ratio,
             error=ErrorInfo.model_validate_json(row.error_json) if row.error_json else None,
             metrics=Metrics.model_validate_json(row.metrics_json)
             if row.metrics_json
@@ -137,6 +140,8 @@ class JobCollection(BaseModel):
     items: list[Job]
     limit: int
     offset: int
+    total: int = Field(ge=0, description="파일명과 상태 조건에 맞는 전체 작업 수")
+    overall_total: int = Field(ge=0, description="조건을 적용하기 전 전체 작업 수")
 
 
 class Transcript(BaseModel):
@@ -179,6 +184,11 @@ class ClovaRunView(BaseModel):
         )
 
 
+class V2Summary(BaseModel):
+    vad_region_count: int = Field(ge=0)
+    word_count: int = Field(ge=0)
+
+
 class SegmentCollection(BaseModel):
     job_id: UUID
     pipeline_mode: Literal["mock", "local"]
@@ -186,6 +196,7 @@ class SegmentCollection(BaseModel):
     llm: RiskRun | None = None
     clova: ClovaRunView | None = None
     quality: QualityReport | None = None
+    v2_summary: V2Summary | None = None
     warnings: list[StageWarning] = Field(default_factory=list)
 
 
@@ -309,5 +320,8 @@ class Settings(ExecutionSettings):
 class Health(BaseModel):
     service: Literal["ok"] = "ok"
     pipeline_mode: Literal["mock", "local"] = "mock"
+    llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
+    cloud_stt_provider: Literal["mock", "none", "clova"] = "mock"
+    budget_ratio: float | None = None
     worker_available: bool = False
     worker_last_seen_at: str | None = None

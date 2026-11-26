@@ -5,7 +5,7 @@ from asyncer import asyncify
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from stt_service.domain.models import ServiceError
+from stt_service.domain.models import JobListStatus, ServiceError
 
 from .errors import ERROR_RESPONSES
 from .schemas import (
@@ -15,6 +15,7 @@ from .schemas import (
     JobCollection,
     SegmentCollection,
     Transcript,
+    V2Summary,
     V2Transcript,
 )
 from .uploads import upload_bound, uploaded_file
@@ -94,13 +95,19 @@ def list_jobs(
     request: Request,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    q: Annotated[str, Query(max_length=255, description="파일명 부분 검색")] = "",
+    status: Annotated[JobListStatus | None, Query(description="작업 상태 또는 완료 결과")] = None,
 ) -> JobCollection:
-    rows = request.app.state.store.list_jobs(limit, offset)
+    rows, total, overall_total = request.app.state.store.job_page(
+        limit, offset, query=q.strip(), status=status
+    )
     positions = request.app.state.store.queue_positions()
     return JobCollection(
         items=[Job.from_row(row, positions.get(row.job_id)) for row in rows],
         limit=limit,
         offset=offset,
+        total=total,
+        overall_total=overall_total,
     )
 
 
@@ -144,6 +151,7 @@ def get_transcript(
 @router.get("/{job_id}/segments", summary="구간별 원문·최종문·처리 출처 조회")
 def get_segments(request: Request, job_id: UUID) -> SegmentCollection:
     result = request.app.state.results.load(str(job_id))
+    document = result.transcription_v2
     return SegmentCollection(
         job_id=job_id,
         pipeline_mode=result.pipeline_mode,
@@ -151,6 +159,12 @@ def get_segments(request: Request, job_id: UUID) -> SegmentCollection:
         llm=result.llm,
         clova=ClovaRunView.from_run(result.clova) if result.clova else None,
         quality=result.quality,
+        v2_summary=V2Summary(
+            vad_region_count=len(document.vad_regions),
+            word_count=sum(len(segment.words) for segment in document.segments),
+        )
+        if document is not None
+        else None,
         warnings=result.warnings,
     )
 

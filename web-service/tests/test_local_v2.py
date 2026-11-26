@@ -195,6 +195,7 @@ def test_web_upload_save_reload_and_raw_data_endpoint(tmp_path):
             assert str(tmp_path) not in json.dumps(data)
             collection = api.get(path + "/segments").json()
             assert collection["segments"][0]["review"] is None
+            assert collection["v2_summary"] == {"vad_region_count": 1, "word_count": 2}
             store = Store(config.data_dir)
             checkpoints = store.checkpoints(path.rsplit("/", 1)[-1])
             raw = next(c for c in checkpoints if c.stage == "v2_output")

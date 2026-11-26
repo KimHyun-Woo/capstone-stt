@@ -2,10 +2,20 @@ import { $, json, message, timestamp } from "./common.js";
 
 export function initConnections() {
   const root = "/v1/admin/connections", providers = { vertex: "vertex_gemini", clova: "clova" };
+  const prefixes = Object.keys(providers);
   let csrf = null, busy = false, data = null, lastAction = null;
   const listeners = new Set();
   const selected = prefix => data?.connections.find(x => x.provider === providers[prefix]);
   const version = prefix => selected(prefix)?.versions.find(x => x.version_id === $(`${prefix}-version`).value);
+  function selectTab(prefix) {
+    for (const name of prefixes) {
+      const active = name === prefix;
+      const tab = $(`${name}-tab`);
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      $(`${name}-panel`).hidden = !active;
+    }
+  }
   function inputConfig(prefix) {
     return prefix === "vertex" ? {
       auth_mode: $("vertex-auth").value, project_id: $("vertex-auth").value === "adc" ? $("vertex-project").value : null,
@@ -20,7 +30,7 @@ export function initConnections() {
       Object.entries(inputConfig(prefix)).every(([key, value]) => row.config[key] === value);
   }
   function controls() {
-    for (const prefix of Object.keys(providers)) {
+    for (const prefix of prefixes) {
       const row = version(prefix), enabled = !!row && !row.revoked;
       $(`${prefix}-fields`).disabled = busy || !data;
       $(`${prefix}-save`).disabled = busy || !data || !data.secret_storage_available;
@@ -39,6 +49,13 @@ export function initConnections() {
     for (const listener of listeners) listener();
   }
   function clearSecrets() { for (const id of ["vertex-secret", "clova-secret", "clova-url"]) $(id).value = ""; }
+  function clovaAvailability(connection) {
+    if (connection.pipeline_ready) return "전사 설정에서 v2 또는 상주 워커와 CLOVA를 선택할 수 있습니다.";
+    const active = connection.versions.find(row => row.version_id === connection.active_version);
+    if (!active) return "일반 작업에 사용하려면 작업 음성 전송을 허용한 연결 버전을 적용하세요.";
+    if (!active.config.allow_job_audio_export) return "일반 작업에서 CLOVA를 사용하려면 작업 음성 전송을 허용한 버전을 등록하고 적용하세요.";
+    return "CLOVA 재전사에는 v2 또는 상주 워커 실행체 설정이 필요합니다.";
+  }
   function show(prefix) {
     const connection = selected(prefix), row = version(prefix), config = row?.config;
     clearSecrets();
@@ -58,15 +75,24 @@ export function initConnections() {
       }
     }
     $(`${prefix}-reuse`).checked = false;
-    const state = { registered: "등록·미검증", local_ready: "로컬 준비 확인 · 권한 미검증", error: "설정 재확인 필요" };
-    $(`${prefix}-connection-state`).textContent = `${row ? `${row.revoked ? "폐기됨" : state[row.check_state]} · 등록 ${timestamp(row.created_at)}` : "등록된 웹 연결 없음"} · ${connection?.active_version ? "신규 적용 버전 있음" : connection?.legacy_configured ? "기존 서버 파일 설정 사용" : "신규 적용 중지/미설정"}${prefix === "clova" ? (connection?.pipeline_ready ? " · 상주 워커 설정에서 CLOVA 선택 가능" : " · 상주 워커 또는 작업 음성 전송 허용 설정 필요") : connection?.pipeline_ready ? " · 적용 후 전사 설정에서 Vertex 선택 가능" : " · 로컬 STT 실행체 설정 필요"}`;
+    const state = { registered: "등록·미검증", local_ready: "로컬 검사 통과", error: "설정 재확인 필요" };
+    const checkBadge = $(`${prefix}-check-state`);
+    checkBadge.textContent = row ? row.revoked ? "폐기됨" : state[row.check_state] : "등록된 웹 연결 없음";
+    checkBadge.className = `badge${row?.revoked || row?.check_state === "error" ? " partial" : ""}`;
+    const applied = connection.active_version
+      ? connection.active_version === row?.version_id ? "이 버전 적용 중" : "다른 버전 적용 중"
+      : connection.legacy_configured ? "기존 서버 파일 설정 사용" : "적용한 연결 버전 없음";
+    message(`${prefix}-apply-state`, applied);
+    $(`${prefix}-apply-state`).className = connection.active_version ? "badge success" : "badge";
+    const availability = prefix === "clova" ? clovaAvailability(connection) : connection.pipeline_ready ? "연결을 적용한 뒤 전사 설정에서 Vertex를 선택하세요." : "로컬 STT 실행체 설정이 필요합니다.";
+    message(`${prefix}-connection-hint`, availability);
     const probe = connection?.probes.find(x => x.version_id === row?.version_id);
     $(`${prefix}-probe-state`).textContent = probe ? `마지막 시험: ${probe.state} · ${timestamp(probe.created_at)}${probe.report?.code ? ` · ${probe.report.code}` : ""}. 이 버전의 과거 시험이며 현재 가용성·무료 적용을 보장하지 않습니다.` : "이 버전의 실제 시험 기록 없음";
     controls();
   }
   function render(value, newPrefix = null) {
     data = value;
-    for (const prefix of Object.keys(providers)) {
+    for (const prefix of prefixes) {
       const connection = selected(prefix), dropdown = $(`${prefix}-version`), previous = dropdown.value;
       dropdown.replaceChildren(...connection.versions.map(row => {
         const option = document.createElement("option"); option.value = row.version_id;
@@ -89,6 +115,25 @@ export function initConnections() {
   }
   async function post(path, body, key) {
     return json(root + path, { method: "POST", headers: { "Content-Type": "application/json", "X-STT-CSRF": csrf, ...(key ? { "Idempotency-Key": key } : {}) }, body: body == null ? undefined : JSON.stringify(body) });
+  }
+  function actionFeedback(prefix, kind, result) {
+    const label = prefix === "clova" ? "CLOVA Speech" : "Vertex Gemini";
+    if (kind === "save") {
+      const next = prefix === "clova" && !version(prefix)?.config.allow_job_audio_export
+        ? " 일반 작업에서 사용하려면 작업 음성 전송을 허용한 버전을 등록하세요." : "";
+      return `${label} 연결 버전을 등록했습니다. 설정 검사를 진행하세요.${next}`;
+    }
+    if (kind === "check") return result.state === "local_ready"
+      ? "로컬 설정 검사를 통과했습니다. 제공사 권한 검증은 수행하지 않았습니다. 준비가 됐다면 연결 버전을 적용하세요."
+      : `로컬 설정 검사에 실패했습니다. ${result.code ? `${result.code} · ` : ""}인증 준비와 입력값을 확인하세요.`;
+    if (kind === "publish") {
+      if (prefix === "clova") return `${label} 연결 버전을 적용했습니다. ${clovaAvailability(selected(prefix))}`;
+      if (!version(prefix)?.config.allow_text_export) return `${label} 연결 버전을 적용했습니다. 전사에 사용하려면 텍스트 전송을 허용한 버전을 등록하고 적용하세요.`;
+      return `${label} 연결 버전을 적용했습니다. ${selected(prefix).pipeline_ready ? "전사 설정에서 Vertex Gemini를 선택하고 저장하세요." : "전사에 사용하려면 로컬 STT 실행체를 설정하세요."}`;
+    }
+    if (kind === "disable") return `${label} 연결 사용을 중지했습니다. 다시 사용하려면 연결 버전을 적용하세요.`;
+    if (kind === "revoke") return `${label} 인증 버전을 폐기했습니다.`;
+    return `시험 결과 · ${result.state}. ${result.report?.code || "사용량과 금액은 제공사 기록에서 확인하세요."}`;
   }
   async function action(prefix, kind) {
     if (busy || !data || !csrf) return;
@@ -113,13 +158,24 @@ export function initConnections() {
     try {
       const result = await post(path, payload, key);
       if (result.connections) render(result, kind === "save" ? prefix : null);
-      else { render(await json(root, { headers: { "X-STT-CSRF": csrf } })); message("connections-message", kind === "check" ? `설정 검사: ${result.state}. 모델 호출·권한 검증은 수행하지 않았습니다.` : `시험 결과: ${result.state}. ${result.report?.code || "사용량·금액은 제공사 기록에서도 확인하세요."}`); }
+      else render(await json(root, { headers: { "X-STT-CSRF": csrf } }));
+      message("connections-message", actionFeedback(prefix, kind, result));
       lastAction = { prefix, kind, ok: true, versionId: version(prefix)?.version_id, result };
       if (["publish", "disable", "revoke"].includes(kind)) window.dispatchEvent(new Event("connections-changed"));
     } catch (error) { lastAction = { prefix, kind, ok: false, code: error.code }; message("connections-error", `${error.message} 저장 응답이 불명확하면 다시 불러와 버전을 확인하세요. 자동 재전송하지 않습니다.`); }
     finally { clearSecrets(); busy = false; controls(); }
   }
-  for (const prefix of Object.keys(providers)) {
+  for (const [index, prefix] of prefixes.entries()) {
+    const tab = $(`${prefix}-tab`);
+    tab.addEventListener("click", () => selectTab(prefix));
+    tab.addEventListener("keydown", event => {
+      const offset = { ArrowLeft: -1, ArrowRight: 1, Home: -index, End: prefixes.length - 1 - index }[event.key];
+      if (offset === undefined) return;
+      event.preventDefault();
+      const target = prefixes[(index + offset + prefixes.length) % prefixes.length];
+      selectTab(target);
+      $(`${target}-tab`).focus();
+    });
     for (const kind of ["save", "check", "publish", "disable", "probe", "revoke"]) $(`${prefix}-${kind}`).addEventListener("click", () => action(prefix, kind));
     for (const field of ["probe-export", "probe-cost", "revoke-consent"]) $(`${prefix}-${field}`).addEventListener("change", controls);
     $(`${prefix}-version`).addEventListener("change", () => show(prefix));

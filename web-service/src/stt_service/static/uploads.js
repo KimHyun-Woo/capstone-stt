@@ -1,4 +1,4 @@
-import { $, json, message, bytes, durationLimit, llmLabel } from "./common.js";
+import { $, json, message, bytes, durationLimit, llmLabel, localSttLabel, scaleBudget } from "./common.js";
 
 export function initUploads(onChange) {
   const storage = "capstone.stt.uploads.v2", legacy = "capstone.stt.pending-upload.v1";
@@ -64,7 +64,6 @@ export function initUploads(onChange) {
       if (item.error) { const error = document.createElement("p"); error.className = "small"; error.textContent = item.error; row.append(error); }
       if (item.status === "sending") {
         const progress = document.createElement("progress"); progress.max = 100; progress.setAttribute("aria-label", `${item.name} 전송 진행률`);
-        if (item.progress != null) progress.value = item.progress;
         row.append(progress);
       }
       const actions = document.createElement("div"); actions.className = "upload-item-actions";
@@ -73,16 +72,17 @@ export function initUploads(onChange) {
       if (["needs_file", "failed", "uncertain"].includes(item.status)) button(actions, "같은 파일 다시 선택", "reselect", item);
       if (["failed", "uncertain"].includes(item.status) && item.file) button(actions, "같은 요청 재시도 준비", "retry", item);
       if (item.status === "duplicate") {
-        const note = document.createElement("p"); note.className = "small"; note.textContent = "새 전사는 이전 결과를 보존하며, 외부 LLM 재호출 시 추가 비용이 발생할 수 있습니다."; row.append(note);
+        const note = document.createElement("p"); note.className = "small"; note.textContent = "새 전사는 이전 결과를 보존합니다. 외부 LLM이나 CLOVA Speech를 다시 호출하면 추가 비용이 발생할 수 있습니다."; row.append(note);
         button(actions, "처음부터 다시 전사 선택", "rerun", item);
       }
       button(actions, "목록에서 제거", "remove", item); row.append(actions); fragment.append(row);
     });
     $("upload-items").replaceChildren(fragment);
-    $("selected-file").hidden = !items.length;
-    $("selected-name").textContent = items.length === 1 ? items[0].name : `제출 목록 ${items.length}개`;
-    $("selected-size").textContent = items.length ? `합계 ${bytes(items.reduce((sum, x) => sum + x.size, 0))}` : "";
-    $("upload-batch-summary").textContent = `목록 ${items.length}개 · 접수 완료 ${items.filter(x => x.status === "accepted").length}개 · 개별 확인 ${items.filter(x => ["invalid", "duplicate", "failed", "uncertain", "needs_file"].includes(x.status)).length}개`;
+    $("upload-clear").hidden = items.length === 0;
+    const batchSize = items.length > 1 ? ` · 합계 ${bytes(items.reduce((sum, item) => sum + item.size, 0))}` : "";
+    message("upload-batch-summary", items.length
+      ? `목록 ${items.length}개${batchSize} · 접수 완료 ${items.filter(x => x.status === "accepted").length}개 · 개별 확인 ${items.filter(x => ["invalid", "duplicate", "failed", "uncertain", "needs_file"].includes(x.status)).length}개`
+      : "");
     controls();
   }
   function validate(file) {
@@ -110,19 +110,25 @@ export function initUploads(onChange) {
       clovaRequired = settings.cloud_stt_provider === "clova" && settings.budget_ratio > 0;
       if (!clovaRequired) $("confirm-clova-audio").checked = false;
       $("upload-limits").textContent = `${limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ")} / 파일당 최대 ${bytes(limits.max_file_bytes)} · 최대 ${durationLimit(limits.max_duration_ms)}`;
-      $("upload-llm").textContent = `현재 신규 작업 LLM: ${llmLabel(settings.llm_provider)} · 파일별 접수 시 확정`;
+      const clova = settings.cloud_stt_provider === "clova"
+        ? `CLOVA Speech 예산 ${scaleBudget(settings.budget_ratio, 2)}%${clovaRequired ? "" : " · 재전사 미실행"}`
+        : "CLOVA Speech 사용 안 함";
+      $("upload-llm").textContent = `신규 작업 · ${localSttLabel(settings.local_stt_provider)} · LLM: ${llmLabel(settings.llm_provider)} · ${clova} · 파일별 접수 시 확정`;
       $("audio-file").accept = limits.supported_extensions.join(","); $("retry-upload-config").hidden = true;
     } catch (error) { message("upload-error", error.message); $("retry-upload-config").hidden = false; }
     finally { loading = false; controls(); }
   }
-  function send(item) {
+  function send(item, progress) {
     return new Promise(resolve => {
       const xhr = new XMLHttpRequest(), form = new FormData();
       form.append("file", item.file); form.append("duplicate_policy", item.policy);
       if (item.clovaConsent) form.append("confirm_clova_audio", "true");
       xhr.open("POST", "/v1/jobs"); xhr.setRequestHeader("Idempotency-Key", item.key);
-      xhr.upload.addEventListener("progress", event => { item.progress = event.lengthComputable ? Math.round(event.loaded / event.total * 100) : null; render(); });
-      xhr.upload.addEventListener("load", () => { item.progress = null; render(); });
+      xhr.upload.addEventListener("progress", event => {
+        if (event.lengthComputable && event.total > 0) progress.value = Math.round(event.loaded / event.total * 100);
+        else progress.removeAttribute("value");
+      });
+      xhr.upload.addEventListener("load", () => progress.removeAttribute("value"));
       xhr.addEventListener("load", () => { let body; try { body = JSON.parse(xhr.responseText); } catch { /* An unreadable receipt remains uncertain. */ } resolve({ status: xhr.status, body }); });
       for (const event of ["error", "abort", "timeout"]) xhr.addEventListener(event, () => resolve({ status: 0 }));
       xhr.send(form);
@@ -141,7 +147,8 @@ export function initUploads(onChange) {
         }
         if (queue?.accepting_jobs === false && !item.attempted) { item.status = "blocked"; message("upload-pause-note", "접수 한도 때문에 제출을 멈췄습니다. 목록을 유지하며 한도 해제 후 계속 제출할 수 있습니다."); break; }
         item.status = "sending"; item.attempted = true; item.error = ""; persist(); render();
-        const { status, body } = await send(item);
+        const progress = $("upload-items").querySelector('[data-status="sending"] progress');
+        const { status, body } = await send(item, progress);
         if ([201, 202].includes(status) && validId(body?.job_id)) {
           item.status = "accepted"; item.jobId = body.job_id; item.mode = body.pipeline_mode; item.error = body.error?.message || "";
           try { const job = await json(`/v1/jobs/${item.jobId}`); item.llm = job.llm_provider; } catch { /* The status link remains usable. */ }

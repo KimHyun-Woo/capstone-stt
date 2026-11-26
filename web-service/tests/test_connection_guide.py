@@ -1,5 +1,6 @@
 """Guided provider setup using fake credentials, local checks and HTTP doubles only."""
 
+import socket
 from urllib.parse import urlsplit
 
 import httpx
@@ -10,7 +11,8 @@ from test_browser import browser as browser
 from test_browser import screenshot
 from test_browser import web as web
 from test_connections import KEY, URL
-from test_media_integration import FFPROBE
+from test_local_v2 import profile as v2_profile
+from test_media_integration import FFPROBE, live_server
 
 from stt_service.config import RuntimeConfig
 from stt_service.main import create_app
@@ -37,7 +39,7 @@ def open_guide(page, api, provider="vertex", auth="api_key"):
         page.locator(f'input[name="guide-auth"][value="{auth}"]').check()
 
 
-def enter_profile(page, provider="vertex", auth="api_key"):
+def enter_profile(page, provider="vertex", auth="api_key", *, allow_clova_jobs=False):
     page.locator("#guide-next").click()
     expect(page.locator("#connection-guide")).to_have_attribute("data-step", "3")
     if provider == "vertex":
@@ -51,6 +53,9 @@ def enter_profile(page, provider="vertex", auth="api_key"):
         page.locator("#clova-url").fill(URL)
         page.locator("#clova-secret").fill(KEY)
         page.locator("#clova-export").check()
+        expect(page.locator("#clova-job-export")).not_to_be_checked()
+        if allow_clova_jobs:
+            page.locator("#clova-job-export").check()
     expect(page.locator("#guide-next")).to_be_disabled()
     page.locator(f"#{provider}-save").click()
     expect(page.locator(f"#{provider}-version option")).to_have_count(1)
@@ -202,10 +207,57 @@ def test_guide_clova_designates_connection_without_enabling_regular_stt(web):
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.locator("#connection-guide").evaluate("node => node.scrollWidth <= node.clientWidth")
     screenshot(page, "guide-clova-complete-narrow")
-    page.locator("#guide-finish").click()
+    page.locator("#guide-open-processing").click()
+    expect(page.locator("#connection-guide")).not_to_be_visible()
     expect(page.locator("#cloud-provider")).to_be_disabled()
     assert api.get("/v1/admin/settings").json()["cloud_stt_provider"] == "mock"
     assert KEY not in page.content() and URL not in page.content()
+
+
+def test_guide_clova_v2_processing_link_and_budget_warning(browser, tmp_path, monkeypatch):
+    profile = tmp_path / "engine.json"
+    profile.write_text(v2_profile(tmp_path).model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(profile))
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = candidate.getsockname()[1]
+    context = browser.new_context()
+    page = context.new_page()
+    try:
+        with live_server(tmp_path / "data", port) as api:
+            initial = api.patch(
+                "/v1/admin/settings", json={"expected_revision": 1, "budget_ratio": 0}
+            )
+            assert initial.status_code == 200, initial.text
+            open_guide(page, api, provider="clova")
+            enter_profile(page, provider="clova", allow_clova_jobs=True)
+            local_check(page, provider="clova")
+            page.locator("#guide-next").click()
+            page.locator("#clova-publish").click()
+            expect(page.locator("#guide-apply-result")).to_contain_text("v2 또는 상주 워커와 CLOVA")
+            original = api.get("/v1/admin/settings").json()
+            assert original["cloud_stt_provider"] == "mock"
+            page.locator("#guide-open-processing").click()
+            expect(page.locator("#connection-guide")).not_to_be_visible()
+            page.locator("#local-provider").select_option("v2")
+            page.locator("#cloud-provider").select_option("clova")
+            expect(page.locator("#clova-budget-warning")).to_contain_text(
+                "CLOVA를 호출하지 않습니다"
+            )
+            page.locator("#save-settings").click()
+            expect(page.locator("#settings-success")).to_contain_text(
+                "0%여서 CLOVA는 호출하지 않습니다"
+            )
+            saved = api.get("/v1/admin/settings").json()
+            assert saved["cloud_stt_provider"] == "clova" and saved["budget_ratio"] == 0
+            page.locator("#budget-percent").fill("29.1")
+            expect(page.locator("#clova-budget-warning")).to_be_hidden()
+            page.locator("#save-settings").click()
+            expect(page.locator("#settings-success")).to_contain_text("설정을 저장했습니다")
+            assert api.get("/v1/admin/settings").json()["budget_ratio"] == 0.291
+            expect(page.locator("#budget-percent")).to_have_value("29.1")
+    finally:
+        context.close()
 
 
 def test_guide_blocks_escape_and_duplicate_actions_during_local_check(web):

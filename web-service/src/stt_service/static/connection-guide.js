@@ -32,6 +32,17 @@ export function initConnectionGuide(connections) {
     const code = lastAction?.prefix === provider ? lastAction.result?.report?.code || lastAction.code : null;
     return `${code ? `최근 결과 코드: ${code}. ` : ""}Express에서 발급한 키·지원 모델·이용 조건을 확인하세요. 권한/모델/요금 오류는 키를 반복 호출해도 해결되지 않습니다. 응답 불명확 시 같은 시험 요청으로 기록을 확인하고, 재호출하려면 새 시험을 명시적으로 준비하세요.${result.probe?.state === "unknown" ? " 현재 결과가 불명확하므로 제공사 사용량 기록도 확인하세요." : ""}`;
   }
+  function appliedHelp(s) {
+    if (!s.applied) return "‘연결 버전 적용’을 누르면 다음 작업에 사용할 인증 버전이 지정됩니다.";
+    if (provider === "clova") {
+      if (!s.row.config.allow_job_audio_export) return "연결 버전을 적용했습니다. 일반 작업에서 CLOVA를 사용하려면 작업 음성 전송을 허용한 버전을 등록하고 적용하세요.";
+      if (!s.head.pipeline_ready) return "연결 버전을 적용했습니다. 서버에 v2 또는 상주 워커 실행체를 설정한 뒤 전사 설정에서 CLOVA를 선택하세요.";
+      return "연결 버전을 적용했습니다. 전사 설정에서 v2 또는 상주 워커와 CLOVA Speech를 선택하고 예산을 입력한 뒤 저장하세요.";
+    }
+    if (!s.row.config.allow_text_export) return "연결을 적용했습니다. 전사 작업에서 Vertex를 사용하려면 텍스트 전송을 허용한 버전을 등록하고 적용하세요.";
+    if (!s.head.pipeline_ready) return "연결을 적용했습니다. 로컬 STT 실행체 설정이 필요합니다. 준비한 뒤 전사 설정에서 Vertex Gemini를 선택하세요.";
+    return "연결을 적용했습니다. 전사 설정에서 로컬 STT와 Vertex Gemini를 선택하고 변경 사항을 저장하세요.";
+  }
   function render() {
     if (!dialog.open) return;
     const { busy, data, lastAction } = connections.state(), s = status();
@@ -52,10 +63,10 @@ export function initConnectionGuide(connections) {
     const checkFailed = s.row?.check_state === "error";
     $("guide-check-result").textContent = !s.stored ? "입력 또는 인증 방식이 등록한 버전과 다릅니다. 이전 단계에서 새 버전으로 등록해 주세요." : s.local ? `로컬 검사 통과 · 제공사 권한은 미검증.${s.tested ? " 이 버전의 실제 응답 수신 기록이 있습니다. 현재 가용성·요금은 별도입니다." : s.probe ? ` 최근 실제 시험: ${s.probe.state}. 실패·응답 불명확은 성공으로 처리하지 않습니다.` : " 실제 API 시험 기록이 없습니다."}` : checkFailed ? "로컬 검사 실패. 서버 인증 준비·등록 정보를 확인하고 다시 검사하세요." : "아래 ‘설정 검사’를 눌러 등록한 버전을 확인하세요. 모델은 호출하지 않습니다.";
     $("guide-trouble-text").textContent = helpFor(s, lastAction);
-    $("guide-review").textContent = provider === "clova" ? "CLOVA Speech · 사용할 연결 버전을 지정합니다. 일반 작업은 상주 워커·CLOVA 선택과 업로드 확인이 필요합니다." : `Vertex Gemini · ${auth === "adc" ? "서버 ADC" : "Express API 키"} · ${s.row?.config.model || "모델 미설정"}. 전사 텍스트·주변 문맥 전송 ${s.row?.config.allow_text_export ? "허용" : "미허용"}.`;
+    $("guide-review").textContent = provider === "clova" ? "CLOVA Speech · 일반 작업은 로컬 STT에서 v2 또는 상주 워커를 선택하고 제출할 때 음성 전송을 확인해야 합니다." : `Vertex Gemini · ${auth === "adc" ? "서버 ADC" : "Express API 키"} · ${s.row?.config.model || "모델 미설정"}. 전사 텍스트·주변 문맥 전송 ${s.row?.config.allow_text_export ? "허용" : "미허용"}.`;
     $("guide-review").textContent += s.tested ? " 실제 API 시험: 이 버전의 과거 응답 수신 기록이며 현재 가용성·무료 사용은 보장하지 않습니다." : s.probe ? ` 실제 API 시험: ${s.probe.state}. 실제 호출 성공은 확인되지 않았습니다.` : " 이 버전의 실제 API 시험 기록 없음 · 제공사 권한·실제 호출 성공은 미확인입니다.";
-    $("guide-apply-result").textContent = s.applied ? provider === "clova" ? "연결 버전을 지정했습니다. 일반 작업에서 CLOVA 재전사를 사용하도록 전환되지는 않습니다." : !s.row.config.allow_text_export ? "연결을 적용했습니다. 텍스트 전송이 허용되지 않아 전사 작업의 Vertex 선택은 불가능합니다. 사용하려면 이전 단계에서 전송 허용 버전을 등록하세요." : s.head.pipeline_ready ? "연결을 적용했습니다. 전사 설정에서 로컬 STT → Vertex Gemini를 선택하고 변경 저장을 누르면 신규 작업에 사용합니다." : "연결을 적용했습니다. 로컬 STT 실행체 설정이 필요합니다. 실행체를 준비한 뒤 전사 설정에서 로컬 STT → Vertex Gemini를 선택하세요." : "아래 적용 버튼을 눌러 등록한 버전을 지정하세요. 대기·처리 중인 작업의 설정은 바뀌지 않습니다.";
-    $("guide-open-processing").hidden = provider !== "vertex" || !s.applied;
+    $("guide-apply-result").textContent = appliedHelp(s);
+    $("guide-open-processing").hidden = !s.applied;
     $("guide-open-processing").disabled = busy;
     $("guide-back").disabled = busy || step === 1;
     $("close-connection-guide").disabled = busy;
@@ -114,8 +125,12 @@ export function initConnectionGuide(connections) {
     }
     for (const id of Object.keys(cards)) restore(id);
     connections.refresh();
-    if (processingAfterClose) { $("settings-form").scrollIntoView({ block: "start" }); $("local-provider").focus(); }
-    else $("start-connection-guide").focus();
+    if (processingAfterClose) {
+      const form = $("settings-form"), cloud = $("cloud-provider"), local = $("local-provider");
+      const field = provider === "clova" && !cloud.disabled ? cloud : local.disabled ? form : local;
+      form.scrollIntoView({ block: "start" });
+      field.focus({ preventScroll: true });
+    } else $("start-connection-guide").focus();
   });
   for (const prefix of ["vertex", "clova"]) {
     cards[`${prefix}-connection`].addEventListener("input", () => connections.refresh());

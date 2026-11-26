@@ -145,8 +145,12 @@ def test_browser_displays_quality_values_and_missing_states(web, tmp_path):
         (segment_only, "파일 단위 미측정 · 구간 상세에서 확인"),
     ):
         page.goto(str(api.base_url.join(f"/jobs/{job_id}")))
-        expect(page.locator("#quality-note")).to_have_text(note)
-        expect(page.locator("#quality-note")).to_be_visible()
+        expect(page.locator("#job-result")).to_be_visible()
+        if job_id == missing:
+            expect(page.locator("#job-quality")).to_be_hidden()
+        else:
+            expect(page.locator("#quality-note")).to_have_text(note)
+            expect(page.locator("#quality-note")).to_be_visible()
         values = page.locator("#quality-values")
         if job_id == measured:
             expect(values.locator("dd")).to_have_text(

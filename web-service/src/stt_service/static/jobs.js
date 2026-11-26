@@ -1,8 +1,21 @@
-import { $, json, poll, message, bytes, timestamp, badge, percent, cost } from "./common.js";
+import { $, json, poll, message, bytes, timestamp, badge, retranscriptionApplied, cost, localSttLabel, llmLabel } from "./common.js";
 import { initUploads } from "./uploads.js";
 
+function engineBadges(job) {
+  const labels = [localSttLabel(job.local_stt_provider)];
+  if (job.llm_provider && job.llm_provider !== "none") labels.push(llmLabel(job.llm_provider));
+  if (job.cloud_stt_provider === "clova") labels.push(job.budget_ratio === 0 ? "CLOVA · 예산 0%" : "CLOVA Speech");
+  return labels.map(label => {
+    const element = document.createElement("span");
+    element.className = "job-engine";
+    element.textContent = label;
+    return element;
+  });
+}
+
 export function initJobs() {
-  let page = 0, displayedPage = 0, hasNext = false;
+  const pageSize = 20;
+  let requested = { page: 0, query: "", status: "" }, displayed = requested, lastPage = 0;
   const rows = new Map(), cancelling = new Set();
   const uploads = initUploads(() => { list.refresh(); queue.refresh(); });
   const queue = poll(async signal => {
@@ -14,22 +27,33 @@ export function initJobs() {
     uploads.setQueue(state); message("queue-error");
   }, error => message("queue-error", `접수 현황을 갱신하지 못했습니다. ${error.message}`));
   function pagination(busy) {
-    $("previous-page").disabled = busy || displayedPage === 0;
-    $("next-page").disabled = busy || !hasNext;
+    $("previous-page").disabled = busy || displayed.page === 0;
+    $("next-page").disabled = busy || displayed.page >= lastPage;
   }
   const list = poll(async (signal) => {
-    const requestedPage = page;
-    const collection = await json(`/v1/jobs?limit=21&offset=${requestedPage * 20}`, { signal });
-    if (signal.aborted || page !== requestedPage) return;
-    const items = collection.items.slice(0, 20), ids = new Set(items.map(x => x.job_id));
+    const view = requested;
+    const params = new URLSearchParams({ limit: pageSize, offset: view.page * pageSize });
+    if (view.query) params.set("q", view.query);
+    if (view.status) params.set("status", view.status);
+    const collection = await json(`/v1/jobs?${params}`, { signal });
+    if (signal.aborted || requested !== view) return;
+    const end = Math.max(0, Math.ceil(collection.total / pageSize) - 1);
+    if (view.page > end) {
+      navigate(end, view);
+      return;
+    }
+    const items = collection.items, ids = new Set(items.map(x => x.job_id));
     for (const [id, row] of rows) if (!ids.has(id)) { row.remove(); rows.delete(id); }
     items.forEach((job, index) => {
       let row = rows.get(job.job_id);
-      if (!row) { row = $("job-row-template").content.firstElementChild.cloneNode(true); rows.set(job.job_id, row); }
+      if (!row) {
+        row = $("job-row-template").content.firstElementChild.cloneNode(true);
+        row.querySelector('[data-field="engines"]').append(...engineBadges(job));
+        rows.set(job.job_id, row);
+      }
       const field = (name) => row.querySelector(`[data-field="${name}"]`);
       field("filename").textContent = job.original_filename;
       field("filename").href = `/jobs/${encodeURIComponent(job.job_id)}`;
-      field("mode").textContent = job.pipeline_mode === "local" ? "LOCAL" : "MOCK";
       field("created").textContent = timestamp(job.created_at);
       badge(field("status"), job);
       field("position").textContent = job.queue_position ? `대기 ${job.queue_position}번째` : "";
@@ -44,7 +68,7 @@ export function initJobs() {
         catch (error) { message("jobs-action-error", `${error.message} 목록에서 현재 상태를 확인해 주세요.`); }
         finally { cancelling.delete(job.job_id); list.refresh(); queue.refresh(); }
       };
-      field("ratio").textContent = percent(job.metrics.retranscription_ratio);
+      field("ratio").textContent = retranscriptionApplied(job);
       field("cost").textContent = cost(job.cost);
       const current = $("jobs-body").children[index];
       if (current !== row) $("jobs-body").insertBefore(row, current || null);
@@ -52,18 +76,34 @@ export function initJobs() {
     $("jobs-loading").hidden = true;
     $("jobs-empty").hidden = items.length !== 0;
     $("jobs-table-wrapper").hidden = items.length === 0;
-    displayedPage = requestedPage;
-    hasNext = collection.items.length > 20;
+    const filtered = !!(view.query || view.status);
+    $("jobs-empty-title").textContent = filtered ? "조건에 맞는 작업이 없습니다." : "아직 제출한 작업이 없습니다.";
+    $("jobs-empty-help").textContent = filtered ? "검색어 또는 상태 조건을 바꿔 보세요." : "음성 파일을 선택해 첫 작업을 시작하세요.";
+    const total = collection.overall_total.toLocaleString("ko-KR");
+    const count = filtered ? `검색 결과 ${collection.total.toLocaleString("ko-KR")}건 · 전체 ${total}건` : `총 ${total}건`;
+    if ($("jobs-count").textContent !== count) message("jobs-count", count);
+    displayed = view;
+    lastPage = end;
     pagination(false);
-    $("page-label").textContent = `${page + 1} 페이지`;
+    $("page-label").textContent = `${displayed.page + 1} 페이지`;
     message("jobs-error");
   }, (error) => {
-    page = displayedPage; pagination(false);
+    requested = displayed; pagination(false);
     $("jobs-loading").hidden = true;
     message("jobs-error", `목록을 갱신하지 못했습니다. ${error.message}`);
   });
-  function navigate(target) { page = target; pagination(true); list.refresh(); }
-  $("refresh-jobs").addEventListener("click", () => navigate(0));
-  $("previous-page").addEventListener("click", () => { if (displayedPage > 0) navigate(displayedPage - 1); });
-  $("next-page").addEventListener("click", () => { if (hasNext) navigate(displayedPage + 1); });
+  function navigate(page, filters = displayed) {
+    requested = { ...filters, page };
+    pagination(true);
+    list.refresh();
+  }
+  function applyFilters() {
+    navigate(0, { query: $("jobs-query").value.trim(), status: $("jobs-status-filter").value });
+  }
+  $("jobs-filters").addEventListener("submit", event => { event.preventDefault(); applyFilters(); });
+  $("jobs-status-filter").addEventListener("change", applyFilters);
+  $("reset-jobs-filters").addEventListener("click", () => { $("jobs-filters").reset(); applyFilters(); });
+  $("refresh-jobs").addEventListener("click", applyFilters);
+  $("previous-page").addEventListener("click", () => { if (displayed.page > 0) navigate(displayed.page - 1); });
+  $("next-page").addEventListener("click", () => { if (displayed.page < lastPage) navigate(displayed.page + 1); });
 }
