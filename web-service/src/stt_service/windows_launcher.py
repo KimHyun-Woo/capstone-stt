@@ -18,6 +18,7 @@ import portalocker
 
 from stt_service.adapters.engines.process import ProcessGroup
 from stt_service.adapters.worker_lock import WorkerAlreadyRunning, WorkerLock
+from stt_service.domain.local_engine import engine_provider
 from stt_service.windows_config import (
     LauncherConfig,
     LauncherError,
@@ -77,7 +78,7 @@ def _environment(root: Path, config: LauncherConfig) -> dict[str, str]:
         STT_FFPROBE=str(config.ffprobe),
         STT_FFMPEG=str(config.ffmpeg),
     )
-    if config.mode == "local":
+    if config.engine_profile is not None and config.mode != "mock":
         environment["STT_LOCAL_ENGINE_CONFIG"] = str(config.engine_profile)
     return environment
 
@@ -213,7 +214,7 @@ def run(
             api = start("stt_service.main", "api", "--port", str(config.port))
             ready(api)
             settings = _request(opener, url, "/v1/admin/settings")
-            provider = "v1" if config.mode == "local" else "mock"
+            provider = engine_provider(profile) or "mock"
             if settings["local_stt_provider"] != provider:
                 _request(
                     opener,
@@ -298,12 +299,14 @@ def main() -> int:
     parser.add_argument("--root", required=True, type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
     setup = sub.add_parser("setup")
-    setup.add_argument("--mode", choices=("ask", "mock", "local"), default="ask")
+    setup.add_argument("--mode", choices=("ask", "mock", "local", "resident"), default="ask")
     setup.add_argument("--port", type=int, default=0)
     setup.add_argument("--no-input", action="store_true")
     setup.add_argument("--inference-python")
     setup.add_argument("--model-path")
     setup.add_argument("--repo-root")
+    setup.add_argument("--asset-root")
+    setup.add_argument("--ffmpeg-dir")
     run_parser = sub.add_parser("run")
     run_parser.add_argument("--no-browser", action="store_true")
     sub.add_parser("stop")
@@ -320,6 +323,8 @@ def main() -> int:
                 inference_python=args.inference_python,
                 model_path=args.model_path,
                 repo_root=args.repo_root,
+                asset_root=args.asset_root,
+                ffmpeg_dir=args.ffmpeg_dir,
             )
             return 0
         if args.command == "run":

@@ -9,8 +9,10 @@ from pydantic import ValidationError
 
 from stt_service.adapters.admission import AdmissionControl
 from stt_service.application.connections import ProviderConnections
-from stt_service.domain.llm import RiskResponse, build_batches
-from stt_service.domain.models import ExecutionSettings, ServiceError
+from stt_service.domain.clova import CLOVA_UNIT_MS, ClovaAttempt, ClovaWindow
+from stt_service.domain.clova_plan import ClovaPlan
+from stt_service.domain.llm import build_batches
+from stt_service.domain.models import ExecutionSettings, ServiceError, estimated_budget_units
 from stt_service.domain.results import Cost, PipelineResult
 from stt_service.domain.resume import (
     CheckpointRef,
@@ -18,6 +20,7 @@ from stt_service.domain.resume import (
     ResumeRuntime,
     fingerprint,
     llm_inputs,
+    read_risk_batch,
     state_revision,
 )
 
@@ -116,12 +119,78 @@ class ResumeService:
     def preview(self, job_id, principal="local") -> ResumePlan:
         return self._prepare(job_id, principal)[0]
 
+    def _clova_prepare(self, state, settings, candidates, include, selection, normalized):
+        if not normalized:
+            self.unavailable("재전사에 재사용할 정규화 음성이 없습니다.")
+        plan = ClovaPlan.model_validate(include(selection))
+        if str(plan.baseline.job_id) != selection.job_id:
+            self.unavailable("저장한 CLOVA 구간과 전사 작업이 일치하지 않습니다.")
+        plan.validate_settings(settings)
+        include(normalized)
+        targets = {t.window_id: t for t in plan.targets}
+        attempts, latest = {}, {}
+        for row in candidates:
+            if row.stage not in {"clova_attempt", "clova_result"}:
+                continue
+            ref = CheckpointRef.model_validate(row.model_dump())
+            value = self._payload(ref, state)
+            if row.stage == "clova_attempt":
+                entry = ClovaAttempt.model_validate(value)
+                attempts[(ref.job_id, ref.unit_id)] = entry
+            else:
+                entry = ClovaWindow.model_validate(value)
+                if entry.reused or entry.attempt != attempts.get((ref.job_id, ref.unit_id)):
+                    self.unavailable("CLOVA 응답과 전송 기록이 일치하지 않습니다.")
+            if entry.target != targets.get(ref.unit_id):
+                self.unavailable("CLOVA 전송 창과 원본 구간이 일치하지 않습니다.")
+            # Candidates start at the parent and go toward the root. For a single
+            # job, its confirmed result supersedes its prepared attempt.
+            existing = latest.get(ref.unit_id)
+            if existing is None or existing[0].job_id == ref.job_id:
+                latest[ref.unit_id] = (ref, entry)
+        remaining = plan.allowed_units - len(attempts)
+        if remaining < 0:
+            self.unavailable("CLOVA 계보의 과금 예약이 예산을 넘었습니다.")
+        retry = []
+        for target in plan.targets:
+            saved = latest.get(target.window_id)
+            eligible = saved is None
+            if saved:
+                ref, entry = saved
+                eligible = isinstance(entry, ClovaWindow) and (
+                    entry.state == "not_sent" or (entry.state == "failed" and entry.error.retryable)
+                )
+                if not eligible or remaining <= 0:
+                    include(ref)
+            if eligible and remaining > 0:
+                retry.append(target.window_id)
+                remaining -= 1
+        if any(t.window_id not in latest and t.window_id not in retry for t in plan.targets):
+            # A crashed job can have unstarted windows after consuming the budget.
+            # Reconstruct them as not sent when assembling the new result.
+            if state["chain"][0].outcome != "failure":
+                self.unavailable("저장된 CLOVA 처리 결과가 누락됐습니다.")
+        if not retry and state["chain"][0].outcome != "failure":
+            self.unavailable("남은 예산에서 다시 전송할 수 있는 CLOVA 구간이 없습니다.")
+        if retry:
+            self.connections.clova_client(settings.clova_connection_version)
+        return plan.baseline.local_engine.source_duration_ms, retry, len(attempts)
+
     def _prepare(self, job_id, principal="local", *, exclude_job_id=None):
         try:
             state = self.store.resume_state(job_id, principal)
             parent = state["chain"][0]
             if parent.status != "completed" or parent.outcome not in {"failure", "partial_success"}:
                 self.unavailable("실패로 종료된 작업만 재개할 수 있습니다.")
+            if (
+                parent.outcome == "partial_success"
+                and parent.pipeline_mode == "local"
+                and not json.loads(parent.warnings_json or "[]")
+            ):
+                saved = self.store.file(parent.job_id, "result_json")
+                result = PipelineResult.model_validate_json(self.files.read_verified(saved))
+                if result.clova is None and result.llm and result.llm.position_filter:
+                    self.unavailable("잘못된 Gemini 위치만 제외한 작업에는 재개할 단계가 없습니다.")
             active = next(
                 (
                     row
@@ -139,6 +208,13 @@ class ResumeService:
                     existing_job_id=active.job_id,
                 )
             settings = ExecutionSettings.model_validate_json(parent.settings_snapshot_json)
+            if settings.cloud_stt_provider == "clova":
+                chain_ids = {row.job_id for row in state["chain"]}
+                if any(
+                    row.job_id not in chain_ids and row.job_id != exclude_job_id
+                    for row in state["lineage"]
+                ):
+                    self.unavailable("CLOVA 재개는 계보의 가장 최근 작업에서 진행해 주세요.")
             self._profiles(settings)
             self._input(state)
             rank = {job.job_id: index for index, job in enumerate(state["chain"])}
@@ -160,6 +236,7 @@ class ResumeService:
             normalized = latest.get(("normalized_audio", "audio"))
             missing = 0
             history = self._history(state, exclude_job_id)
+            retry, clova_history, clova_after = None, None, None
             inherited_final = False
             if final and parent.resume_plan_json:
                 previous_plan = ResumePlan.model_validate_json(parent.resume_plan_json)
@@ -178,9 +255,24 @@ class ResumeService:
                     if result.local_engine
                     else result.duration_ms
                 )
+            elif settings.cloud_stt_provider == "clova" and (
+                selection := latest.get(("clova_plan", "selection"))
+            ):
+                duration, retry, clova_history = self._clova_prepare(
+                    state, settings, candidates, include, selection, normalized
+                )
+                missing = len(retry)
+                history = clova_history
+                stage = "clova_retranscription"
             elif settings.pipeline_mode == "local" and baseline:
                 result = PipelineResult.model_validate(include(baseline))
-                stage = "llm_risk" if settings.llm_provider != "none" else "result_save"
+                stage = (
+                    "llm_risk"
+                    if settings.llm_provider != "none"
+                    else "clova_selection"
+                    if settings.cloud_stt_provider == "clova"
+                    else "result_save"
+                )
                 duration = result.local_engine.source_duration_ms
                 if settings.llm_provider != "none":
                     provider = settings.llm_provider
@@ -192,18 +284,8 @@ class ResumeService:
                         if ref is None:
                             missing += 1
                             continue
-                        value = include(ref)
-                        if (
-                            value["transcript_id"] != transcript_id
-                            or value["provider"] != provider
-                            or value["profile_revision"] != config.fingerprint
-                            or value["inputs"] != batch
-                        ):
-                            self.unavailable(
-                                "저장한 LLM 배치가 고정한 기준선·분할 정책과 일치하지 않습니다."
-                            )
-                        RiskResponse.model_validate(value["response"]).validate_inputs(
-                            {item["segment_id"]: item["local_text"] for item in batch}
+                        read_risk_batch(
+                            include(ref), provider, transcript_id, batch, config.fingerprint
                         )
             elif settings.pipeline_mode == "local" and normalized:
                 include(normalized)
@@ -218,8 +300,29 @@ class ResumeService:
                     missing = max(0, self.llm_profile(settings).max_requests_per_job - history)
             else:
                 self.unavailable("재사용할 단계 결과가 없거나 아직 지원하지 않는 실패 단계입니다.")
-            external = settings.llm_provider == "vertex_gemini" and stage != "result_save"
-            if external and history + missing > self.llm_profile(settings).max_requests_per_job:
+            if settings.cloud_stt_provider == "clova" and stage in {
+                "local_transcription",
+                "llm_risk",
+                "clova_selection",
+            }:
+                if normalized is None:
+                    self.unavailable("CLOVA 재개에 필요한 정규화 음성이 없습니다.")
+                if ("normalized_audio", "audio") not in payloads:
+                    include(normalized)
+                normalized_ms = json.loads(normalized.manifest_json)["metadata"]["duration_ms"]
+                clova_after = estimated_budget_units(
+                    normalized_ms, settings.budget_ratio, CLOVA_UNIT_MS
+                )
+                if clova_after:
+                    if not settings.clova_audio_confirmed:
+                        self.unavailable("원본 작업에 CLOVA 음성 전송 동의가 없습니다.")
+                    self.connections.clova_client(settings.clova_connection_version)
+            vertex = settings.llm_provider == "vertex_gemini" and stage in {
+                "llm_risk",
+                "local_transcription",
+            }
+            external = vertex or stage == "clova_retranscription"
+            if vertex and history + missing > self.llm_profile(settings).max_requests_per_job:
                 self.unavailable(
                     "원본 계보의 LLM 요청 한도가 부족해 추가 요청을 시작할 수 없습니다."
                 )
@@ -231,8 +334,11 @@ class ResumeService:
                 state_revision=state_revision(state, exclude_job_id=exclude_job_id),
                 checkpoints=chosen,
                 external_history_count=history,
-                external_requests_required=external and missing > 0,
+                external_requests_required=(external and missing > 0) or bool(clova_after),
                 max_external_requests=missing if external else 0,
+                clova_retry_units=retry,
+                clova_previous_attempts=clova_history,
+                clova_after_requests=clova_after,
             )
             return plan, payloads
         except ServiceError as exc:
@@ -272,6 +378,7 @@ class ResumeService:
             for ref in plan.checkpoints
         ]
         execute, segments, chars = [], set(), 0
+        audio_ms = None
         if plan.from_stage == "local_transcription":
             execute.append(dict(stage="local_transcription", unit_id="transcript"))
             if settings.llm_provider != "none":
@@ -290,6 +397,16 @@ class ResumeService:
                             len(item.get(key) or "")
                             for key in ("local_text", "context_before", "context_after")
                         )
+        elif plan.from_stage == "clova_retranscription":
+            selection = ClovaPlan.model_validate(payloads[("clova_plan", "selection")])
+            targets = [t for t in selection.targets if t.window_id in plan.clova_retry_units]
+            audio_ms = sum(t.duration_ms for t in targets)
+            for target in targets:
+                execute.append(dict(stage="clova_retranscription", unit_id=target.window_id))
+                segments.add(target.segment_id)
+        if plan.clova_after_requests:
+            execute.append(dict(stage="clova_retranscription", unit_id="after_selection"))
+            audio_ms = plan.clova_after_requests * CLOVA_UNIT_MS
         execute.append(dict(stage="result_save", unit_id="result"))
         return dict(
             available=True,
@@ -307,8 +424,14 @@ class ResumeService:
             external_text_chars=chars
             if plan.external_requests_required and plan.from_stage == "llm_risk"
             else None,
+            external_audio_ms=audio_ms,
+            clova_after_requests=plan.clova_after_requests,
             external_scope=(
-                "실패·미실행 배치의 전사 텍스트와 앞뒤 문맥"
+                "이후 선택된 구간의 원본 음성을 CLOVA Speech로 전송"
+                if plan.clova_after_requests
+                else "선택 구간의 원본 음성을 CLOVA Speech로 재전송"
+                if plan.from_stage == "clova_retranscription"
+                else "실패·미실행 배치의 전사 텍스트와 앞뒤 문맥"
                 if plan.from_stage == "llm_risk"
                 else "로컬 재전사 후 생성할 전사 텍스트와 앞뒤 문맥"
             )

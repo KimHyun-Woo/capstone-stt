@@ -16,6 +16,7 @@ StageName = Literal[
     "audio_normalization",
     "local_transcription",
     "llm_risk",
+    "clova_retranscription",
     "mock_pipeline",
     "result_validation",
     "result_save",

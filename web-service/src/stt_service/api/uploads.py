@@ -16,7 +16,7 @@ class LimitedMultipartParser(MultiPartParser):
     """Starlette 1.10 extension: cap file bytes before spooling, not after parsing."""
 
     def __init__(self, *args, max_file_bytes: int, lease=None, **kwargs):
-        super().__init__(*args, max_files=1, max_fields=1, max_part_size=16, **kwargs)
+        super().__init__(*args, max_files=1, max_fields=2, max_part_size=16, **kwargs)
         self.max_file_bytes = max_file_bytes
         self.file_bytes = 0
         self.header_bytes = 0
@@ -43,7 +43,10 @@ class LimitedMultipartParser(MultiPartParser):
 
     def on_headers_finished(self) -> None:
         super().on_headers_finished()
-        if self._current_part.field_name == "duplicate_policy" and self._current_part.file is None:
+        if (
+            self._current_part.field_name in {"duplicate_policy", "confirm_clova_audio"}
+            and self._current_part.file is None
+        ):
             return
         if self._current_part.field_name != "file" or self._current_part.file is None:
             raise ServiceError("INVALID_REQUEST", "file 필드에 음성 파일 하나를 지정해 주세요.")
@@ -97,6 +100,7 @@ def upload_bound(request: Request, config: RuntimeConfig):
 class UploadSubmission:
     file: UploadFile
     duplicate_policy: str
+    confirm_clova_audio: bool
 
 
 @asynccontextmanager
@@ -140,11 +144,13 @@ async def uploaded_file(
         items = form.multi_items()
         files = [value for name, value in items if name == "file"]
         policies = [value for name, value in items if name == "duplicate_policy"]
+        confirmations = [value for name, value in items if name == "confirm_clova_audio"]
         if (
             len(files) != 1
             or not isinstance(files[0], UploadFile)
             or len(policies) > 1
-            or len(items) != len(files) + len(policies)
+            or len(confirmations) > 1
+            or len(items) != len(files) + len(policies) + len(confirmations)
         ):
             raise ServiceError("INVALID_REQUEST", "file 필드에 음성 파일 하나가 필요합니다.")
         policy = policies[0] if policies else "reject"
@@ -153,9 +159,14 @@ async def uploaded_file(
                 "INVALID_REQUEST", "duplicate_policy는 reject 또는 create여야 합니다."
             )
         file = files[0]
+        consent = confirmations[0] if confirmations else "false"
+        if consent not in ("true", "false"):
+            raise ServiceError(
+                "INVALID_REQUEST", "confirm_clova_audio는 true 또는 false여야 합니다."
+            )
         if not file.filename:
             raise ServiceError("INVALID_REQUEST", "파일명이 필요합니다.")
-        yield UploadSubmission(file, policy) if include_options else file
+        yield UploadSubmission(file, policy, consent == "true") if include_options else file
     except MultiPartException as exc:
         if "Too many files" in str(exc):
             raise ServiceError("INVALID_REQUEST", "파일 하나만 제출할 수 있습니다.") from exc

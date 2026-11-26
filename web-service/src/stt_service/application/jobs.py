@@ -44,7 +44,10 @@ class JobService:
         *,
         duplicate_policy="reject",
         request_key=None,
+        confirm_clova_audio=False,
     ) -> UploadReceipt:
+        if type(confirm_clova_audio) is not bool:
+            raise ServiceError("INVALID_REQUEST", "잘못된 CLOVA 전송 확인 값입니다.")
         if duplicate_policy not in {"reject", "create"}:
             raise ServiceError(
                 "INVALID_REQUEST", "duplicate_policy는 reject 또는 create여야 합니다."
@@ -57,7 +60,13 @@ class JobService:
             except (OSError, AttributeError):
                 bound = None
             with self.admission.reserve(bound, request_key=request_key) as reserved:
-                return self.accept(source, filename, reserved, duplicate_policy=duplicate_policy)
+                return self.accept(
+                    source,
+                    filename,
+                    reserved,
+                    duplicate_policy=duplicate_policy,
+                    confirm_clova_audio=confirm_clova_audio,
+                )
         job_id = str(uuid4())
         # Windows/POSIX path components are metadata only; never use them as a path.
         display_name = filename.replace("\\", "/").rsplit("/", 1)[-1]
@@ -79,7 +88,13 @@ class JobService:
                     lease.expand(size)
                     target.write(chunk)
                     digest.update(chunk)
-            fingerprint = request_fingerprint(digest.hexdigest(), size, extension, duplicate_policy)
+            fingerprint = request_fingerprint(
+                digest.hexdigest(),
+                size,
+                extension,
+                duplicate_policy,
+                confirm_clova_audio=confirm_clova_audio,
+            )
             if lease.replaying:
                 return self.store.upload_replay(lease.reservation_id, fingerprint)
             inspection = self._inspect(temp_path, size, extension)
@@ -129,6 +144,7 @@ class JobService:
                 request_fingerprint=fingerprint,
                 reservation_id=lease.reservation_id,
                 execution_resolver=self.execution_resolver,
+                confirm_clova_audio=confirm_clova_audio,
             )
             return UploadReceipt.created(registered)
         except BaseException:

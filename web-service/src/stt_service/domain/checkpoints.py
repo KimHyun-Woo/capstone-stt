@@ -5,7 +5,15 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Literal
 
-CheckpointStage = Literal["normalized_audio", "local_baseline", "llm_batch", "final_candidate"]
+CheckpointStage = Literal[
+    "normalized_audio",
+    "local_baseline",
+    "llm_batch",
+    "clova_plan",
+    "clova_attempt",
+    "clova_result",
+    "final_candidate",
+]
 
 
 class CheckpointStorageError(RuntimeError):
@@ -27,7 +35,16 @@ def checkpoint_scope(writer):
 def checkpoint(stage: CheckpointStage, unit_id: str, data: dict | Path, **metadata):
     writer = _writer.get()
     if writer is not None:
-        writer(stage, unit_id, data, metadata)
+        return writer(stage, unit_id, data, metadata)
+
+
+def saved_audio() -> Path | None:
+    writer = _writer.get()
+    return writer.normalized if writer is not None else None
+
+
+def checkpoint_active() -> bool:
+    return _writer.get() is not None
 
 
 def reserve_output(additional_bytes: int):

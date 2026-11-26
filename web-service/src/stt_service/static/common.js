@@ -110,7 +110,7 @@ export function badge(element, job) {
 export let workerAvailable = null;
 export function showMode(mode) {
   $("mode-tag").textContent = mode === "local" ? "LOCAL" : "MOCK";
-  $("mode-description").textContent = mode === "local" ? "로컬 전사 모드 · 설정한 v1 실행체를 사용하며 외부 STT를 호출하지 않습니다." : "모의 전사 모드 · 실제 음성 인식 결과가 아닙니다.";
+  $("mode-description").textContent = mode === "local" ? "로컬 전사 모드 · 서버에 설정한 전사 엔진을 사용합니다." : "모의 전사 모드 · 실제 음성 인식 결과가 아닙니다.";
 }
 export function initHealth() {
   poll(async (signal) => {

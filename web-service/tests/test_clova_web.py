@@ -1,0 +1,333 @@
+import io
+import json
+import os
+import socket
+import wave
+from uuid import uuid4
+
+import httpx
+import pytest
+from conftest import wave_bytes
+from fastapi.testclient import TestClient
+from playwright.sync_api import expect
+from test_browser import browser as browser_fixture
+from test_connections import KEY, URL, admin, publish, row, save
+from test_media_integration import FFMPEG, FFPROBE, live_server
+from test_resident_engine import profile, requests
+
+from stt_service.adapters.engines.clova_web import ClovaStage
+from stt_service.config import RuntimeConfig
+from stt_service.domain.clova import ClovaTarget
+from stt_service.main import create_app
+from stt_service.worker import Worker
+
+pytestmark = [
+    pytest.mark.media,
+    pytest.mark.skipif(
+        os.name != "nt" or not FFMPEG or not FFPROBE, reason="Windows DPAPI and FFmpeg required"
+    ),
+]
+browser = browser_fixture
+
+
+def test_time_range_validation_keeps_original_window_without_a_call(tmp_path):
+    wav = tmp_path / "short.wav"
+    wav.write_bytes(wave_bytes(1))
+    target = ClovaTarget(window_id="w0001", segment_id="s1", start_ms=500, end_ms=1100)
+    result = ClovaStage._send(None, wav, target)
+    assert result.state == "mapping_failed" and result.attempt is None
+    assert result.error.code == "CLOVA_MAPPING_FAILED"
+
+
+def enable(api, *, budget=1):
+    admin(api)
+    probe_only = row(save(api, provider="clova", invoke_url=URL), "clova")
+    version = publish(api, probe_only, "clova")
+    assert not version["pipeline_ready"]
+    settings = api.get("/v1/admin/settings").json()
+    patch = dict(
+        expected_revision=settings["revision"],
+        local_stt_provider="resident",
+        cloud_stt_provider="clova",
+        budget_ratio=budget,
+    )
+    assert api.patch("/v1/admin/settings", json=patch).status_code == 503
+    allowed = row(
+        save(
+            api,
+            provider="clova",
+            revision=version["revision"],
+            invoke_url=URL,
+            config={"allow_job_audio_export": True},
+        ),
+        "clova",
+    )
+    allowed = publish(api, allowed, "clova")
+    assert allowed["pipeline_ready"]
+    assert api.patch("/v1/admin/settings", json=patch).status_code == 200
+    return allowed
+
+
+def submit(api, *, consent=True, request_key=None, seconds=90):
+    return api.post(
+        "/v1/jobs",
+        headers={"Idempotency-Key": request_key or str(uuid4())},
+        files={"file": ("fixture.wav", wave_bytes(seconds))},
+        data={"confirm_clova_audio": "true" if consent else "false"},
+    )
+
+
+def worker(config, transport):
+    result = Worker(config)
+    result.connections.transport = httpx.MockTransport(transport)
+    return result
+
+
+def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(tmp_path):
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=profile(tmp_path, "clova_many").model_copy(update={"max_duration_ms": 120000}),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    calls = []
+
+    def provider(request):
+        assert request.url.path.endswith("/recognizer/upload")
+        assert request.headers["X-CLOVASPEECH-API-KEY"] == KEY
+        with wave.open(io.BytesIO(request.content[request.content.index(b"RIFF") :]), "rb") as clip:
+            assert clip.getframerate() == 16000 and clip.getnframes() == 12800
+        calls.append(request)
+        if len(calls) == 2:
+            return httpx.Response(200, json={"result": "COMPLETED", "segments": []})
+        if len(calls) == 3:
+            return httpx.Response(503)
+        if len(calls) == 4:
+            raise httpx.ReadTimeout("PRIVATE_PROVIDER_TEXT", request=request)
+        return httpx.Response(200, json={"result": "COMPLETED", "text": "CLOVA 교체"})
+
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        connection = enable(api)
+        assert (
+            submit(api, consent=False).json()["error"]["code"] == "EXTERNAL_CONFIRMATION_REQUIRED"
+        )
+        key = str(uuid4())
+        upload = submit(api, request_key=key)
+        assert upload.status_code == 202, upload.text
+        assert submit(api, request_key=key, consent=False).status_code == 409
+        parent = upload.headers["location"]
+        second = row(
+            save(
+                api,
+                provider="clova",
+                revision=connection["revision"],
+                key=KEY + "_SECOND",
+                invoke_url=URL,
+                config={"allow_job_audio_export": True},
+            ),
+            "clova",
+        )
+        publish(api, second, "clova")
+        with worker(config, provider) as service:
+            assert service.run_once()
+        assert len(calls) == 4, api.get(parent).json()
+        result = api.get(parent + "/segments").json()
+        assert [item["state"] for item in result["clova"]["windows"]] == [
+            "replaced",
+            "empty",
+            "failed",
+            "unconfirmed",
+        ]
+        assert connection["active_version"] not in json.dumps(result)
+        assert "audio_sha256" not in json.dumps(result)
+        assert [item["local_text"] for item in result["segments"]] == ["합성 문장 확인"] * 4
+        assert api.get(parent + "/transcript?format=txt").text.splitlines() == [
+            "CLOVA 교체",
+            "합성 문장 확인",
+            "합성 문장 확인",
+            "합성 문장 확인",
+        ]
+        assert api.get(parent).json()["outcome"] == "partial_success"
+        assert api.get(parent).json()["cost"]["actual_external_request_count"] is None
+        assert "PRIVATE_PROVIDER_TEXT" not in json.dumps(result)
+        plan = api.get(parent + "/resume-plan").json()
+        assert plan["available"] and plan["from_stage"] == "clova_retranscription"
+        assert plan["external_segment_ids"] == ["4"]
+        assert plan["max_external_requests"] == 1 and plan["external_audio_ms"] == 800
+        body = {"expected_plan_revision": plan["plan_revision"]}
+        headers = {"Idempotency-Key": str(uuid4())}
+        assert api.post(parent + "/resume", json=body, headers=headers).status_code == 409
+        retry = api.post(
+            parent + "/resume", json=body | {"confirm_external_requests": True}, headers=headers
+        )
+        assert retry.status_code == 202, retry.text
+        with worker(config, provider) as service:
+            assert service.run_once()
+        child = retry.headers["location"]
+        assert len(calls) == 5 and len(requests(tmp_path)) == 1
+        resumed = api.get(child + "/segments").json()["clova"]
+        assert resumed["previous_attempts"] == 4
+        assert [item["reused"] for item in resumed["windows"]] == [True, True, False, True]
+        assert resumed["windows"][2]["state"] == "replaced"
+        assert not api.get(child + "/resume-plan").json()["available"]
+        assert api.get(parent + "/segments").json() == result
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        assert api.get(child + "/transcript?format=txt").text.splitlines()[2] == "CLOVA 교체"
+
+
+def test_zero_budget_never_sends_audio_and_requires_no_consent(tmp_path):
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data", local_engine=profile(tmp_path), ffmpeg=FFMPEG, ffprobe=FFPROBE
+    )
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        enable(api, budget=0)
+        upload = submit(api, consent=False, seconds=1)
+        assert upload.status_code == 202
+        with worker(config, lambda _: pytest.fail("zero budget")) as service:
+            service.run_once()
+        path = upload.headers["location"]
+        assert api.get(path).json()["outcome"] == "success"
+        assert api.get(path + "/segments").json()["clova"]["windows"] == []
+
+
+def test_prepared_attempt_survives_interruption_and_is_not_sent_again(tmp_path):
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=profile(tmp_path, "clova_many"),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        enable(api)
+        parent = submit(api, seconds=59).headers["location"]
+        seen = []
+
+        def interrupt(request):
+            seen.append(request)
+            raise SystemExit("synthetic process interruption after attempt reservation")
+
+        with worker(config, interrupt) as service, pytest.raises(SystemExit):
+            service.run_once()
+        with worker(config, lambda _: pytest.fail("no automatic retry")):
+            pass
+        plan = api.get(parent + "/resume-plan").json()
+        assert plan["available"] and plan["external_segment_ids"] == ["3", "4", "5"]
+        assert plan["external_history_count"] == 1 and plan["max_external_requests"] == 3
+        resume = api.post(
+            parent + "/resume",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={
+                "expected_plan_revision": plan["plan_revision"],
+                "confirm_external_requests": True,
+            },
+        )
+        assert resume.status_code == 202, resume.text
+
+        def completed(request):
+            seen.append(request)
+            return httpx.Response(200, json={"result": "COMPLETED", "text": "교체"})
+
+        with worker(config, completed) as service:
+            service.run_once()
+        child = resume.headers["location"]
+        windows = api.get(child + "/segments").json()["clova"]["windows"]
+        assert len(seen) == 4 and len(requests(tmp_path)) == 1
+        assert [w["state"] for w in windows] == ["unconfirmed", "replaced", "replaced", "replaced"]
+        assert windows[0]["reused"] is True
+
+
+def test_resume_after_llm_failure_confirms_clova_before_any_audio_is_sent(tmp_path):
+    from test_llm import envelope
+
+    from stt_service.adapters.engines.llm import OllamaRiskAssessor
+    from stt_service.domain.llm import OllamaRiskConfig
+
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=profile(tmp_path),
+        local_llm=OllamaRiskConfig(model="TEST DOUBLE"),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        enable(api)
+        revision = api.get("/v1/admin/settings").json()["revision"]
+        response = api.patch(
+            "/v1/admin/settings", json={"expected_revision": revision, "llm_provider": "ollama"}
+        )
+        assert response.status_code == 200
+        upload = submit(api, seconds=16)
+        path = upload.headers["location"]
+        with worker(config, lambda _: pytest.fail("CLOVA cannot run after failed LLM")) as service:
+            service.processor.pipeline.risk_providers["ollama"] = OllamaRiskAssessor(
+                config.local_llm, transport=httpx.MockTransport(lambda _: httpx.Response(503))
+            )
+            service.run_once()
+        assert api.get(path).json()["warnings"]
+        plan = api.get(path + "/resume-plan").json()
+        assert plan["available"] and plan["from_stage"] == "llm_risk"
+        assert plan["external_requests_required"] and plan["clova_after_requests"] == 2
+        body = {"expected_plan_revision": plan["plan_revision"]}
+        headers = {"Idempotency-Key": str(uuid4())}
+        assert api.post(path + "/resume", json=body, headers=headers).status_code == 409
+        child = api.post(
+            path + "/resume", json=body | {"confirm_external_requests": True}, headers=headers
+        )
+        assert child.status_code == 202, child.text
+        with worker(
+            config, lambda _: httpx.Response(200, json={"result": "COMPLETED", "text": "CLOVA"})
+        ) as service:
+            service.processor.pipeline.risk_providers["ollama"] = OllamaRiskAssessor(
+                config.local_llm,
+                transport=httpx.MockTransport(lambda req: httpx.Response(200, json=envelope(req))),
+            )
+            service.run_once()
+        assert api.get(child.headers["location"] + "/transcript").json()["text"] == "CLOVA"
+        assert len(requests(tmp_path)) == 1
+
+
+@pytest.mark.browser
+def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
+    tmp_path, browser, monkeypatch
+):
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=profile(tmp_path),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    engine = tmp_path / "engine.json"
+    engine.write_text(config.local_engine.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(engine))
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = candidate.getsockname()[1]
+    context = browser.new_context(accept_downloads=True)
+    page = context.new_page()
+    try:
+        with live_server(config.data_dir, port) as api:
+            enable(api)
+            page.goto(str(api.base_url))
+            expect(page.locator("#clova-upload-confirmation")).to_be_visible()
+            page.locator("#audio-file").set_input_files(
+                {"name": "fixture.wav", "mimeType": "audio/wav", "buffer": wave_bytes(1)}
+            )
+            expect(page.locator("#submit-upload")).to_be_disabled()
+            page.locator("#confirm-clova-audio").check()
+            page.locator("#submit-upload").click()
+            page.wait_for_url("**/jobs/*")
+            with worker(
+                config,
+                lambda _: httpx.Response(200, json={"result": "COMPLETED", "text": "CLOVA 결과"}),
+            ) as service:
+                assert service.run_once()
+            expect(page.locator("#transcript-text")).to_have_text("CLOVA 결과")
+            page.locator(".segments-panel > summary").click()
+            expect(page.get_by_text("CLOVA 결과 채택")).to_be_visible()
+            page.get_by_text("로컬 원문 보기").click()
+            expect(page.get_by_text("합성 문장 확인")).to_be_visible()
+            with page.expect_download() as pending:
+                page.locator("#download-txt").click()
+            assert pending.value.path().read_text(encoding="utf-8") == "CLOVA 결과"
+    finally:
+        context.close()

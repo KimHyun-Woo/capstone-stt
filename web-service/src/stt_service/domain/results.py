@@ -4,8 +4,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .clova import CLOVA_UNIT_MS, ClovaRun
 from .llm import ExternalLlmUsage, RiskAssessment, RiskRun
-from .models import ErrorInfo, ExecutionSettings, mock_allowed_units
+from .models import ErrorInfo, ExecutionSettings, estimated_budget_units, mock_allowed_units
+from .quality import QualityReport
+from .transcription import Transcript
 
 
 class Metrics(BaseModel):
@@ -34,6 +37,34 @@ class Cost(BaseModel):
             llm_usage=usage,
         )
 
+    def with_clova(self, run: ClovaRun) -> "Cost":
+        requests = self.actual_external_request_count
+        if requests is not None:
+            if any(w.state == "unconfirmed" and not w.reused for w in run.windows):
+                requests = None
+            else:
+                requests += run.new_attempts
+        return self.model_copy(
+            update={
+                "estimated_billable_seconds": run.new_attempts * (CLOVA_UNIT_MS // 1000),
+                "actual_external_request_count": requests,
+            }
+        )
+
+
+def clova_metrics(run: ClovaRun, duration_ms: int) -> Metrics:
+    return Metrics(
+        attempted_window_count=sum(w.attempt is not None for w in run.windows),
+        failed_window_count=sum(
+            w.state in {"failed", "mapping_failed", "unconfirmed"} for w in run.windows
+        ),
+        retranscription_ratio=sum(w.target.duration_ms for w in run.windows if w.attempt)
+        / duration_ms,
+        successful_retranscription_ratio=(
+            sum(w.target.duration_ms for w in run.windows if w.state == "replaced") / duration_ms
+        ),
+    )
+
 
 class Confidence(BaseModel):
     kind: str
@@ -54,6 +85,26 @@ class LocalProvenance(BaseModel):
     source_duration_ms: int = Field(gt=0, strict=True)
     normalized_duration_ms: int = Field(gt=0, strict=True)
     normalization: Literal["pcm-s16le-16khz-mono-v1"] = "pcm-s16le-16khz-mono-v1"
+
+
+class ResidentProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    protocol: Literal["transcription-worker-v1"] = "transcription-worker-v1"
+    # Service-side correlation only; never transmitted to the engine.
+    request_id: UUID
+    engine_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_duration_ms: int = Field(gt=0, strict=True)
+    normalized_duration_ms: int = Field(gt=0, strict=True)
+    normalized_sample_count: int = Field(gt=0, strict=True)
+    normalization: Literal["pcm-s16le-16khz-mono-v1"] = "pcm-s16le-16khz-mono-v1"
+    transcript: Transcript
+
+    @model_validator(mode="after")
+    def valid_duration(self):
+        self.transcript.validate_duration(self.normalized_sample_count / 16000)
+        if round(self.normalized_sample_count / 16) != self.normalized_duration_ms:
+            raise ValueError("Resident decoded duration mismatch")
+        return self
 
 
 class Segment(BaseModel):
@@ -110,7 +161,12 @@ class PipelineResult(BaseModel):
     """Persisted Mock or local-only output; hybrid mapping remains a separate contract."""
 
     schema_version: Literal[
-        "web-result-0.1", "web-result-0.2", "web-result-0.3", "web-result-0.4"
+        "web-result-0.1",
+        "web-result-0.2",
+        "web-result-0.3",
+        "web-result-0.4",
+        "web-result-0.5",
+        "web-result-0.6",
     ] = "web-result-0.1"
     job_id: UUID
     pipeline_mode: Literal["mock", "local"] = "mock"
@@ -121,9 +177,13 @@ class PipelineResult(BaseModel):
     windows: list[Window]
     metrics: Metrics
     cost: Cost
-    producer: Literal["mock-pipeline-v1", "v1-local-pipeline-v1"] = "mock-pipeline-v1"
-    local_engine: LocalProvenance | None = None
+    producer: Literal["mock-pipeline-v1", "v1-local-pipeline-v1", "resident-local-pipeline-v1"] = (
+        "mock-pipeline-v1"
+    )
+    local_engine: LocalProvenance | ResidentProvenance | None = None
     llm: RiskRun | None = None
+    clova: ClovaRun | None = None
+    quality: QualityReport | None = Field(default=None, exclude_if=lambda value: value is None)
     warnings: list[StageWarning] = Field(default_factory=list)
     baseline_transcript_id: UUID | None = None
 
@@ -139,12 +199,14 @@ class PipelineResult(BaseModel):
             self.warnings
             or self.baseline_transcript_id is not None
             or self.llm is not None
+            or self.clova is not None
             or any(s.llm_assessment is not None for s in self.segments)
         ):
             raise ValueError("Mock jobs must not contain real LLM assessments")
         if (
             self.producer != "mock-pipeline-v1"
             or self.local_engine is not None
+            or self.quality is not None
             or self.schema_version != "web-result-0.1"
             or self.cost.kind != "mock"
             or self.cost.actual_external_request_count != 0
@@ -224,6 +286,8 @@ class PipelineResult(BaseModel):
 
     def validate_local(self) -> "PipelineResult":
         fallback = bool(self.warnings)
+        position_filter = self.llm.position_filter if self.llm else None
+        cloud = self.clova
         if fallback and (
             len(self.warnings) != 1
             or self.outcome != "partial_success"
@@ -260,24 +324,67 @@ class PipelineResult(BaseModel):
             if usage is not None
             else Cost(kind="unavailable", estimated_billable_seconds=0)
         )
+        if cloud:
+            if fallback or not isinstance(self.local_engine, ResidentProvenance):
+                raise ValueError("CLOVA requires a resident baseline and completed LLM stage")
+            expected_cost = expected_cost.with_clova(cloud)
+        version = (
+            "web-result-0.6"
+            if cloud
+            else "web-result-0.5"
+            if position_filter
+            else "web-result-0.4"
+            if fallback
+            else "web-result-0.3"
+            if self.llm
+            else "web-result-0.2"
+        )
         if (
-            self.schema_version
+            self.schema_version != version
+            or self.producer
             != (
-                "web-result-0.4" if fallback else "web-result-0.3" if self.llm else "web-result-0.2"
+                "resident-local-pipeline-v1"
+                if isinstance(self.local_engine, ResidentProvenance)
+                else "v1-local-pipeline-v1"
             )
-            or self.producer != "v1-local-pipeline-v1"
             or self.local_engine is None
         ):
             raise ValueError("Local engine provenance missing")
         if self.local_engine.normalized_duration_ms != self.duration_ms:
             raise ValueError("Normalized duration mismatch")
+        if isinstance(self.local_engine, ResidentProvenance):
+            raw = self.local_engine.transcript.segments
+            if len(raw) != len(self.segments):
+                raise ValueError("Resident projection count mismatch")
+            for original, projected in zip(raw, self.segments, strict=True):
+                if (
+                    projected.segment_id != str(original.segment_id)
+                    or projected.start_ms != round(original.words[0].start_sec * 1000)
+                    or projected.end_ms != round(original.words[-1].end_sec * 1000)
+                    or projected.original_text != original.text
+                    or projected.confidence
+                    != Confidence(
+                        kind="whisper_mean_token_nll",
+                        value=original.mean_token_nll,
+                        higher_is_better=False,
+                    )
+                ):
+                    raise ValueError("Resident projection differs from original words/tokens")
+        keep_local = {w.target.segment_id: w for w in cloud.windows} if cloud else {}
+        incomplete = any(w.state not in {"replaced", "empty"} for w in keep_local.values())
         if (
-            self.outcome != ("partial_success" if fallback else "success")
+            self.outcome
+            != ("partial_success" if fallback or position_filter or incomplete else "success")
             or self.windows
             or self.cost != expected_cost
         ):
             raise ValueError("Local-only output must not contain retranscription or Mock cost")
-        if self.metrics != Metrics(retranscription_ratio=0, successful_retranscription_ratio=0):
+        expected_metrics = (
+            clova_metrics(cloud, self.duration_ms)
+            if cloud
+            else Metrics(retranscription_ratio=0, successful_retranscription_ratio=0)
+        )
+        if self.metrics != expected_metrics:
             raise ValueError("Local-only metrics mismatch")
         seen, previous_start = set(), -1
         for segment in self.segments:
@@ -295,15 +402,43 @@ class PipelineResult(BaseModel):
                 if assessment.segment_id != segment.segment_id:
                     raise ValueError("LLM assessment identity mismatch")
                 assessment.validate_text(segment.local_text)
-            if (
+            if segment.original_text != segment.local_text or segment.review is None:
+                raise ValueError("Local baseline was modified")
+            window = keep_local.get(segment.segment_id)
+            if window and (window.target.start_ms, window.target.end_ms) != (
+                segment.start_ms,
+                segment.end_ms,
+            ):
+                raise ValueError("CLOVA target differs from local time range")
+            if window and window.state == "replaced":
+                if (segment.source, segment.text, segment.retranscribed_text, segment.error) != (
+                    "retranscribed",
+                    window.retranscribed_text,
+                    window.retranscribed_text,
+                    None,
+                ):
+                    raise ValueError("Invalid CLOVA replacement")
+            elif window and window.error:
+                if (segment.source, segment.text, segment.retranscribed_text, segment.error) != (
+                    "retranscription_failed",
+                    segment.local_text,
+                    None,
+                    window.error,
+                ):
+                    raise ValueError("Unsuccessful CLOVA window must retain local text")
+            elif (
                 segment.source != "local"
-                or segment.review is None
                 or segment.retranscribed_text is not None
                 or segment.error is not None
                 or segment.text != segment.local_text
-                or segment.text != segment.original_text
             ):
                 raise ValueError("Local baseline was modified")
+        if position_filter:
+            position_filter.validate_segments(seen)
+        if self.quality is not None:
+            self.quality.validate_segments(seen)
+        if not set(keep_local).issubset(seen):
+            raise ValueError("CLOVA target segment missing")
         return self
 
     def validate_context(self, context: PipelineContext) -> None:
@@ -326,6 +461,25 @@ class PipelineResult(BaseModel):
                 or self.local_engine.engine_revision != context.settings.local_engine_revision
             ):
                 raise ValueError("Local engine profile changed")
+            expected_provider = (
+                "resident" if isinstance(self.local_engine, ResidentProvenance) else "v1"
+            )
+            if context.settings.local_stt_provider != expected_provider:
+                raise ValueError("Result engine protocol differs from job snapshot")
+            if context.settings.cloud_stt_provider == "clova" and not self.warnings:
+                if (
+                    self.clova is None
+                    or str(self.clova.connection_version)
+                    != context.settings.clova_connection_version
+                    or self.clova.allowed_units
+                    != estimated_budget_units(
+                        self.duration_ms, context.settings.budget_ratio, CLOVA_UNIT_MS
+                    )
+                    or (self.clova.allowed_units and not context.settings.clova_audio_confirmed)
+                ):
+                    raise ValueError("CLOVA result differs from job snapshot")
+            elif self.clova is not None:
+                raise ValueError("Unexpected CLOVA result")
             if context.settings.llm_provider == "none":
                 if self.llm is not None or self.warnings:
                     raise ValueError("Unexpected LLM run")

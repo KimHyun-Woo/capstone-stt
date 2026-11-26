@@ -12,6 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .models import ServiceError
 
 RISK_PROMPT_VERSION = "risk-spans-v1"
+PositionExclusionCode = Literal[
+    "offset_not_integer", "offset_out_of_bounds", "offset_empty_or_reversed"
+]
 
 
 def build_batches(inputs: list[dict], config) -> list[list[dict]]:
@@ -56,11 +59,48 @@ class RiskResponse(BaseModel):
     assessments: list[RiskAssessment]
 
     def validate_inputs(self, originals: dict[str, str]) -> None:
-        ids = [item.segment_id for item in self.assessments]
-        if len(ids) != len(set(ids)) or set(ids) != set(originals):
-            raise ValueError("Missing, duplicate or unknown risk segment")
+        validate_risk_segment_ids([item.segment_id for item in self.assessments], originals)
         for item in self.assessments:
             item.validate_text(originals[item.segment_id])
+
+
+def validate_risk_segment_ids(ids: list[str], originals: dict[str, str]) -> None:
+    if len(ids) != len(set(ids)) or set(ids) != set(originals):
+        raise ValueError("Missing, duplicate or unknown risk segment")
+
+
+class PositionExclusion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: PositionExclusionCode
+    count: int = Field(gt=0, strict=True)
+
+
+class SegmentPositionExclusions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    segment_id: str = Field(min_length=1)
+    reasons: list[PositionExclusion] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def unique_reasons(self):
+        if len({reason.code for reason in self.reasons}) != len(self.reasons):
+            raise ValueError("Duplicate position exclusion reason")
+        return self
+
+
+class PositionFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    policy_version: Literal["vertex-position-filter-v1"]
+    segments: list[SegmentPositionExclusions] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def unique_segments(self):
+        if len({segment.segment_id for segment in self.segments}) != len(self.segments):
+            raise ValueError("Duplicate position exclusion segment")
+        return self
+
+    def validate_segments(self, segment_ids):
+        if not {segment.segment_id for segment in self.segments}.issubset(segment_ids):
+            raise ValueError("Unknown position exclusion segment")
 
 
 class RiskRun(BaseModel):
@@ -72,6 +112,13 @@ class RiskRun(BaseModel):
     request_count: int = Field(ge=0, strict=True)
     reused_batch_count: int = Field(default=0, ge=0, strict=True)
     external_usage: "ExternalLlmUsage | None" = None
+    position_filter: PositionFilter | None = None
+
+    @model_validator(mode="after")
+    def validate_position_filter(self):
+        if self.position_filter is not None and self.provider != "vertex_gemini":
+            raise ValueError("Position exclusions require Vertex Gemini")
+        return self
 
 
 class RiskEvaluation(BaseModel):

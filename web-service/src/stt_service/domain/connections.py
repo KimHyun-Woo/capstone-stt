@@ -15,6 +15,7 @@ class ClovaProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     language: Literal["ko-KR", "enko", "en-US"] = "ko-KR"
     allow_audio_export: bool = Field(default=False, strict=True)
+    allow_job_audio_export: bool = Field(default=False, strict=True)
 
 
 class ConnectionWrite(BaseModel):

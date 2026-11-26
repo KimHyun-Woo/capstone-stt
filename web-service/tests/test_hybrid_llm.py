@@ -103,7 +103,12 @@ def _audio(tmp_path):
 
 def test_cli_gemini_changes_choice_and_report_can_be_reused(tmp_path, monkeypatch):
     # Without LLM segment 4 wins (see test_transcript_v2). Gemini flags segment 1 strongly.
-    spans = {"1": [{"start_char": 0, "end_char": 6, "risk_score": 1.0, "reasons": ["x"]}]}
+    spans = {
+        "1": [
+            {"start_char": 0, "end_char": 6, "risk_score": 1.0, "reasons": ["x"]},
+            {"start_char": 0, "end_char": 999, "risk_score": 1.0, "reasons": ["x"]},
+        ]
+    }
     real = hybrid_llm.load_gemini
     monkeypatch.setattr(
         hybrid_llm, "load_gemini", lambda path: real(path, transport=fake_gemini(spans))
@@ -119,6 +124,9 @@ def test_cli_gemini_changes_choice_and_report_can_be_reused(tmp_path, monkeypatc
     assert report["selection"]["scorer"] == "nll_word_llm"
     assert [w["segment_id"] for w in report["windows"]] == ["1"]
     assert report["llm"]["assessments"]
+    assert report["llm"]["position_filter"]["segments"] == [
+        {"segment_id": "1", "reasons": [{"code": "offset_out_of_bounds", "count": 1}]}
+    ]
 
     # Reuse the saved spans with λ=0: back to the NLL-only choice, no Gemini call.
     monkeypatch.setattr(hybrid_llm, "load_gemini", lambda path: pytest.fail("called Gemini"))
@@ -135,6 +143,7 @@ def test_cli_gemini_changes_choice_and_report_can_be_reused(tmp_path, monkeypatc
     assert main(args) == 0
     again = json.loads(second.read_text(encoding="utf-8"))
     assert [w["segment_id"] for w in again["windows"]] == ["4"]
+    assert again["llm"]["position_filter"] == report["llm"]["position_filter"]
 
 
 def test_cli_gemini_failure_stops_before_clova(tmp_path, monkeypatch):

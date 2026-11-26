@@ -1,9 +1,11 @@
 param(
-    [ValidateSet('ask', 'mock', 'local')][string]$Mode = 'ask',
+    [ValidateSet('ask', 'mock', 'local', 'resident')][string]$Mode = 'ask',
     [ValidateRange(0, 65535)][int]$Port = 0,
     [string]$InferencePython = '',
     [string]$ModelPath = '',
     [string]$RepoRoot = '',
+    [string]$AssetRoot = '',
+    [string]$FFmpegDir = '',
     [switch]$NoPrompt,
     [switch]$Offline
 )
@@ -112,6 +114,8 @@ try {
     if ($InferencePython) { $setupArgs += @('--inference-python', $InferencePython) }
     if ($ModelPath) { $setupArgs += @('--model-path', $ModelPath) }
     if ($RepoRoot) { $setupArgs += @('--repo-root', $RepoRoot) }
+    if ($AssetRoot) { $setupArgs += @('--asset-root', $AssetRoot) }
+    if ($FFmpegDir) { $setupArgs += @('--ffmpeg-dir', $FFmpegDir) }
     & $python @setupArgs
     if ($LASTEXITCODE -ne 0) { throw 'Launcher configuration was not completed.' }
     Write-Host 'Ready. Double-click run.bat. Use stop.bat or close the run window to stop.'

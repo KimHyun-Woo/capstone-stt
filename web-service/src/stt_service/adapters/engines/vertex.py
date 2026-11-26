@@ -2,6 +2,8 @@
 
 import json
 import time
+from collections import Counter
+from typing import Any
 from uuid import UUID
 
 import google.auth
@@ -14,16 +16,23 @@ from stt_service.domain.checkpoints import checkpoint
 from stt_service.domain.llm import (
     ExternalLlmUsage,
     ExternalRequestUsage,
+    PositionExclusion,
+    PositionExclusionCode,
+    PositionFilter,
+    RiskAssessment,
     RiskEvaluation,
     RiskResponse,
     RiskRun,
+    RiskSpan,
+    SegmentPositionExclusions,
     VertexRiskConfig,
+    validate_risk_segment_ids,
 )
 from stt_service.domain.models import ServiceError
 from stt_service.domain.resume import cached_batch, current_resume, notice_batch
 from stt_service.domain.timing import timed
 
-from .llm import SYSTEM_PROMPT, _parse_json, build_batches
+from .llm import SYSTEM_PROMPT, _parse_json, _strict_object, build_batches
 
 
 class AdcHeaders:
@@ -69,6 +78,71 @@ def response_schema() -> dict:
         return output
 
     return convert(schema)
+
+
+class VertexSpan(RiskSpan):
+    # Offsets are checked separately, while all other fields keep the same validation.
+    start_char: Any
+    end_char: Any
+
+
+class VertexAssessment(RiskAssessment):
+    spans: list[VertexSpan]
+
+
+class VertexResponse(RiskResponse):
+    assessments: list[VertexAssessment]
+
+
+def _invalid_constant(_value):
+    raise ValueError("Nonstandard Vertex JSON number")
+
+
+def _offset_error(start, end, length: int) -> PositionExclusionCode | None:
+    if type(start) is not int or type(end) is not int:
+        return "offset_not_integer"
+    if not (0 <= start <= length and 0 <= end <= length):
+        return "offset_out_of_bounds"
+    if start >= end:
+        return "offset_empty_or_reversed"
+    return None
+
+
+def _filter_positions(content: str, originals: dict[str, str]):
+    raw = VertexResponse.model_validate(
+        json.loads(content, object_pairs_hook=_strict_object, parse_constant=_invalid_constant)
+    )
+    validate_risk_segment_ids([item.segment_id for item in raw.assessments], originals)
+    assessments, exclusions = [], []
+    for item in raw.assessments:
+        spans = []
+        reasons: Counter[PositionExclusionCode] = Counter()
+        length = len(originals[item.segment_id])
+        for span in item.spans:
+            code = _offset_error(span.start_char, span.end_char, length)
+            if code is not None:
+                reasons[code] += 1
+            else:
+                spans.append(RiskSpan.model_validate(span.model_dump()))
+        assessments.append(RiskAssessment(segment_id=item.segment_id, spans=spans))
+        if reasons:
+            exclusions.append(
+                SegmentPositionExclusions(
+                    segment_id=item.segment_id,
+                    reasons=[
+                        PositionExclusion(code=code, count=count) for code, count in reasons.items()
+                    ],
+                )
+            )
+    result = RiskResponse(assessments=assessments)
+    result.validate_inputs(originals)
+    return result, exclusions
+
+
+def _position_filter(exclusions: list[SegmentPositionExclusions]) -> PositionFilter | None:
+    if exclusions:
+        return PositionFilter(policy_version="vertex-position-filter-v1", segments=exclusions)
+    return None
 
 
 class VertexRiskAssessor:
@@ -117,15 +191,18 @@ class VertexRiskAssessor:
                 on_usage(usage.model_copy(deep=True))
 
         notify()
-        assessments = []
+        assessments, exclusions = [], []
         deadline = time.monotonic() + config.total_timeout_seconds
         with httpx.Client(
             transport=self.transport, trust_env=False, follow_redirects=False
         ) as client:
             for number, batch in enumerate(batches, 1):
-                if cached[number] is not None:
+                saved = cached[number]
+                if saved is not None:
                     notice_batch("vertex_gemini", number)
-                    assessments.extend(cached[number].assessments)
+                    assessments.extend(saved.response.assessments)
+                    if saved.position_filter is not None:
+                        exclusions.extend(saved.position_filter.segments)
                     continue
                 try:
                     headers = self.headers_factory(config.endpoint, config.project_id)
@@ -216,9 +293,14 @@ class VertexRiskAssessor:
                     content = "".join(
                         part["text"] for part in parts if not part.get("thought", False)
                     )
-                    result = RiskResponse.model_validate(_parse_json(content))
-                    result.validate_inputs(
-                        {item["segment_id"]: item["local_text"] for item in batch}
+                    result, excluded = _filter_positions(
+                        content, {item["segment_id"]: item["local_text"] for item in batch}
+                    )
+                    position_filter = _position_filter(excluded)
+                    diagnostics = (
+                        {"position_filter": position_filter.model_dump(mode="json")}
+                        if position_filter is not None
+                        else {}
                     )
                     checkpoint(
                         "llm_batch",
@@ -230,9 +312,11 @@ class VertexRiskAssessor:
                             "inputs": batch,
                             "response": result.model_dump(mode="json"),
                             "usage": record.model_dump(mode="json"),
+                            **diagnostics,
                         },
                     )
                     assessments.extend(result.assessments)
+                    exclusions.extend(excluded)
                 except (httpx.HTTPError, TimeoutError) as exc:
                     record.state = "failed"
                     notify()
@@ -260,5 +344,6 @@ class VertexRiskAssessor:
                 request_count=request_count,
                 reused_batch_count=sum(value is not None for value in cached.values()),
                 external_usage=usage,
+                position_filter=_position_filter(exclusions),
             ),
         )

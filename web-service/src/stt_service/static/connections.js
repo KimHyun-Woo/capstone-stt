@@ -11,7 +11,7 @@ export function initConnections() {
       auth_mode: $("vertex-auth").value, project_id: $("vertex-auth").value === "adc" ? $("vertex-project").value : null,
       location: $("vertex-auth").value === "adc" ? $("vertex-location").value : "global", model: $("vertex-model").value,
       max_requests_per_job: Number($("vertex-max-requests").value), max_output_tokens: Number($("vertex-max-output").value), allow_text_export: $("vertex-export").checked,
-    } : { language: $("clova-language").value, allow_audio_export: $("clova-export").checked };
+    } : { language: $("clova-language").value, allow_audio_export: $("clova-export").checked, allow_job_audio_export: $("clova-job-export").checked };
   }
   function stored(prefix) {
     const row = version(prefix);
@@ -51,11 +51,15 @@ export function initConnections() {
         $("vertex-max-requests").value = config.max_requests_per_job;
         $("vertex-max-output").value = config.max_output_tokens;
         $("vertex-export").checked = config.allow_text_export;
-      } else { $("clova-language").value = config.language; $("clova-export").checked = config.allow_audio_export; }
+      } else {
+        $("clova-language").value = config.language;
+        $("clova-export").checked = config.allow_audio_export;
+        $("clova-job-export").checked = config.allow_job_audio_export ?? false;
+      }
     }
     $(`${prefix}-reuse`).checked = false;
     const state = { registered: "등록·미검증", local_ready: "로컬 준비 확인 · 권한 미검증", error: "설정 재확인 필요" };
-    $(`${prefix}-connection-state`).textContent = `${row ? `${row.revoked ? "폐기됨" : state[row.check_state]} · 등록 ${timestamp(row.created_at)}` : "등록된 웹 연결 없음"} · ${connection?.active_version ? "신규 적용 버전 있음" : connection?.legacy_configured ? "기존 서버 파일 설정 사용" : "신규 적용 중지/미설정"}${prefix === "clova" ? " · 일반 구간 재전사/매핑 미연결" : connection?.pipeline_ready ? " · 적용 후 전사 설정에서 Vertex 선택 가능" : " · 로컬 STT 실행체 설정 필요"}`;
+    $(`${prefix}-connection-state`).textContent = `${row ? `${row.revoked ? "폐기됨" : state[row.check_state]} · 등록 ${timestamp(row.created_at)}` : "등록된 웹 연결 없음"} · ${connection?.active_version ? "신규 적용 버전 있음" : connection?.legacy_configured ? "기존 서버 파일 설정 사용" : "신규 적용 중지/미설정"}${prefix === "clova" ? (connection?.pipeline_ready ? " · 상주 워커 설정에서 CLOVA 선택 가능" : " · 상주 워커 또는 작업 음성 전송 허용 설정 필요") : connection?.pipeline_ready ? " · 적용 후 전사 설정에서 Vertex 선택 가능" : " · 로컬 STT 실행체 설정 필요"}`;
     const probe = connection?.probes.find(x => x.version_id === row?.version_id);
     $(`${prefix}-probe-state`).textContent = probe ? `마지막 시험: ${probe.state} · ${timestamp(probe.created_at)}${probe.report?.code ? ` · ${probe.report.code}` : ""}. 이 버전의 과거 시험이며 현재 가용성·무료 적용을 보장하지 않습니다.` : "이 버전의 실제 시험 기록 없음";
     controls();

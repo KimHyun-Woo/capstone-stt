@@ -65,7 +65,7 @@ class OllamaRiskAssessor:
                 for number, batch in enumerate(batches, 1):
                     if cached[number] is not None:
                         notice_batch("ollama", number)
-                        assessments.extend(cached[number].assessments)
+                        assessments.extend(cached[number].response.assessments)
                         continue
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:

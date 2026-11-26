@@ -6,7 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from stt_service.adapters.db.models import JobRow
 from stt_service.config import RuntimeConfig
+from stt_service.domain.clova import ClovaRun, ClovaTarget, ClovaWindowState
 from stt_service.domain.llm import RiskRun
+from stt_service.domain.local_engine import engine_provider
 from stt_service.domain.models import (
     SUPPORTED_EXTENSIONS,
     ErrorInfo,
@@ -14,6 +16,7 @@ from stt_service.domain.models import (
     JobStatus,
     Outcome,
 )
+from stt_service.domain.quality import QualityReport
 from stt_service.domain.results import Cost, Metrics, Segment, StageWarning
 from stt_service.domain.timing import JobTimings, public_timings
 
@@ -58,6 +61,8 @@ class ResumePreview(BaseModel):
     external_history_count: int = 0
     external_segment_ids: list[str] = Field(default_factory=list)
     external_text_chars: int | None = None
+    external_audio_ms: int | None = None
+    clova_after_requests: int | None = None
     external_scope: str | None = None
     estimated_extra_cost: float | None = None
 
@@ -135,11 +140,46 @@ class Transcript(BaseModel):
     text: str
 
 
+class ClovaWindowView(BaseModel):
+    target: ClovaTarget
+    state: ClovaWindowState
+    attempted: bool
+    reused: bool
+    error: ErrorInfo | None
+
+
+class ClovaRunView(BaseModel):
+    allowed_units: int
+    previous_attempts: int
+    new_attempts: int
+    windows: list[ClovaWindowView]
+
+    @classmethod
+    def from_run(cls, run: ClovaRun) -> "ClovaRunView":
+        return cls(
+            allowed_units=run.allowed_units,
+            previous_attempts=run.previous_attempts,
+            new_attempts=run.new_attempts,
+            windows=[
+                ClovaWindowView(
+                    target=w.target,
+                    state=w.state,
+                    attempted=w.attempt is not None,
+                    reused=w.reused,
+                    error=w.error,
+                )
+                for w in run.windows
+            ],
+        )
+
+
 class SegmentCollection(BaseModel):
     job_id: UUID
     pipeline_mode: Literal["mock", "local"]
     segments: list[Segment]
     llm: RiskRun | None = None
+    clova: ClovaRunView | None = None
+    quality: QualityReport | None = None
     warnings: list[StageWarning] = Field(default_factory=list)
 
 
@@ -226,9 +266,15 @@ class Settings(ExecutionSettings):
             **value.model_dump(),
             revision=revision,
             supported_providers={
-                "local_stt": ["mock", "v1"] if config.local_engine else ["mock"],
+                "local_stt": ["mock", engine_provider(config.local_engine)]
+                if config.local_engine
+                else ["mock"],
                 "llm": ["none", *config.llm_profiles] if config.local_engine else ["none"],
-                "cloud_stt": ["mock", "none"] if config.local_engine else ["mock"],
+                "cloud_stt": ["mock", "none", "clova"]
+                if config.clova_job_ready
+                else ["mock", "none"]
+                if config.local_engine
+                else ["mock"],
             },
             local_engine_configured=config.local_engine is not None,
             credentials_configured={},

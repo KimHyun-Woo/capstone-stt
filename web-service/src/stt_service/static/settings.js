@@ -14,18 +14,28 @@ export function initSettings() {
   }
   function controls() {
     for (const id of [...Object.values(providers), "budget-percent"]) $(id).disabled = busy || !loaded;
-    const local = $("local-provider").value === "v1";
+    const local = ["v1", "resident"].includes($("local-provider").value);
     if (loaded) {
       if (!local) $("llm-provider").value = "none";
       $("llm-provider").disabled = busy || !local;
       $("llm-mode-summary").textContent = `${$("llm-provider").value === loaded.llm_provider ? "새 작업 LLM" : "저장 후 적용할 LLM"}: ${llmLabel($("llm-provider").value)}`;
       $("llm-mode-help").textContent = !local
-        ? "LLM 판별은 로컬 STT(v1)를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
+        ? "LLM 판별은 로컬 STT를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
         : "준비된 모드만 선택할 수 있습니다. 서버 파일 변경은 재시작 후, 웹 Vertex 연결 변경은 신규 작업부터 적용합니다. LLM은 원문을 교정하지 않고 의심 위치·위험도를 판별합니다.";
-      $("cloud-provider").value = local ? "none" : "mock";
-      $("cloud-provider").disabled = true;
-      $("budget-percent").disabled = busy || local;
-      $("budget-help").textContent = local ? "외부 STT를 사용하지 않으므로 이 예산을 적용하지 않습니다. Vertex LLM의 토큰 비용·체험 크레딧은 별도이며 앱이 잔액을 보장하지 않습니다." : "전체 음성을 클라우드 STT로 처리할 때의 비용 대비 예산입니다. 0%는 로컬 전사만 사용합니다. LLM 비용은 별도이며 Mock에서는 실제 과금이 발생하지 않습니다.";
+      const cloud = $("cloud-provider");
+      const clovaReady = $("local-provider").value === "resident" && loaded.supported_providers.cloud_stt.includes("clova");
+      for (const option of cloud.options) {
+        option.disabled = (option.value === "mock" && local) || (option.value === "clova" && !clovaReady);
+      }
+      if (!local) cloud.value = "mock";
+      else if (!clovaReady || cloud.value !== "clova") cloud.value = "none";
+      cloud.disabled = busy || !clovaReady;
+      $("budget-percent").disabled = busy || (local && cloud.value !== "clova");
+      if (cloud.value === "clova") {
+        $("budget-help").textContent = "전체 오디오의 CLOVA 예상 비용 대비 상한입니다. 15초 단위로 추정하며 실제 청구액은 별도입니다.";
+      } else {
+        $("budget-help").textContent = local ? "외부 STT를 선택하면 예산이 적용됩니다. Vertex LLM 비용은 별도입니다." : "전체 음성을 클라우드 STT로 처리할 때의 비용 대비 예산입니다. 0%는 로컬 전사만 사용합니다. LLM 비용은 별도이며 Mock에서는 실제 과금이 발생하지 않습니다.";
+      }
     }
     $("save-settings").disabled = busy || conflict || !loaded || !$("settings-form").checkValidity() || !Object.keys(changes()).length;
     $("reload-settings").disabled = busy;
@@ -39,7 +49,8 @@ export function initSettings() {
       const options = choices.map(choice => {
         const provider = choice.provider;
         const option = document.createElement("option");
-        option.value = provider; option.textContent = provider === "none" ? "사용 안 함" : provider === "mock" ? "Mock · 모의 제공사" : provider === "v1" ? "로컬 STT · v1 실행체" : provider === "ollama" ? `로컬 LLM · ${value.llm_models.ollama}` : provider === "vertex_gemini" ? `Vertex Gemini · ${value.llm_models.vertex_gemini}` : provider;
+        option.value = provider; option.textContent = provider === "none" ? "사용 안 함" : provider === "mock" ? "Mock · 모의 제공사" : provider === "v1" ? "로컬 STT · v1 실행체" : provider === "resident" ? "로컬 STT · 상주 워커" : provider === "ollama" ? `로컬 LLM · ${value.llm_models.ollama}` : provider === "vertex_gemini" ? `Vertex Gemini · ${value.llm_models.vertex_gemini}` : provider;
+        if (provider === "clova") option.textContent = "CLOVA Speech · 구간 재전사";
         if (role === "llm") {
           option.textContent = `${choice.label || llmLabel(provider)}${choice.model ? ` · ${choice.model}` : ""}${choice.selectable ? "" : " · 준비 필요"}`;
           option.disabled = !choice.selectable;
@@ -55,7 +66,7 @@ export function initSettings() {
     baselinePercent = $("budget-percent").value;
     showMode(value.pipeline_mode);
     $("settings-mode-tag").textContent = value.pipeline_mode === "local" ? "LOCAL" : "MOCK";
-    $("provider-note").textContent = value.local_engine_configured ? "원문을 보존하며 선택한 LLM의 의심 위치·위험도를 저장합니다. Vertex Gemini를 선택하면 전사 텍스트·문맥을 Google Cloud로 전송합니다. 음성은 보내지 않습니다. 클라우드 STT 재전사는 후속 범위입니다." : "현재 Mock 제공사만 실행할 수 있습니다. 서버에 로컬 실행체 설정 파일을 지정하면 로컬 전사를 선택할 수 있습니다.";
+    $("provider-note").textContent = value.local_engine_configured ? "Vertex Gemini는 전사 텍스트·문맥을 Google Cloud로 전송합니다. 상주 워커에서 CLOVA를 선택하면 제출자가 확인한 작업의 선택 구간을 CLOVA에 보냅니다." : "현재 Mock 제공사만 실행할 수 있습니다. 서버에 로컬 실행체 설정 파일을 지정하면 로컬 전사를 선택할 수 있습니다.";
     const availability = (value.llm_options || []).filter(choice => choice.provider !== "none").map(choice => {
       const item = document.createElement("li");
       item.textContent = `${choice.label}: ${choice.reason}`;

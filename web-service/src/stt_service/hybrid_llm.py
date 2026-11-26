@@ -56,7 +56,7 @@ def assess_inputs(assessor: VertexRiskAssessor, inputs: list[dict]) -> dict:
     def total(field):
         return sum(getattr(r, field) or 0 for r in requests)
 
-    return {
+    report = {
         "provider": "vertex_gemini",
         "model": evaluation.run.model,
         "request_count": evaluation.run.request_count,
@@ -65,6 +65,9 @@ def assess_inputs(assessor: VertexRiskAssessor, inputs: list[dict]) -> dict:
         "total_tokens": total("total_tokens"),
         "assessments": [a.model_dump(mode="json") for a in evaluation.response.assessments],
     }
+    if evaluation.run.position_filter is not None:
+        report["position_filter"] = evaluation.run.position_filter.model_dump(mode="json")
+    return report
 
 
 def attach(segments: Sequence[Segment], assessments: Sequence[dict]) -> list[Segment]:

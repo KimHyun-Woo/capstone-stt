@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Request
 
+from stt_service.domain.local_engine import engine_provider
 from stt_service.domain.models import ServiceError, SettingsPatch
 
 from .errors import ERROR_RESPONSES
@@ -21,7 +22,7 @@ def get_settings(request: Request) -> Settings:
 )
 def patch_settings(request: Request, patch: SettingsPatch) -> Settings:
     config = request.app.state.connections.current_config()
-    if patch.local_stt_provider == "v1" and not request.app.state.config.local_engine:
+    if patch.local_stt_provider not in {None, "mock", engine_provider(config.local_engine)}:
         raise ServiceError("ENGINE_UNAVAILABLE", "서버에 로컬 전사 실행체를 먼저 설정해 주세요.")
     if patch.llm_provider not in {None, "none"} and patch.llm_provider not in config.llm_profiles:
         raise ServiceError(

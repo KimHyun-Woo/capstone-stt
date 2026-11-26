@@ -4,13 +4,14 @@ export function initUploads(onChange) {
   const storage = "capstone.stt.uploads.v2", legacy = "capstone.stt.pending-upload.v1";
   const validId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || "");
   const statuses = new Set(["ready", "needs_file", "invalid", "sending", "accepted", "duplicate", "failed", "uncertain", "blocked"]);
-  let items = [], limits, queue, active = false, loading = false, stop = false, targetId = null;
+  let items = [], limits, queue, active = false, loading = false, stop = false, targetId = null, clovaRequired = false;
   try {
     const saved = JSON.parse(sessionStorage.getItem(storage));
     if (Array.isArray(saved)) items = saved.filter(x => validId(x.id) && validId(x.key) && typeof x.name === "string" && Number.isSafeInteger(x.size) && x.size >= 0 && ["reject", "create"].includes(x.policy) && statuses.has(x.status)).map(x => ({
       id: x.id, key: x.key, name: x.name, size: x.size, policy: x.policy,
       status: ["ready", "sending", "blocked", "uncertain"].includes(x.status) ? "needs_file" : x.status,
       attempted: !!x.attempted, jobId: validId(x.jobId) ? x.jobId : null, existingId: validId(x.existingId) ? x.existingId : null,
+      clovaConsent: x.clovaConsent === true,
       mode: ["mock", "local"].includes(x.mode) ? x.mode : null, llm: ["none", "ollama", "vertex_gemini"].includes(x.llm) ? x.llm : null, error: typeof x.error === "string" ? x.error : "", file: null,
     }));
     if (!items.length) {
@@ -20,14 +21,17 @@ export function initUploads(onChange) {
   } catch { /* In-memory requests still retain their keys. */ }
   function persist() {
     try {
-      sessionStorage.setItem(storage, JSON.stringify(items.map(({ id, key, name, size, policy, status, attempted, jobId, existingId, mode, llm, error }) => ({ id, key, name, size, policy, status, attempted, jobId, existingId, mode, llm, error }))));
+      sessionStorage.setItem(storage, JSON.stringify(items.map(({ id, key, name, size, policy, status, attempted, jobId, existingId, mode, llm, error, clovaConsent }) => ({ id, key, name, size, policy, status, attempted, jobId, existingId, mode, llm, error, clovaConsent }))));
       sessionStorage.removeItem(legacy);
     } catch { message("upload-error", "제출 기록을 브라우저에 저장하지 못했습니다. 확인할 때까지 이 페이지를 유지해 주세요."); }
   }
   const candidates = () => items.filter(x => ["ready", "blocked"].includes(x.status) && x.file);
   function controls() {
     const next = candidates()[0], single = items.length === 1;
-    $("submit-upload").disabled = active || loading || !limits || !next || (queue?.accepting_jobs === false && !next.attempted);
+    const requiresConsent = clovaRequired && next && !next.attempted;
+    $("submit-upload").disabled = active || loading || !limits || !next || (queue?.accepting_jobs === false && !next.attempted) || (requiresConsent && !$("confirm-clova-audio").checked);
+    $("clova-upload-confirmation").hidden = !clovaRequired;
+    $("confirm-clova-audio").disabled = active || loading;
     $("submit-upload").textContent = single && next?.attempted ? "같은 요청 확인·재전송" : single && next?.policy === "create" ? "처음부터 전사 시작 →" : "목록 순서로 제출 →";
     for (const id of ["choose-file", "audio-file", "remove-file"]) $(id).disabled = active;
     $("pause-uploads").disabled = !active || stop;
@@ -103,6 +107,8 @@ export function initUploads(onChange) {
     loading = true; controls();
     try {
       const settings = await json("/v1/admin/settings"); limits = settings.limits;
+      clovaRequired = settings.cloud_stt_provider === "clova" && settings.budget_ratio > 0;
+      if (!clovaRequired) $("confirm-clova-audio").checked = false;
       $("upload-limits").textContent = `${limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ")} / 파일당 최대 ${bytes(limits.max_file_bytes)} · 최대 ${durationLimit(limits.max_duration_ms)}`;
       $("upload-llm").textContent = `현재 신규 작업 LLM: ${llmLabel(settings.llm_provider)} · 파일별 접수 시 확정`;
       $("audio-file").accept = limits.supported_extensions.join(","); $("retry-upload-config").hidden = true;
@@ -113,6 +119,7 @@ export function initUploads(onChange) {
     return new Promise(resolve => {
       const xhr = new XMLHttpRequest(), form = new FormData();
       form.append("file", item.file); form.append("duplicate_policy", item.policy);
+      if (item.clovaConsent) form.append("confirm_clova_audio", "true");
       xhr.open("POST", "/v1/jobs"); xhr.setRequestHeader("Idempotency-Key", item.key);
       xhr.upload.addEventListener("progress", event => { item.progress = event.lengthComputable ? Math.round(event.loaded / event.total * 100) : null; render(); });
       xhr.upload.addEventListener("load", () => { item.progress = null; render(); });
@@ -128,6 +135,10 @@ export function initUploads(onChange) {
     try {
       while (!stop) {
         const item = candidates()[0]; if (!item) break;
+        if (!item.attempted) {
+          if (clovaRequired && !$("confirm-clova-audio").checked) break;
+          item.clovaConsent = clovaRequired && $("confirm-clova-audio").checked;
+        }
         if (queue?.accepting_jobs === false && !item.attempted) { item.status = "blocked"; message("upload-pause-note", "접수 한도 때문에 제출을 멈췄습니다. 목록을 유지하며 한도 해제 후 계속 제출할 수 있습니다."); break; }
         item.status = "sending"; item.attempted = true; item.error = ""; persist(); render();
         const { status, body } = await send(item);
@@ -138,6 +149,10 @@ export function initUploads(onChange) {
           if (single && !stop) { items = []; persist(); window.location.assign(`/jobs/${item.jobId}`); return; }
         } else if (body?.error?.code === "DUPLICATE_FILE" && validId(body.existing_job_id)) {
           item.status = "duplicate"; item.existingId = body.existing_job_id; item.error = "같은 파일과 실행 설정의 작업이 있습니다.";
+        } else if (body?.error?.code === "EXTERNAL_CONFIRMATION_REQUIRED") {
+          item.status = "ready"; item.attempted = false; item.key = crypto.randomUUID(); item.error = body.error.message;
+          $("confirm-clova-audio").checked = false; stop = true;
+          await loadLimits();
         } else if (["QUEUE_FULL", "REQUEST_LIMIT_EXCEEDED", "STORAGE_CAPACITY_EXCEEDED"].includes(body?.error?.code)) {
           item.status = "blocked"; item.attempted = false; item.error = body.error.message; stop = true;
           message("upload-pause-note", "서버 접수 한도 때문에 제출을 멈췄습니다. 현재 파일과 남은 목록을 유지합니다.");
@@ -150,6 +165,7 @@ export function initUploads(onChange) {
     } finally { active = false; persist(); render(); }
   }
   $("upload-form").addEventListener("submit", event => { event.preventDefault(); run(); });
+  $("confirm-clova-audio").addEventListener("change", controls);
   $("choose-file").addEventListener("click", () => { targetId = null; $("audio-file").multiple = true; $("audio-file").value = ""; $("audio-file").click(); });
   $("audio-file").addEventListener("change", event => choose(event.target.files));
   $("remove-file").addEventListener("click", () => { if (!active) { items = []; persist(); render(); } });

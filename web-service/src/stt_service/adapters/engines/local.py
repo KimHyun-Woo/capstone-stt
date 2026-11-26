@@ -3,25 +3,33 @@ import shutil
 import tempfile
 import wave
 from pathlib import Path
+from uuid import uuid4
 
 from stt_service.config import RuntimeConfig
 from stt_service.domain.checkpoints import checkpoint, reserve_output
 from stt_service.domain.llm import RiskAssessor
+from stt_service.domain.local_engine import ResidentEngineConfig, engine_provider
 from stt_service.domain.models import ServiceError
 from stt_service.domain.results import (
+    Confidence,
     Cost,
     LocalProvenance,
     Metrics,
     PipelineContext,
     PipelineResult,
+    ResidentProvenance,
+    Review,
+    Segment,
     StageWarning,
 )
 from stt_service.domain.resume import current_resume, llm_inputs
 from stt_service.domain.timing import timed_call
 
+from .clova_web import ClovaStage
 from .llm import OllamaRiskAssessor
 from .mock import MockPipeline
 from .process import exchange
+from .resident import ResidentTranscriber
 from .v1 import V1Transcriber
 from .vertex import VertexRiskAssessor
 
@@ -29,6 +37,15 @@ from .vertex import VertexRiskAssessor
 class LocalPipeline:
     def __init__(self, config: RuntimeConfig):
         self.config = config
+        self.resident = (
+            ResidentTranscriber(config.local_engine)
+            if isinstance(config.local_engine, ResidentEngineConfig)
+            else None
+        )
+
+    def close(self):
+        if self.resident:
+            self.resident.close()
 
     def process(self, context: PipelineContext) -> PipelineResult:
         profile = self.config.local_engine
@@ -38,6 +55,10 @@ class LocalPipeline:
             raise ServiceError(
                 "ENGINE_CONFIGURATION_CHANGED",
                 "접수 후 로컬 실행체 설정이 바뀌었습니다. 이전 설정을 복원하거나 새 작업으로 제출해 주세요.",
+            )
+        if context.settings.local_stt_provider != engine_provider(profile):
+            raise ServiceError(
+                "ENGINE_CONFIGURATION_CHANGED", "접수한 로컬 STT 통신 방식이 다릅니다."
             )
         maximum = min(profile.max_duration_ms, self.config.max_duration_ms)
         if context.duration_ms > maximum:
@@ -119,7 +140,8 @@ class LocalPipeline:
                     16000,
                 ):
                     raise ValueError("Unexpected normalized WAV format")
-                duration = round(audio.getnframes() * 1000 / 16000)
+                sample_count = audio.getnframes()
+                duration = round(sample_count * 1000 / 16000)
             if duration <= 0 or duration > maximum:
                 raise ServiceError(
                     "DURATION_LIMIT_EXCEEDED", "정규화 음성 길이의 허용 범위를 넘었습니다."
@@ -138,9 +160,72 @@ class LocalPipeline:
                 normalization="pcm-s16le-16khz-mono-v1",
                 source_duration_ms=context.duration_ms,
             )
-        request_id, producer, segments = V1Transcriber(profile).transcribe(
-            normalized, str(context.job_id), duration
-        )
+        if self.resident:
+            request_id = str(uuid4())
+            # Never put engine output inside the normalized TemporaryDirectory.
+            # Lost acknowledgements/collisions leave the original output untouched.
+            attempt = normalized.parent.parent / "engine-attempts" / request_id
+            attempt.mkdir(parents=True, exist_ok=False)
+            reserve_output(profile.max_stdout_bytes)
+            transcript = timed_call(
+                "local_transcription",
+                self.resident.transcribe,
+                normalized,
+                attempt / "transcript.json",
+            )
+            try:
+                transcript.validate_duration(sample_count / 16000)
+                segments = []
+                for raw in transcript.segments:
+                    start, end = (
+                        round(raw.words[0].start_sec * 1000),
+                        round(raw.words[-1].end_sec * 1000),
+                    )
+                    if start >= end:
+                        raise ValueError("Time interval cannot be represented in milliseconds")
+                    segments.append(
+                        Segment(
+                            segment_id=str(raw.segment_id),
+                            start_ms=start,
+                            end_ms=end,
+                            original_text=raw.text,
+                            local_text=raw.text,
+                            text=raw.text,
+                            retranscribed_text=None,
+                            source="local",
+                            error=None,
+                            review=Review(required=False, reasons=[]),
+                            confidence=Confidence(
+                                kind="whisper_mean_token_nll",
+                                value=raw.mean_token_nll,
+                                higher_is_better=False,
+                            ),
+                        )
+                    )
+            except ValueError as exc:
+                raise ServiceError(
+                    "ENGINE_CONTRACT_INVALID", "로컬 전사 시각을 확인해 주세요."
+                ) from exc
+            provenance = ResidentProvenance(
+                request_id=request_id,
+                engine_revision=profile.fingerprint,
+                source_duration_ms=context.duration_ms,
+                normalized_duration_ms=duration,
+                normalized_sample_count=sample_count,
+                transcript=transcript,
+            )
+        else:
+            request_id, producer, segments = V1Transcriber(profile).transcribe(
+                normalized, str(context.job_id), duration
+            )
+            provenance = LocalProvenance(
+                request_id=request_id,
+                model_version=producer.model_version,
+                config_version=producer.config_version,
+                engine_revision=profile.fingerprint,
+                source_duration_ms=context.duration_ms,
+                normalized_duration_ms=duration,
+            )
         return PipelineResult(
             schema_version="web-result-0.2",
             job_id=context.job_id,
@@ -152,15 +237,8 @@ class LocalPipeline:
             windows=[],
             metrics=Metrics(retranscription_ratio=0, successful_retranscription_ratio=0),
             cost=Cost(kind="unavailable", estimated_billable_seconds=0),
-            producer="v1-local-pipeline-v1",
-            local_engine=LocalProvenance(
-                request_id=request_id,
-                model_version=producer.model_version,
-                config_version=producer.config_version,
-                engine_revision=profile.fingerprint,
-                source_duration_ms=context.duration_ms,
-                normalized_duration_ms=duration,
-            ),
+            producer="resident-local-pipeline-v1" if self.resident else "v1-local-pipeline-v1",
+            local_engine=provenance,
         )
 
 
@@ -177,6 +255,7 @@ class ConfiguredPipeline:
         self.llm_profiles = config.llm_revisions
         self.external_usage_sink = external_usage_sink
         self.connections = connections
+        self.clova = ClovaStage(connections)
         self.risk_providers = risk_providers
         if self.risk_providers is None:
             self.risk_providers = (
@@ -185,7 +264,19 @@ class ConfiguredPipeline:
             if "vertex_gemini" in self.llm_profiles:
                 self.risk_providers["vertex_gemini"] = VertexRiskAssessor(config.vertex_llm)
 
+    def close(self):
+        self.local.close()
+
     def process(self, context: PipelineContext) -> PipelineResult:
+        runtime = current_resume()
+        if runtime and runtime.clova_plan:
+            return self.clova.process(context, runtime=runtime)
+        baseline = self._baseline(context)
+        if context.settings.cloud_stt_provider == "clova" and not baseline.warnings:
+            return self.clova.process(context, baseline, runtime)
+        return baseline
+
+    def _baseline(self, context: PipelineContext) -> PipelineResult:
         provider = context.settings.llm_provider
         risk_providers, profiles = self.risk_providers, self.llm_profiles
         if context.settings.vertex_connection_version:
@@ -219,6 +310,9 @@ class ConfiguredPipeline:
                     "llm_provider": "none",
                     "llm_profile_revision": None,
                     "billing_policy_version": "no-external-v1",
+                    "cloud_stt_provider": "none",
+                    "clova_connection_version": None,
+                    "clova_audio_confirmed": False,
                 }
             )
             result.validate_context(context.model_copy(update={"settings": baseline_settings}))
@@ -288,7 +382,12 @@ class ConfiguredPipeline:
             return PipelineResult.model_validate(updated)
         by_id = {a.segment_id: a for a in evaluation.response.assessments}
         updated = result.model_dump(mode="json")
-        updated.update(schema_version="web-result-0.3", llm=evaluation.run.model_dump(mode="json"))
+        filtered = evaluation.run.position_filter is not None
+        updated.update(
+            schema_version="web-result-0.5" if filtered else "web-result-0.3",
+            outcome="partial_success" if filtered else "success",
+            llm=evaluation.run.model_dump(mode="json"),
+        )
         if evaluation.run.external_usage is not None:
             updated["cost"] = Cost.for_external_usage(evaluation.run.external_usage).model_dump(
                 mode="json"

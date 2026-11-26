@@ -84,6 +84,60 @@ def assessor(config=None, handler=None):
     )
 
 
+def vertex_with_positions(request, positions):
+    body = vertex_response(request)
+    part = body["candidates"][0]["content"]["parts"][-1]
+    payload = json.loads(part["text"])
+    for assessment, offsets in zip(payload["assessments"], positions, strict=True):
+        assessment["spans"] = [
+            dict(start_char=start, end_char=end, risk_score=0.7, reasons=["synthetic"])
+            for start, end in offsets
+        ]
+    part["text"] = json.dumps(payload)
+    return body
+
+
+def test_vertex_keeps_unicode_positions_and_distinguishes_empty_from_all_excluded():
+    states = []
+
+    def respond(request):
+        return httpx.Response(
+            200,
+            json=vertex_with_positions(
+                request,
+                [
+                    [(2, 3), (2, 99), (False, 3), (0, 2), (1, 1), (-1, 2)],
+                    [],
+                    [(3, 0), (1, None), ("1", 3), (0, 1.0), ([], 1), ({}, 1)],
+                ],
+            ),
+        )
+
+    result = assessor(handler=respond).assess(
+        uuid4(),
+        [input_segment(segment_id, "오늘😀 회의") for segment_id in ("mixed", "empty", "all")],
+        on_usage=states.append,
+    )
+    mixed, empty, all_removed = result.response.assessments
+    assert [(span.start_char, span.end_char) for span in mixed.spans] == [(2, 3), (0, 2)]
+    assert empty.spans == all_removed.spans == []
+    assert result.run.position_filter.policy_version == "vertex-position-filter-v1"
+    reasons = {
+        segment.segment_id: {reason.code: reason.count for reason in segment.reasons}
+        for segment in result.run.position_filter.segments
+    }
+    assert reasons == {
+        "mixed": {
+            "offset_not_integer": 1,
+            "offset_out_of_bounds": 2,
+            "offset_empty_or_reversed": 1,
+        },
+        "all": {"offset_not_integer": 5, "offset_empty_or_reversed": 1},
+    }
+    assert states[-1].requests[0].state == "response_received"
+    assert states[-1].confirmed_request_count == 1
+
+
 def test_vertex_global_request_schema_and_usage_are_normalized():
     states = []
     result = assessor().assess(uuid4(), [input_segment()], on_usage=states.append)
@@ -163,7 +217,13 @@ def test_export_gate_and_limits_run_before_authentication_or_http(case):
         "blocked",
         "truncated",
         "invalid_json",
-        "outside",
+        "duplicate_json_keys",
+        "nonstandard_json_number",
+        "missing_segment",
+        "duplicate_segment",
+        "unknown_segment",
+        "invalid_risk_and_offset",
+        "missing_position",
         "missing_usage",
         "oversize",
     ],
@@ -188,28 +248,35 @@ def test_failure_keeps_attempts_and_reported_usage_without_retry(failure):
             body["candidates"][0]["finishReason"] = "MAX_TOKENS"
         if failure == "invalid_json":
             body["candidates"][0]["content"]["parts"] = [{"text": "invalid"}]
-        if failure == "outside":
-            body["candidates"][0]["content"]["parts"] = [
-                {
-                    "text": json.dumps(
-                        {
-                            "assessments": [
-                                {
-                                    "segment_id": "s1",
-                                    "spans": [
-                                        {
-                                            "start_char": 0,
-                                            "end_char": 999,
-                                            "risk_score": 0.5,
-                                            "reasons": ["x"],
-                                        }
-                                    ],
-                                }
-                            ]
-                        }
-                    )
-                }
-            ]
+        if failure in {
+            "missing_segment",
+            "duplicate_segment",
+            "unknown_segment",
+            "invalid_risk_and_offset",
+            "missing_position",
+        }:
+            part = body["candidates"][0]["content"]["parts"][-1]
+            payload = json.loads(part["text"])
+            (assessment,) = payload["assessments"]
+            (position,) = assessment["spans"]
+            if failure == "missing_segment":
+                payload["assessments"] = []
+            elif failure == "duplicate_segment":
+                payload["assessments"].append(assessment)
+            elif failure == "unknown_segment":
+                assessment["segment_id"] = "unexpected"
+            elif failure == "invalid_risk_and_offset":
+                position.update(end_char=999, risk_score=5)
+            else:
+                position.pop("end_char")
+            part["text"] = json.dumps(payload)
+        if failure == "duplicate_json_keys":
+            body["candidates"][0]["content"]["parts"][-1]["text"] = (
+                '{"assessments":[],"assessments":[]}'
+            )
+        if failure == "nonstandard_json_number":
+            part = body["candidates"][0]["content"]["parts"][-1]
+            part["text"] = part["text"].replace('"end_char": 3', '"end_char": NaN')
         if failure == "missing_usage":
             body.pop("usageMetadata")
         return httpx.Response(200, json=body)
@@ -229,7 +296,7 @@ def test_failure_keeps_attempts_and_reported_usage_without_retry(failure):
         assert states[-1].confirmed_request_count is None
     else:
         assert states[-1].confirmed_request_count == 1
-    if failure in {"blocked", "truncated", "invalid_json", "outside"}:
+    if failure not in {"timeout", "status", "redirect", "oversize", "missing_usage"}:
         assert states[-1].requests[0].total_tokens == 57
 
 

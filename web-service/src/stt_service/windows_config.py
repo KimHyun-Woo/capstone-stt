@@ -17,7 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from stt_service.adapters.db.store import MIN_SQLITE_VERSION
 from stt_service.adapters.engines.process import exchange
 from stt_service.config import DEFAULT_MAX_DURATION_MS
-from stt_service.domain.local_engine import V1EngineConfig
+from stt_service.domain.local_engine import (
+    ResidentEngineConfig,
+    V1EngineConfig,
+    engine_provider,
+    load_engine_profile,
+)
 
 
 class LauncherError(RuntimeError):
@@ -27,7 +32,7 @@ class LauncherError(RuntimeError):
 class LauncherConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: Literal[1] = 1
-    mode: Literal["mock", "local"]
+    mode: Literal["mock", "local", "resident"]
     port: int = Field(ge=1024, le=65535, strict=True)
     web_python: Path
     lock_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -136,7 +141,8 @@ def validate_model_folder(path: Path) -> None:
 
 GPU_PROBE = """
 import json, sys
-import torch, transformers, numpy, scipy, soundfile, silero_vad
+import torch, transformers, numpy, scipy, soundfile
+{engine_import}
 ok = bool(torch.cuda.is_available())
 print(json.dumps({'python':sys.version.split()[0], 'torch':torch.__version__,
  'transformers':transformers.__version__, 'cuda':torch.version.cuda,
@@ -171,9 +177,15 @@ def probe_inference(profile: V1EngineConfig, *, cancelled=None) -> dict:
     environment.update(
         PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"
     )
+    engine_import = (
+        "import transcription_pipeline.worker"
+        if isinstance(profile, ResidentEngineConfig)
+        else "import silero_vad"
+    )
+    script = GPU_PROBE.replace("{engine_import}", engine_import)
     try:
         raw = exchange(
-            (profile.command[0], "-X", "utf8", "-c", GPU_PROBE),
+            (profile.command[0], "-X", "utf8", "-c", script),
             cwd=profile.working_directory,
             environment=environment,
             body=b"",
@@ -191,19 +203,45 @@ def probe_inference(profile: V1EngineConfig, *, cancelled=None) -> dict:
         ) from exc
 
 
+def validate_resident_paths(assets: Path, tools: Path) -> None:
+    if not assets.is_absolute() or not tools.is_absolute():
+        raise LauncherError("상주 엔진의 모델·FFmpeg 폴더는 절대 경로로 지정해 주세요.")
+    if not (assets / "pyannote-segmentation-3.0/model.pt").is_file():
+        raise LauncherError(
+            "상주 엔진의 VAD 모델이 없습니다. speech2text-v2/setup.ps1을 확인해 주세요."
+        )
+    whisper = assets / "whisper-large-v3-turbo"
+    validate_model_folder(whisper)
+    if not all(
+        (whisper / name).is_file()
+        for name in ("model.safetensors", "generation_config.json", "tokenizer.json")
+    ):
+        raise LauncherError("Whisper large-v3-turbo에 필요한 모델·토크나이저 파일이 없습니다.")
+    if not all((tools / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe")):
+        raise LauncherError("상주 엔진의 FFmpeg 폴더에서 ffmpeg.exe와 ffprobe.exe가 필요합니다.")
+
+
 def load_profile(config: LauncherConfig) -> V1EngineConfig | None:
     if config.mode == "mock":
         return None
     try:
         if config.engine_profile is None:
             raise ValueError("No profile")
-        profile = V1EngineConfig.model_validate_json(config.engine_profile.read_bytes())
+        profile = load_engine_profile(config.engine_profile.read_bytes())
+        expected_provider = "resident" if config.mode == "resident" else "v1"
+        if engine_provider(profile) != expected_provider:
+            raise ValueError("Launcher and engine protocol differ")
         if not Path(profile.command[0]).is_file():
             raise ValueError("Python missing")
         if not profile.working_directory.is_dir():
             raise ValueError("Working directory missing")
-        model = Path(profile.environment["CAPSTONE_STT_MODEL"])
-        validate_model_folder(model)
+        if isinstance(profile, ResidentEngineConfig):
+            validate_resident_paths(
+                Path(profile.environment["STTP_ASSET_ROOT"]),
+                Path(profile.environment["STTP_FFMPEG_DIR"]),
+            )
+        else:
+            validate_model_folder(Path(profile.environment["CAPSTONE_STT_MODEL"]))
         return profile
     except (OSError, ValueError, KeyError) as exc:
         raise LauncherError(
@@ -226,6 +264,64 @@ def _path_input(value: str | None, label: str, default: Path | None, no_input: b
     return Path(os.path.expandvars(answer)).expanduser().resolve()
 
 
+def _resident_profile(
+    root, saved, *, repo_root, inference_python, asset_root, ffmpeg_dir, no_input
+):
+    repo = _path_input(
+        repo_root,
+        "speech2text-v2가 포함된 팀 저장소 폴더",
+        saved.working_directory.parent if saved else root.parent,
+        no_input,
+    )
+    engine = repo / "speech2text-v2"
+    if not (engine / "transcription_pipeline/worker.py").is_file():
+        raise LauncherError("팀 저장소에 speech2text-v2 실행 코드가 없습니다.")
+    if saved and saved.working_directory != engine:
+        saved = None
+    cache = engine / ".cache/runtime-config.json"
+    defaults = {}
+    if cache.is_file():
+        try:
+            defaults = json.loads(cache.read_text(encoding="utf-8-sig"))
+            if not isinstance(defaults, dict) or any(
+                not isinstance(defaults.get(key, ""), str) for key in ("asset_root", "ffmpeg_dir")
+            ):
+                raise ValueError("Invalid engine settings")
+        except (OSError, ValueError):
+            defaults = {}
+    environment = saved.environment if saved else {}
+    python = _path_input(
+        inference_python,
+        "상주 엔진 Python 실행 파일",
+        Path(saved.command[0]) if saved else engine / ".venv/Scripts/python.exe",
+        no_input,
+    )
+    if not python.is_file() or python.resolve() == Path(sys.executable).resolve():
+        raise LauncherError("speech2text-v2/setup.ps1로 준비한 별도의 추론 Python을 지정해 주세요.")
+    assets = _path_input(
+        asset_root,
+        "VAD와 Whisper 폴더를 포함한 모델 자산 루트",
+        Path(environment.get("STTP_ASSET_ROOT") or defaults.get("asset_root") or engine / "models"),
+        no_input,
+    )
+    tools = _path_input(
+        ffmpeg_dir,
+        "엔진 FFmpeg·ffprobe 실행 파일 폴더",
+        Path(
+            environment.get("STTP_FFMPEG_DIR") or defaults.get("ffmpeg_dir") or root / "var/tools"
+        ),
+        no_input,
+    )
+    validate_resident_paths(assets, tools)
+    values = saved.model_dump() if saved else {"max_duration_ms": DEFAULT_MAX_DURATION_MS}
+    values.update(
+        command=(str(python), "-X", "utf8", "-m", "transcription_pipeline"),
+        working_directory=engine,
+        environment=environment | {"STTP_ASSET_ROOT": str(assets), "STTP_FFMPEG_DIR": str(tools)},
+    )
+    return ResidentEngineConfig.model_validate(values)
+
+
 def guard_pending_jobs(root: Path, mode: str, profile) -> None:
     database = root / "var/service.sqlite3"
     if not database.is_file():
@@ -241,7 +337,7 @@ def guard_pending_jobs(root: Path, mode: str, profile) -> None:
             rows = connection.execute(
                 "SELECT settings_snapshot_json FROM jobs WHERE pipeline_mode='local' AND status='queued'"
             ).fetchall()
-        if rows and mode != "local":
+        if rows and (mode == "mock" or profile is None):
             raise LauncherError(
                 "대기 중인 로컬 작업이 있습니다. 기존 로컬 설정으로 작업을 마친 뒤 Mock으로 변경해 주세요."
             )
@@ -266,6 +362,8 @@ def configure(
     inference_python: str | None = None,
     model_path: str | None = None,
     repo_root: str | None = None,
+    asset_root: str | None = None,
+    ffmpeg_dir: str | None = None,
     probe=probe_inference,
 ) -> LauncherConfig:
     root = service_root(root)
@@ -279,14 +377,15 @@ def configure(
             if mode == "ask":
                 mode = previous.mode if previous else "mock"
                 if not no_input:
-                    default = "2" if mode == "local" else "1"
+                    modes = {"1": "mock", "2": "local", "3": "resident"}
+                    default = next(number for number, value in modes.items() if value == mode)
                     answer = (
-                        input(f"실행 모드: 1 Mock(모델 없음), 2 로컬 GPU [{default}]: ").strip()
+                        input(f"실행 모드 (1 Mock / 2 기존 v1 / 3 상주 GPU) [{default}]: ").strip()
                         or default
                     )
-                    if answer not in {"1", "2"}:
-                        raise LauncherError("1 또는 2를 선택해 주세요.")
-                    mode = "local" if answer == "2" else "mock"
+                    if answer not in modes:
+                        raise LauncherError("1, 2, 3 중 하나를 선택해 주세요.")
+                    mode = modes[answer]
             profile = None
             gpu = None
             profile_path = root / "var/local-engine.json"
@@ -363,6 +462,26 @@ def configure(
                         + os.environ.get("PATH", "")
                     )
                 profile = V1EngineConfig.model_validate(values)
+            elif mode == "resident":
+                if model_path:
+                    raise LauncherError("상주 엔진 모델 위치는 -AssetRoot로 지정해 주세요.")
+                profile_path = root / "var/resident-engine.json"
+                saved = None
+                if profile_path.is_file():
+                    try:
+                        saved = load_engine_profile(profile_path.read_bytes())
+                    except ValueError:
+                        pass
+                profile = _resident_profile(
+                    root,
+                    saved if isinstance(saved, ResidentEngineConfig) else None,
+                    repo_root=repo_root,
+                    inference_python=inference_python,
+                    asset_root=asset_root,
+                    ffmpeg_dir=ffmpeg_dir,
+                    no_input=no_input,
+                )
+            if profile:
                 print("GPU 환경·패키지 확인 중… 모델 가중치는 로드하지 않습니다.", flush=True)
                 gpu = validate_gpu_probe(probe(profile))
             config = LauncherConfig(

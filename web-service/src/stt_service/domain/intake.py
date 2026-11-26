@@ -21,7 +21,10 @@ def validate_key(key):
     return key
 
 
-def request_fingerprint(sha256, size_bytes, input_format, duplicate_policy):
+def request_fingerprint(
+    sha256, size_bytes, input_format, duplicate_policy, *, confirm_clova_audio=False
+):
+    consent = {"confirm_clova_audio": True} if confirm_clova_audio else {}
     return hashlib.sha256(
         json.dumps(
             {
@@ -29,6 +32,7 @@ def request_fingerprint(sha256, size_bytes, input_format, duplicate_policy):
                 "size_bytes": size_bytes,
                 "input_format": input_format,
                 "duplicate_policy": duplicate_policy,
+                **consent,
             },
             sort_keys=True,
         ).encode()

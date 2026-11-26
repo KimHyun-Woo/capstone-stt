@@ -11,6 +11,7 @@ from stt_service.domain.models import utc_now
 class CheckpointWriter:
     def __init__(self, store, files, job, worker_id):
         self.store, self.files, self.job, self.worker_id = store, files, job, worker_id
+        self.normalized = None
 
     def ensure_capacity(self, additional_bytes):
         try:
@@ -41,6 +42,8 @@ class CheckpointWriter:
                 created_at=utc_now(),
             )
             self.store.record_checkpoint(row, self.worker_id)
+            if stage == "normalized_audio":
+                self.normalized = self.files.resolve(self.job.job_id, artifact.relative_path)
         except Exception as exc:
             # A DB commit may be ambiguous: retain the immutable artifact for diagnosis.
             raise CheckpointStorageError("단계 결과를 저장하지 못했습니다.") from exc

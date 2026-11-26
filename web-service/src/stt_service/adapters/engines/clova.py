@@ -26,7 +26,7 @@ def _clip_text(body: dict) -> str:
 
     The strict normalize_clova (start/end checks) stopped real runs on harmless
     timing quirks, so a clip only fails when CLOVA itself did not complete.
-    The error keeps CLOVA's own result/message status words, never transcript text.
+    The command-line adapter keeps the provider status for local diagnosis.
     """
     result = body.get("result")
     if result != "COMPLETED":
@@ -46,9 +46,10 @@ def _clip_text(body: dict) -> str:
 class ClovaStopped(Exception):
     """Credential problem: do not send any more clips."""
 
-    def __init__(self, error: ErrorInfo):
+    def __init__(self, error: ErrorInfo, http_status: int | None = None):
         super().__init__(error.message)
         self.error = error
+        self.http_status = http_status
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,7 @@ class ClipResult:
     http_status: int | None
 
 
-def cut_wav(path: Path, start_ms: int, end_ms: int) -> bytes:
+def cut_wav(path: Path, start_ms: int, end_ms: int, *, strict_bounds=False) -> bytes:
     """Cut [start_ms, end_ms) from a 16 kHz mono 16-bit WAV and return a new WAV file."""
     with wave.open(str(path), "rb") as source:
         if (source.getframerate(), source.getnchannels(), source.getsampwidth()) != (
@@ -71,12 +72,16 @@ def cut_wav(path: Path, start_ms: int, end_ms: int) -> bytes:
                 "AUDIO_NORMALIZATION_FAILED", "구간 자르기는 16kHz·mono·16bit WAV만 지원합니다."
             )
         total = source.getnframes()
+        if strict_bounds and not 0 <= start_ms * 16 < end_ms * 16 <= total:
+            raise ServiceError("CLOVA_MAPPING_FAILED", "전송 구간이 원본 음성 범위를 벗어났습니다.")
         first = min(total, start_ms * SAMPLE_RATE // 1000)
         last = min(total, end_ms * SAMPLE_RATE // 1000)
         if last <= first:
             raise ServiceError("SELECTION_FAILED", "자를 구간이 비어 있습니다.")
         source.setpos(first)
         frames = source.readframes(last - first)
+        if strict_bounds and len(frames) != (last - first) * 2:
+            raise ServiceError("CLOVA_MAPPING_FAILED", "전송 구간의 음성을 모두 읽지 못했습니다.")
     output = io.BytesIO()
     with wave.open(output, "wb") as clip:
         clip.setnchannels(1)
@@ -107,7 +112,7 @@ class ClovaClient:
         self.transport = transport
 
     def _once(
-        self, client: httpx.Client, clip: bytes
+        self, client: httpx.Client, clip: bytes, *, strict_text=False
     ) -> tuple[str | None, ErrorInfo | None, int | None]:
         """One request. Returns (text, error, status). Raises ClovaStopped on auth errors."""
         params = {
@@ -116,23 +121,40 @@ class ClovaClient:
             "fullText": True,
             "wordAlignment": False,
         }
+        status = None
         try:
-            response = client.post(
+            with client.stream(
+                "POST",
                 self.endpoint,
                 headers={"X-CLOVASPEECH-API-KEY": self.key},
                 files={"media": ("clip.wav", clip, "audio/wav")},
                 data={"params": json.dumps(params)},
-            )
+            ) as response:
+                status = response.status_code
+                if 200 <= status < 300:
+                    payload = bytearray()
+                    for chunk in response.iter_bytes():
+                        if len(payload) + len(chunk) > MAX_RESPONSE_BYTES:
+                            return (
+                                None,
+                                _error(
+                                    "PROVIDER_RESPONSE_INVALID",
+                                    "CLOVA 응답이 상한을 넘었습니다.",
+                                    False,
+                                ),
+                                status,
+                            )
+                        payload.extend(chunk)
         except httpx.TimeoutException:
-            return None, _error("PROVIDER_TIMEOUT", "CLOVA 응답 시간이 초과됐습니다.", True), None
+            return None, _error("PROVIDER_TIMEOUT", "CLOVA 응답 시간이 초과됐습니다.", True), status
         except httpx.TransportError:
-            return None, _error("PROVIDER_NETWORK", "CLOVA에 연결하지 못했습니다.", True), None
-        status = response.status_code
+            return None, _error("PROVIDER_NETWORK", "CLOVA에 연결하지 못했습니다.", True), status
         if status in {401, 403}:
             raise ClovaStopped(
                 _error(
                     "PROVIDER_AUTH_FAILED", "CLOVA 인증에 실패해 남은 호출을 중단했습니다.", False
-                )
+                ),
+                status,
             )
         if status == 429 or status >= 500:
             return (
@@ -146,14 +168,8 @@ class ClovaClient:
                 _error("PROVIDER_REQUEST_FAILED", f"CLOVA 요청이 거부됐습니다({status}).", False),
                 status,
             )
-        if len(response.content) > MAX_RESPONSE_BYTES:
-            return (
-                None,
-                _error("PROVIDER_RESPONSE_INVALID", "CLOVA 응답이 상한을 넘었습니다.", False),
-                status,
-            )
         try:
-            body = response.json()
+            body = json.loads(payload)
         except ValueError:
             body = None
         if not isinstance(body, dict):
@@ -163,9 +179,32 @@ class ClovaClient:
                 status,
             )
         try:
+            if strict_text and (
+                ("text" not in body and "segments" not in body)
+                or ("text" in body and not isinstance(body["text"], str))
+                or ("segments" in body and not isinstance(body["segments"], list))
+                or any(
+                    not isinstance(item, dict) or not isinstance(item.get("text"), str)
+                    for item in body.get("segments", [])
+                )
+            ):
+                raise ValueError("Invalid CLOVA text fields")
             return _clip_text(body), None, status
         except ValueError as reason:
             return None, _error("PROVIDER_RESPONSE_INVALID", str(reason), False), status
+
+    def transcribe_once(self, clip: bytes) -> ClipResult:
+        """The web worker records the attempt before making one request."""
+        with httpx.Client(
+            trust_env=False, follow_redirects=False, transport=self.transport, timeout=self.timeout
+        ) as client:
+            try:
+                text, error, status = self._once(client, clip, strict_text=True)
+            except ClovaStopped as stop:
+                return ClipResult(None, stop.error, 1, stop.http_status)
+            if error and error.code == "PROVIDER_RESPONSE_INVALID":
+                error = _error(error.code, "CLOVA 인식 결과를 확인할 수 없습니다.", False)
+            return ClipResult(text, error, 1, status)
 
     def transcribe(self, clip: bytes) -> ClipResult:
         """Send one clip; retry once on a temporary error."""

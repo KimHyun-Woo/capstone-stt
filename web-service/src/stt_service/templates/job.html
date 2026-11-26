@@ -34,13 +34,18 @@
     <h3>재사용할 성공 단위</h3><ul id="resume-reuse"></ul>
     <h3>이번에 실행할 단위</h3><ul id="resume-execute"></ul>
     <p id="resume-external" class="small"></p>
-    <label id="resume-consent" class="resume-consent" hidden><input id="confirm-resume-external" type="checkbox">추가 텍스트 전송과 요청 비용이 발생할 수 있음을 확인했습니다.</label>
+    <label id="resume-consent" class="resume-consent" hidden><input id="confirm-resume-external" type="checkbox"><span id="resume-consent-text">추가 텍스트 전송과 요청 비용이 발생할 수 있음을 확인했습니다.</span></label>
   </div>
   <p id="resume-pending-note" class="alert warning" hidden>이전 재개 요청의 접수 여부를 확인합니다. 같은 계획·동의·요청 키를 유지해 재전송하며 자동 재시도하지 않습니다. 기록을 지워도 이미 접수된 작업은 취소되지 않습니다.</p>
   <div class="resume-actions"><button id="submit-resume" class="button primary small" type="button" hidden>새 작업으로 재개</button><button id="reset-resume" class="button quiet small" type="button" hidden>요청 기록을 지우고 계획 다시 확인</button></div>
 </section>
 <div id="job-result" hidden>
   <dl class="metrics"><div><dt>재전사 비율</dt><dd id="job-ratio">—</dd></div><div><dt>재전사 실패 요청</dt><dd id="job-failed-count">—</dd></div><div><dt>예상 비용</dt><dd id="job-cost">미설정</dd></div><div><dt>예상 과금 음성</dt><dd id="job-billing">—</dd></div></dl>
+  <section class="panel quality-panel" aria-labelledby="quality-heading">
+    <div class="panel-heading"><h2 id="quality-heading">품질 지표</h2></div>
+    <p id="quality-note" class="muted small">미측정</p>
+    <dl id="quality-values" class="quality-values" hidden></dl>
+  </section>
   <section class="panel transcript-panel" aria-labelledby="transcript-heading"><div class="panel-heading"><h2 id="transcript-heading">최종 전사문</h2><span class="mock-tag" id="result-mode-tag">확인 중</span></div><pre id="transcript-text" class="transcript" tabindex="0"></pre><p class="result-note muted small" id="result-note"></p></section>
   <details class="panel segments-panel"><summary>구간 상세 <span id="segment-count" class="muted small"></span></summary><ol id="segments-list" class="segments-list"></ol></details>
 </div>

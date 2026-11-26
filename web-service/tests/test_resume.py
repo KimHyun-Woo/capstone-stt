@@ -16,7 +16,7 @@ from test_checkpoints import setup_job, submit
 from test_llm import envelope, select, selected_client
 from test_local_v1 import profile
 from test_media_integration import FFMPEG, FFPROBE
-from test_vertex import assessor, vertex_profile, vertex_response
+from test_vertex import assessor, vertex_profile, vertex_response, vertex_with_positions
 
 from stt_service.adapters.db.store import SCHEMA_VERSION, Store
 from stt_service.adapters.engines.v1 import V1Transcriber
@@ -343,7 +343,10 @@ def vertex_worker(config, local, respond, files=None):
     return worker
 
 
-def test_vertex_resume_confirms_only_missing_requests_and_publish_retry_does_not_rebill(tmp_path):
+@pytest.mark.parametrize("filtered", [False, True])
+def test_vertex_resume_confirms_only_missing_requests_and_publish_retry_does_not_rebill(
+    tmp_path, filtered
+):
     base_config, pipeline, _ = failing_second(tmp_path)
     config = replace(
         base_config, local_llm=None, vertex_llm=vertex_profile(batch_size=1, max_requests_per_job=6)
@@ -352,6 +355,8 @@ def test_vertex_resume_confirms_only_missing_requests_and_publish_retry_does_not
 
     def respond(request):
         calls.append(request)
+        if len(calls) == 1 and filtered:
+            return httpx.Response(200, json=vertex_with_positions(request, [[(0, 1), (0, 999)]]))
         return (
             httpx.Response(503)
             if len(calls) == 2
@@ -392,10 +397,19 @@ def test_vertex_resume_confirms_only_missing_requests_and_publish_retry_does_not
         ) as worker:
             worker.run_once()
         final = api.get(f"/v1/jobs/{grandchild.job_id}").json()
-        assert final["outcome"] == "success" and final["cost"]["actual_external_request_count"] == 0
+        assert final["outcome"] == ("partial_success" if filtered else "success")
+        assert final["cost"]["actual_external_request_count"] == 0
         assert api.get(f"/v1/jobs/{child.job_id}").json() == child_state
         llm = api.get(f"/v1/jobs/{grandchild.job_id}/segments").json()["llm"]
         assert llm["request_count"] == 0 and llm["reused_batch_count"] == 3
+        if filtered:
+            assert llm["position_filter"]["segments"][0]["reasons"] == [
+                {"code": "offset_out_of_bounds", "count": 1}
+            ]
+            next_plan = api.get(f"/v1/jobs/{grandchild.job_id}/resume-plan").json()
+            assert not next_plan["available"] and "잘못된 Gemini 위치만" in next_plan["reason"]
+        else:
+            assert llm["position_filter"] is None
         assert len(calls) == 4
         assert resumer._history(resumer.store.resume_state(grandchild.job_id)) == 4
         resumer.store.close()

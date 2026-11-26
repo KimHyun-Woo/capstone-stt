@@ -15,12 +15,14 @@ from stt_service.adapters.db.models import (
     JobRow,
     SettingsRow,
 )
+from stt_service.adapters.engines.clova import ClovaClient
 from stt_service.adapters.engines.vertex import VertexRiskAssessor
 from stt_service.adapters.provider_probe import probe
 from stt_service.adapters.secrets import WindowsSecrets
 from stt_service.domain.connections import ClovaProfile, clova_url, header_secret
 from stt_service.domain.intake import validate_key
 from stt_service.domain.llm import VertexRiskConfig
+from stt_service.domain.local_engine import engine_provider
 from stt_service.domain.models import ExecutionSettings, ServiceError, utc_now
 
 
@@ -81,22 +83,51 @@ class ProviderConnections:
         profile, headers = self.resolve_vertex(identifier)
         return VertexRiskAssessor(profile, transport=self.transport, headers_factory=headers)
 
+    def clova_client(self, identifier):
+        with Session(self.store.engine) as session:
+            row = self.version(session, "clova", identifier)
+            profile, secret = self._ready(row)
+            if not profile.allow_job_audio_export:
+                raise ServiceError(
+                    "CLOVA_UNAVAILABLE", "작업 음성 전송이 허용된 CLOVA 버전이 필요합니다."
+                )
+        return ClovaClient(
+            secret["invoke_url"], secret["key"], language=profile.language, transport=self.transport
+        )
+
+    def _active_clova(self, session):
+        head = session.get(ConnectionHeadRow, "clova")
+        if engine_provider(self.config.local_engine) != "resident" or not (
+            head and head.active_version
+        ):
+            return None
+        row = self.version(session, "clova", head.active_version)
+        return row if self._profile(row).allow_job_audio_export else None
+
     def _config(self, session):
         head = session.get(ConnectionHeadRow, "vertex_gemini")
-        if head is None or not head.managed:
-            return self.config
-        profile = (
-            self._profile(self.version(session, "vertex_gemini", head.active_version))
-            if head.active_version
-            else None
+        profile = self.config.vertex_llm
+        if head is not None and head.managed:
+            profile = (
+                self._profile(self.version(session, "vertex_gemini", head.active_version))
+                if head.active_version
+                else None
+            )
+        return replace(
+            self.config, vertex_llm=profile, clova_job_ready=self._active_clova(session) is not None
         )
-        return replace(self.config, vertex_llm=profile)
 
     def current_config(self):
         with Session(self.store.engine) as session:
             return self._config(session)
 
     def validate_selection(self, session, execution):
+        if execution.pipeline_mode == "local" and execution.local_stt_provider != engine_provider(
+            self.config.local_engine
+        ):
+            raise ServiceError(
+                "ENGINE_UNAVAILABLE", "선택한 로컬 STT 통신 방식의 설정이 필요합니다."
+            )
         if (
             execution.llm_provider != "none"
             and execution.llm_provider not in self._config(session).llm_profiles
@@ -104,8 +135,16 @@ class ProviderConnections:
             raise ServiceError(
                 "LLM_UNAVAILABLE", "연결 적용 상태가 변경됐습니다. 전사 설정을 다시 확인해 주세요."
             )
+        if execution.cloud_stt_provider == "clova" and self._active_clova(session) is None:
+            raise ServiceError(
+                "CLOVA_UNAVAILABLE", "작업 음성 전송을 허용한 CLOVA 연결을 적용해 주세요."
+            )
 
     def bind(self, session, execution):
+        self.validate_selection(session, execution)
+        if execution.cloud_stt_provider == "clova":
+            row = self._active_clova(session)
+            execution = execution.model_copy(update={"clova_connection_version": row.version_id})
         if execution.llm_provider != "vertex_gemini":
             return execution.model_copy(update={"vertex_connection_version": None})
         head = session.get(ConnectionHeadRow, "vertex_gemini")
@@ -154,8 +193,11 @@ class ProviderConnections:
                         legacy_configured=(head is None or not head.managed)
                         and provider == "vertex_gemini"
                         and self.config.vertex_llm is not None,
-                        pipeline_ready=provider == "vertex_gemini"
-                        and self.config.local_engine is not None,
+                        pipeline_ready=(
+                            self.config.local_engine is not None
+                            if provider == "vertex_gemini"
+                            else self._active_clova(session) is not None
+                        ),
                         versions=[
                             dict(
                                 version_id=row.version_id,
@@ -265,7 +307,11 @@ class ProviderConnections:
                     select(JobRow).where(JobRow.status.in_(["queued", "running"]))
                 ).all()
                 if any(
-                    json.loads(job.settings_snapshot_json).get("vertex_connection_version")
+                    json.loads(job.settings_snapshot_json).get(
+                        "vertex_connection_version"
+                        if provider == "vertex_gemini"
+                        else "clova_connection_version"
+                    )
                     == identifier
                     for job in active
                 ):
@@ -294,9 +340,28 @@ class ProviderConnections:
                         llm_provider="none",
                         llm_profile_revision=None,
                         vertex_connection_version=None,
-                        billing_policy_version="no-external-v1"
+                        billing_policy_version="clova-estimated-15s-v1"
+                        if values["cloud_stt_provider"] == "clova"
+                        else "no-external-v1"
                         if values["pipeline_mode"] == "local"
                         else "mock-15s-v1",
+                    )
+                    setting.settings_json = ExecutionSettings.model_validate(
+                        values
+                    ).model_dump_json()
+                    setting.revision += 1
+                    session.add(setting)
+            if provider == "clova" and self._active_clova(session) is None:
+                setting = session.get(SettingsRow, 1)
+                values = ExecutionSettings.model_validate_json(setting.settings_json).model_dump()
+                if values["cloud_stt_provider"] == "clova":
+                    values.update(
+                        cloud_stt_provider="none",
+                        clova_connection_version=None,
+                        clova_audio_confirmed=False,
+                        billing_policy_version="vertex-llm-v1"
+                        if values["llm_provider"] == "vertex_gemini"
+                        else "no-external-v1",
                     )
                     setting.settings_json = ExecutionSettings.model_validate(
                         values

@@ -110,8 +110,13 @@ class Worker:
             logger.error("워커 종료 상태를 저장할 수 없습니다.")
         finally:
             self._active = False
-            self.store.close()
-            self.lock.release()
+            try:
+                close = getattr(self.processor.pipeline, "close", None)
+                if close:
+                    close()
+            finally:
+                self.store.close()
+                self.lock.release()
         if exc_type is None and (cleanup_failed or self._heartbeat_failed.is_set()):
             raise WorkerStorageError("워커 상태 저장 실패")
 
@@ -226,7 +231,7 @@ def run() -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-    parser = argparse.ArgumentParser(description="Capstone STT single worker (Mock / local v1)")
+    parser = argparse.ArgumentParser(description="Capstone STT worker (Mock / local v1 / resident)")
     parser.add_argument("--once", action="store_true", help="대기 작업 최대 한 건 처리 후 종료")
     options = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")

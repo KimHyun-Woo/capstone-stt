@@ -165,6 +165,93 @@ def test_failed_local_setup_does_not_replace_mock_settings(tmp_path):
     assert (root / "var/launcher.json").read_bytes() == before
 
 
+@pytest.mark.media
+@pytest.mark.skipif(not FFPROBE or not FFMPEG, reason="media tools required")
+def test_resident_launcher_uses_engine_setup_and_reuses_process_after_wav_and_m4a(tmp_path):
+    root = make_root(tmp_path)
+    port = free_port()
+    configure_mock(root, port)
+    repo = tmp_path / "팀 저장소"
+    engine = repo / "speech2text-v2"
+    module = engine / "transcription_pipeline"
+    module.mkdir(parents=True)
+    (module / "worker.py").touch()
+    fixture_path = ROOT / "tests/resident_fixture.py"
+    audit = tmp_path / "requests.jsonl"
+    (module / "__main__.py").write_text(
+        "import runpy, sys\n"
+        f"sys.argv += ['success', {str(audit)!r}]\n"
+        f"runpy.run_path({str(fixture_path)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    assets = tmp_path / "모델 폴더"
+    vad = assets / "pyannote-segmentation-3.0"
+    whisper = assets / "whisper-large-v3-turbo"
+    vad.mkdir(parents=True)
+    whisper.mkdir()
+    (vad / "model.pt").touch()
+    (whisper / "config.json").write_text('{"model_type":"whisper"}', encoding="utf-8")
+    for name in (
+        "preprocessor_config.json",
+        "generation_config.json",
+        "tokenizer.json",
+        "model.safetensors",
+    ):
+        (whisper / name).touch()
+    tools = Path(FFMPEG).parent
+    atomic_json(
+        engine / ".cache/runtime-config.json", {"asset_root": str(assets), "ffmpeg_dir": str(tools)}
+    )
+    config = configure(
+        root,
+        mode="resident",
+        repo_root=str(repo),
+        no_input=True,
+        inference_python=sys._base_executable,
+        probe=lambda _: FAKE_GPU,
+    )
+    selected = load_profile(config)
+    assert config.engine_profile.name == "resident-engine.json"
+    assert selected.working_directory == engine
+    assert selected.environment == {"STTP_ASSET_ROOT": str(assets), "STTP_FFMPEG_DIR": str(tools)}
+    assert selected.command[1:] == ("-X", "utf8", "-m", "transcription_pipeline")
+    config = config.model_copy(update={"ffprobe": Path(FFPROBE), "ffmpeg": Path(FFMPEG)})
+    atomic_json(root / "var/launcher.json", config.model_dump(mode="json"))
+    wav = tmp_path / "input.wav"
+    wav.write_bytes(wave_bytes(1))
+    m4a = tmp_path / "input.m4a"
+    subprocess.run(
+        [FFMPEG, "-nostdin", "-v", "error", "-i", str(wav), "-c:a", "aac", str(m4a)],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    paths = []
+    with (
+        manager(root, harness=True),
+        httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as api,
+    ):
+        settings = api.get("/v1/admin/settings").json()
+        assert settings["local_stt_provider"] == "resident"
+        for audio in (wav, m4a):
+            response = api.post("/v1/jobs", files={"file": (audio.name, audio.read_bytes())})
+            assert response.status_code == 202, response.text
+            path = response.headers["location"]
+            wait_for(lambda: api.get(path).json()["status"] == "completed", timeout=15)
+            assert api.get(path).json()["outcome"] == "success"
+            assert api.get(path + "/transcript?format=txt").text == "합성 문장 확인"
+            paths.append(path)
+        requests = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+        assert len(requests) == 2 and requests[0]["pid"] == requests[1]["pid"]
+    with (
+        manager(root, harness=True),
+        httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as api,
+    ):
+        for path in paths:
+            assert api.get(path + "/transcript").json()["text"] == "합성 문장 확인"
+    assert len(audit.read_text(encoding="utf-8").splitlines()) == 2
+
+
 def test_local_setup_and_queued_job_keep_the_original_profile(tmp_path):
     from conftest import StubInspector
     from fastapi.testclient import TestClient

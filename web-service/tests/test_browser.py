@@ -651,13 +651,18 @@ def test_browser_selects_local_llm_and_shows_unicode_risk_spans(tmp_path, browse
     assert errors == []
 
 
-@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("case", ["success", "failed", "mixed", "all_excluded", "empty"])
 def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
-    tmp_path, browser, monkeypatch, failed
+    tmp_path, browser, monkeypatch, case
 ):
     import httpx
     from test_llm import select, selected_client
-    from test_vertex import configured_worker, vertex_profile, vertex_response
+    from test_vertex import (
+        configured_worker,
+        vertex_profile,
+        vertex_response,
+        vertex_with_positions,
+    )
 
     data = tmp_path / "data"
     config = RuntimeConfig(
@@ -666,8 +671,11 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
 
     def respond(request):
         value = vertex_response(request)
-        if failed:
+        if case == "failed":
             value.pop("candidates")
+        if case in {"mixed", "all_excluded", "empty"}:
+            offsets = {"mixed": [(0, 1), (0, 99)], "all_excluded": [(0, 99)], "empty": []}
+            value = vertex_with_positions(request, [offsets[case]])
         return httpx.Response(200, json=value)
 
     with selected_client(config) as client:
@@ -704,7 +712,7 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
             expect(page.locator("#job-llm-usage")).to_contain_text("요청 시도 1회")
             expect(page.locator("#job-llm-usage")).to_contain_text("보고된 총 토큰 57")
             expect(page.locator("#job-llm-usage")).to_contain_text("크레딧 적용은 Google Cloud")
-            if failed:
+            if case == "failed":
                 expect(page.locator("#job-state")).to_have_text("부분 성공")
                 expect(page.locator("#job-failure")).to_be_hidden()
                 expect(page.locator("#job-partial")).to_contain_text("LLM 판별에 실패")
@@ -724,6 +732,30 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
                     "element => element.scrollWidth > element.clientWidth"
                 )
                 screenshot(page, "llm-failure-local-fallback")
+            elif case in {"mixed", "all_excluded", "empty"}:
+                expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
+                page.locator(".segments-panel > summary").click()
+                expect(page.locator("#job-resume")).to_be_hidden()
+                if case == "empty":
+                    expect(page.locator("#job-state")).to_have_text("성공")
+                    expect(page.locator("#segments-list")).to_contain_text("의심 위치 없음")
+                    expect(page.locator("#job-partial")).to_be_hidden()
+                else:
+                    kept = 1 if case == "mixed" else 0
+                    expect(page.locator("#job-state")).to_have_text("부분 성공")
+                    expect(page.locator("#job-partial")).to_contain_text(
+                        f"유효 위치 {kept}곳 · 잘못된 위치 1곳 제외"
+                    )
+                    summary = page.locator("#segments-list details > summary")
+                    if case == "all_excluded":
+                        expect(summary).to_contain_text("반환된 위치를 모두 제외했습니다")
+                    summary.click()
+                    expect(page.get_by_text("원문 범위를 벗어남 · 1곳")).to_be_visible()
+                    if case == "mixed":
+                        expect(page.get_by_text("“😀” · 위험도")).to_be_visible()
+                    assert not api.get(f"/v1/jobs/{job_id}/resume-plan").json()["available"]
+                    page.reload()
+                    expect(page.locator("#job-partial")).to_contain_text("잘못된 위치 1곳 제외")
             else:
                 expect(page.locator("#transcript-text")).to_have_text("😀원문 그대로")
     finally:

@@ -49,7 +49,7 @@ def create_app(
         title="Capstone STT 접수·조회 API",
         version="0.1.0",
         lifespan=lifespan,
-        description="파일 접수·별도 워커·저장 결과·웹 UI. 기본 Mock이며 서버에 설정한 v1 로컬 전사도 선택할 수 있습니다. 실제 모델 품질 검증은 별도입니다.",
+        description="파일 접수·별도 워커·저장 결과·웹 UI. 기본 Mock이며 서버에서 설정한 기존 v1 또는 상주 로컬 워커를 선택할 수 있습니다.",
         openapi_tags=[
             {
                 "name": "jobs",
@@ -57,7 +57,7 @@ def create_app(
             },
             {
                 "name": "settings",
-                "description": "설정 변경은 신규 작업부터 적용됩니다. 등록된 로컬 v1·LLM 모드를 선택하며 Vertex는 전사 텍스트를 외부로 전송합니다. 클라우드 STT 재전사는 아직 연결하지 않았습니다.",
+                "description": "설정 변경은 신규 작업부터 적용됩니다. Vertex에는 전사 텍스트를, CLOVA에는 확인한 작업의 선택 음성 구간을 전송합니다.",
             },
             {"name": "health", "description": "API와 별도 워커의 연결 상태를 구분합니다."},
         ],

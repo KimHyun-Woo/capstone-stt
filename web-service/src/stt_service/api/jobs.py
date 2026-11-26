@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, Response
 from stt_service.domain.models import ServiceError
 
 from .errors import ERROR_RESPONSES
-from .schemas import Job, JobAccepted, JobCollection, SegmentCollection, Transcript
+from .schemas import ClovaRunView, Job, JobAccepted, JobCollection, SegmentCollection, Transcript
 from .uploads import upload_bound, uploaded_file
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"], responses=ERROR_RESPONSES)
@@ -30,6 +30,7 @@ router = APIRouter(prefix="/v1/jobs", tags=["jobs"], responses=ERROR_RESPONSES)
                         "required": ["file"],
                         "properties": {
                             "file": {"type": "string", "format": "binary"},
+                            "confirm_clova_audio": {"type": "boolean", "default": False},
                             "duplicate_policy": {
                                 "type": "string",
                                 "enum": ["reject", "create"],
@@ -68,6 +69,7 @@ async def submit_job(
                 submission.file.filename,
                 lease,
                 duplicate_policy=submission.duplicate_policy,
+                confirm_clova_audio=submission.confirm_clova_audio,
             )
     return JSONResponse(
         status_code=receipt.status_code,
@@ -139,5 +141,7 @@ def get_segments(request: Request, job_id: UUID) -> SegmentCollection:
         pipeline_mode=result.pipeline_mode,
         segments=result.segments,
         llm=result.llm,
+        clova=ClovaRunView.from_run(result.clova) if result.clova else None,
+        quality=result.quality,
         warnings=result.warnings,
     )

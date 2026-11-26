@@ -1,6 +1,48 @@
 import { $, api, json, poll, message, badge, duration, llmLabel, timestamp, timecode, percent, cost, workerAvailable, showMode } from "./common.js";
 import { initResume } from "./resume.js";
 
+const exclusionLabels = {
+  offset_not_integer: "위치 값이 정수가 아님",
+  offset_out_of_bounds: "원문 범위를 벗어남",
+  offset_empty_or_reversed: "시작·끝 위치가 같거나 역전됨",
+};
+const excludedCount = (reasons) => reasons.reduce((total, item) => total + item.count, 0);
+const clovaLabels = {
+  replaced: "CLOVA 결과 채택", empty: "CLOVA 결과 없음 · 원문 유지",
+  failed: "CLOVA 호출 실패 · 원문 유지", mapping_failed: "시간 매핑 실패 · 원문 유지",
+  not_sent: "CLOVA 미전송 · 원문 유지", unconfirmed: "CLOVA 응답 미확정 · 원문 유지",
+};
+
+function qualityRows(metrics) {
+  return metrics.map(metric => {
+    const row = document.createElement("div");
+    const label = document.createElement("dt");
+    label.textContent = metric.label;
+    const value = document.createElement("dd");
+    if (metric.status === "measured") {
+      value.textContent = String(metric.value);
+      if (metric.unit) value.textContent += metric.unit === "%" ? "%" : ` ${metric.unit}`;
+      if (metric.judgment) value.textContent += ` · ${metric.judgment}`;
+    } else {
+      value.textContent = metric.status === "unavailable" ? "계산 불가" : "미측정";
+      if (metric.reason) value.textContent += ` · ${metric.reason}`;
+    }
+    row.append(label, value);
+    return row;
+  });
+}
+
+function renderQuality(report) {
+  const fileMetrics = report?.file_metrics || [];
+  const note = $("quality-note");
+  if (fileMetrics.length) note.textContent = "로컬 전사 기준";
+  else if (report?.segment_metrics?.length) note.textContent = "파일 단위 미측정 · 구간 상세에서 확인";
+  else note.textContent = "미측정";
+  const values = $("quality-values");
+  values.replaceChildren(...qualityRows(fileMetrics));
+  values.hidden = fileMetrics.length === 0;
+}
+
 export function initJob() {
   const id = document.body.dataset.jobId, path = `/v1/jobs/${encodeURIComponent(id)}`;
   const resumer = initResume(id);
@@ -21,6 +63,7 @@ export function initJob() {
     const names = { input_check: "입력 확인", audio_normalization: "음성 변환", local_transcription: "로컬 전사", llm_risk: "LLM 위험도 판별", mock_pipeline: "Mock 처리", result_validation: "결과 검증", result_save: "결과 파일·DB 저장" };
     const states = { running: "진행 중", completed: "완료", failed: "실패", interrupted: "중단", unavailable: "기록 미완료" };
     const fragment = document.createDocumentFragment();
+    names.clova_retranscription = "CLOVA 구간 재전사";
     for (const stage of report?.stages || []) {
       const row = document.createElement("tr");
       for (const text of [names[stage.stage] || stage.stage, states[stage.status] || stage.status, stage.started_at, stage.completed_at || "—", elapsed(stage.elapsed_ms)]) {
@@ -50,7 +93,9 @@ export function initJob() {
   }
   window.addEventListener("worker-status-change", waiting);
   function renderJob(job) {
-    resumer.update(job);
+    const warning = job.warnings?.find(item => item.stage === "llm_risk");
+    const awaitingLocalResult = job.pipeline_mode === "local" && job.outcome === "partial_success" && !warning;
+    resumer.update(job, awaitingLocalResult);
     currentJob = job;
     renderTimings(job);
     showMode(job.pipeline_mode);
@@ -78,8 +123,7 @@ export function initJob() {
     $("cancel-job").disabled = cancelling;
     $("job-cancelled").hidden = job.status !== "cancelled";
     $("job-failure").hidden = true;
-    $("job-partial").hidden = job.outcome !== "partial_success";
-    const warning = job.warnings?.find(item => item.stage === "llm_risk");
+    $("job-partial").hidden = job.outcome !== "partial_success" || awaitingLocalResult;
     $("job-partial").textContent = warning
       ? `LLM 판별에 실패해 로컬 전사문을 유지했습니다. 외부 재전사는 수행하지 않았습니다. ${warning.error.message}`
       : "일부 구간의 재전사에 실패해 해당 구간의 로컬 원문을 유지했습니다. 구간 상세에서 확인할 수 있습니다.";
@@ -103,7 +147,7 @@ export function initJob() {
       $("download-txt").hidden = true;
     }
   }
-  function renderSegments(segments) {
+  function renderSegments(segments, exclusions, clovaWindows, qualityBySegment) {
     const fragment = document.createDocumentFragment();
     const sources = { local: ["로컬", ""], retranscribed: ["재전사", "working"], retranscription_failed: ["재전사 실패 · 원문 유지", "partial"] };
     for (const segment of segments) {
@@ -111,27 +155,60 @@ export function initJob() {
       const header = document.createElement("div"); header.className = "segment-header";
       const time = document.createElement("span"); time.className = "segment-time";
       time.textContent = `${timecode(segment.start_ms)} – ${timecode(segment.end_ms)}`;
-      const source = document.createElement("span"), display = sources[segment.source] || ["출처 미확인", ""];
+      const window = clovaWindows.get(segment.segment_id);
+      const source = document.createElement("span");
+      const display = window
+        ? [clovaLabels[window.state], window.state === "replaced" ? "working" : window.error ? "partial" : ""]
+        : sources[segment.source] || ["출처 미확인", ""];
       source.className = `badge ${display[1]}`; source.textContent = display[0];
       header.append(time, source);
-      const text = document.createElement("p"); text.textContent = segment.text;
+      const text = document.createElement("p");
+      text.textContent = window?.state === "replaced" ? `CLOVA 재전사 · 최종문: ${segment.text}` : segment.text;
       item.append(header, text);
       if (segment.llm_assessment) {
         const details = document.createElement("details"), summary = document.createElement("summary");
-        summary.textContent = `LLM 의심 위치 · ${segment.llm_assessment.spans.length}곳`;
+        const spans = segment.llm_assessment.spans;
+        const reasons = exclusions.get(segment.segment_id) || [];
+        const removed = excludedCount(reasons);
+        summary.textContent = removed
+          ? spans.length
+            ? `LLM 유효 위치 ${spans.length}곳 · 잘못된 위치 ${removed}곳 제외`
+            : `반환된 위치를 모두 제외했습니다 · ${removed}곳`
+          : spans.length ? `LLM 의심 위치 · ${spans.length}곳` : "의심 위치 없음";
         details.append(summary);
-        for (const span of segment.llm_assessment.spans) {
+        for (const span of spans) {
           const description = document.createElement("p"); description.className = "muted small";
           const original = Array.from(segment.local_text).slice(span.start_char, span.end_char).join("");
           description.textContent = `“${original}” · 위험도 ${span.risk_score.toFixed(2)} · ${span.reasons.join(", ")}`;
           details.append(description);
         }
-        item.append(details);
+        for (const reason of reasons) {
+          const description = document.createElement("p"); description.className = "muted small";
+          description.textContent = `${exclusionLabels[reason.code] || "위치 오류"} · ${reason.count}곳`;
+          details.append(description);
+        }
+        if (removed || spans.length) item.append(details);
+        else {
+          const empty = document.createElement("p"); empty.className = "muted small";
+          empty.textContent = summary.textContent;
+          item.append(empty);
+        }
       }
       if (segment.original_text !== segment.text || segment.local_text !== segment.original_text) {
         const details = document.createElement("details"), summary = document.createElement("summary"), original = document.createElement("p");
         summary.textContent = "로컬 원문 보기"; original.textContent = segment.local_text;
         details.append(summary, original); item.append(details);
+      }
+      const quality = qualityBySegment.get(segment.segment_id);
+      if (quality) {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "구간 품질 지표 · 로컬 전사 기준";
+        const values = document.createElement("dl");
+        values.className = "quality-values";
+        values.append(...qualityRows(quality));
+        details.append(summary, values);
+        item.append(details);
       }
       if (segment.error) {
         const error = document.createElement("p"); error.className = "muted small";
@@ -153,17 +230,45 @@ export function initJob() {
       json(`${path}/transcript`, { signal }), json(`${path}/segments`, { signal }),
     ]);
     if (signal.aborted) return;
+    const exclusions = new Map(
+      (collection.llm?.position_filter?.segments || []).map(({ segment_id, reasons }) => [segment_id, reasons]),
+    );
+    const clova = collection.clova;
+    const clovaWindows = new Map((clova?.windows || []).map(window => [window.target.segment_id, window]));
+    const clovaIncomplete = [...clovaWindows.values()].some(window => !!window.error);
+    resumer.update(job, exclusions.size > 0 && !clovaIncomplete);
+    if (exclusions.size) {
+      const kept = collection.segments.reduce((total, segment) => total + (segment.llm_assessment?.spans.length || 0), 0);
+      const removed = [...exclusions.values()].reduce((total, reasons) => total + excludedCount(reasons), 0);
+      $("job-partial").textContent = `Gemini 유효 위치 ${kept}곳 · 잘못된 위치 ${removed}곳 제외. 구간 상세에서 사유를 확인할 수 있습니다.`;
+      $("job-partial").hidden = false;
+    }
+    if (clovaIncomplete) {
+      const description = "일부 CLOVA 구간의 Whisper 원문을 유지했습니다. 구간 상세에서 사유를 확인할 수 있습니다.";
+      $("job-partial").textContent = exclusions.size ? `${$("job-partial").textContent} ${description}` : description;
+      $("job-partial").hidden = false;
+    }
     $("transcript-text").textContent = transcript.text;
     $("result-mode-tag").textContent = job.pipeline_mode === "local" ? "LOCAL" : "MOCK";
-    $("result-note").textContent = job.pipeline_mode === "local" ? "설정한 v1 실행체의 로컬 전사 원문입니다. 외부 재전사·LLM 교정은 적용하지 않았습니다." : "Mock 예시 구간으로 생성한 결과이며 전체 음성을 인식한 전사문이 아닙니다.";
+    $("result-note").textContent = job.pipeline_mode === "local" ? "로컬 전사 원문입니다." : "Mock 예시 구간으로 생성한 결과이며 전체 음성을 인식한 전사문이 아닙니다.";
     if (collection.llm) $("result-note").textContent = `로컬 전사 원문입니다. ${collection.llm.model}의 의심 위치·위험도를 구간 상세에서 확인할 수 있습니다. 문장 교정·외부 재전사는 적용하지 않았습니다.`;
     if (collection.llm?.reused_batch_count) $("result-note").textContent += ` 이전에 성공한 판별 ${collection.llm.reused_batch_count}개 배치를 재사용했습니다.`;
-    if (!transcript.text) $("result-note").textContent = "로컬 실행체가 빈 전사 결과를 반환했습니다. 무음일 수 있습니다.";
+    if (!transcript.text) $("result-note").textContent = "전사 결과가 없습니다. 빈 결과만으로 음성 유무나 처리 중 제외된 구간을 판단할 수 없습니다.";
+    if (clova) {
+      const replaced = [...clovaWindows.values()].filter(window => window.state === "replaced").length;
+      $("result-note").textContent = clovaWindows.size
+        ? `CLOVA 결과를 ${replaced}개 구간의 최종문에 반영했습니다. 나머지는 Whisper 원문을 유지했습니다.`
+        : "CLOVA로 전송한 구간이 없습니다. Whisper 원문을 저장했습니다.";
+    }
     $("job-ratio").textContent = percent(job.metrics.retranscription_ratio);
     $("job-failed-count").textContent = `${job.metrics.failed_window_count}건`;
     $("job-cost").textContent = cost(job.cost);
     $("job-billing").textContent = job.cost.estimated_billable_seconds == null ? "미설정" : duration(job.cost.estimated_billable_seconds * 1000);
-    renderSegments(collection.segments);
+    renderQuality(collection.quality);
+    const qualityBySegment = new Map(
+      (collection.quality?.segment_metrics || []).map(({ segment_id, metrics }) => [segment_id, metrics]),
+    );
+    renderSegments(collection.segments, exclusions, clovaWindows, qualityBySegment);
     $("job-result").hidden = false; $("download-txt").hidden = false;
     resultReady = true;
     message("job-fetch-error");

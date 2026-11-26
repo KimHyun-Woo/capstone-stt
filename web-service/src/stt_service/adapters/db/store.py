@@ -143,26 +143,23 @@ class Store:
                 | patch.changes()
             )
             if "local_stt_provider" in patch.changes():
-                local = values["local_stt_provider"] == "v1"
-                if "cloud_stt_provider" in patch.changes() and values["cloud_stt_provider"] != (
-                    "none" if local else "mock"
-                ):
-                    raise ServiceError(
-                        "INVALID_REQUEST", "로컬 STT와 외부 STT 설정의 조합을 확인해 주세요."
-                    )
+                local = values["local_stt_provider"] in {"v1", "resident"}
                 values.update(
                     pipeline_mode="local" if local else "mock",
-                    cloud_stt_provider="none" if local else "mock",
                     billing_policy_version="no-external-v1" if local else "mock-15s-v1",
                     local_engine_revision=None,
                 )
+                if "cloud_stt_provider" not in patch.changes():
+                    values["cloud_stt_provider"] = "none" if local else "mock"
                 if not local and "llm_provider" not in patch.changes():
                     values["llm_provider"] = "none"
             values["llm_profile_revision"] = None
             values["vertex_connection_version"] = None
-            if values["local_stt_provider"] == "v1":
+            if values["local_stt_provider"] in {"v1", "resident"}:
                 values["billing_policy_version"] = (
-                    "vertex-llm-v1"
+                    "clova-estimated-15s-v1"
+                    if values["cloud_stt_provider"] == "clova"
+                    else "vertex-llm-v1"
                     if values["llm_provider"] == "vertex_gemini"
                     else "no-external-v1"
                 )
@@ -194,6 +191,7 @@ class Store:
         request_fingerprint=None,
         reservation_id=None,
         execution_resolver=None,
+        confirm_clova_audio=False,
     ) -> JobRow:
         with Session(self.engine, expire_on_commit=False) as session:
             session.exec(text("BEGIN IMMEDIATE"))
@@ -204,6 +202,15 @@ class Store:
             execution = ExecutionSettings.model_validate_json(settings.settings_json)
             if execution_resolver is not None:
                 execution = execution_resolver(session, execution)
+            if execution.cloud_stt_provider == "clova":
+                if execution.budget_ratio > 0 and not confirm_clova_audio:
+                    raise ServiceError(
+                        "EXTERNAL_CONFIRMATION_REQUIRED",
+                        "CLOVA 음성 전송과 과금 가능성을 확인해 주세요.",
+                    )
+                execution = execution.model_copy(
+                    update={"clova_audio_confirmed": confirm_clova_audio}
+                )
             if execution.pipeline_mode == "local":
                 if not local_engine_revision:
                     raise ServiceError(

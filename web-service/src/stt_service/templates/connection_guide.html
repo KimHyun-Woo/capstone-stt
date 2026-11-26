@@ -16,7 +16,7 @@
       <h3 id="guide-service-heading">1. 어떤 서비스를 연결할까요?</h3>
       <div class="guide-choices">
         <label class="guide-choice"><input type="radio" name="guide-provider" value="vertex"><span><strong>문장에서 의심되는 위치 찾기</strong><span>Google Cloud Vertex Gemini · 텍스트 LLM</span><small>로컬 전사문과 주변 문맥을 분석합니다. 음성은 보내지 않습니다.</small></span></label>
-        <label class="guide-choice"><input type="radio" name="guide-provider" value="clova"><span><strong>음성을 문자로 인식하는 서비스 준비</strong><span>NAVER Cloud CLOVA Speech · 외부 STT</span><small>현재 인증 등록·합성 음성 연결 시험까지 지원합니다. 일반 작업의 구간 재전사는 준비 중입니다.</small></span></label>
+        <label class="guide-choice"><input type="radio" name="guide-provider" value="clova"><span><strong>음성을 문자로 인식하는 서비스 준비</strong><span>NAVER Cloud CLOVA Speech · 외부 STT</span><small>인증을 등록하고 합성 음성으로 연결을 확인할 수 있습니다.</small></span></label>
       </div>
       <p class="muted small">외부 서비스 없이 Mock을 사용할 수 있습니다. 계정 가입·결제 전환·모델 호출은 이 화면을 여는 것만으로 실행되지 않습니다.</p>
     </section>
@@ -54,7 +54,7 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID</pre><button i
           <li><strong>장문 인식용 도메인을 만들어요.</strong><p>이용 조건과 필요한 저장소 설정을 확인해 도메인을 준비한 뒤 해당 도메인의 빌더를 실행합니다.</p><a href="https://guide.ncloud-docs.com/docs/clovaspeech-domain" target="_blank" rel="noopener noreferrer">도메인 생성 공식 안내 ↗</a></li>
           <li><strong>빌더의 설정 → 연동 정보에서 두 값을 찾아요.</strong><p><b>CLOVA Speech Invoke URL</b>과 <b>Secret Key</b>를 다음 단계에 각각 입력합니다. NCP 범용 Access Key나 CLOVA Studio 키와는 다른 값입니다.</p><a href="https://guide.ncloud-docs.com/docs/clovaspeech-builder-long" target="_blank" rel="noopener noreferrer">인증 정보 찾는 위치 ↗</a></li>
         </ol>
-        <p class="alert warning">이 앱은 현재 CLOVA 인증 정보 보관·합성 연결 시험까지 제공합니다. 일반 음성 작업의 구간 재전사·매핑은 아직 미연결입니다.</p>
+        <p class="alert warning">일반 작업의 구간 재전사는 서버 설정에서 작업 음성 전송을 허용하고 상주 워커·CLOVA를 선택한 뒤 사용합니다.</p>
       </div>
       <div id="guide-google-cost" class="alert warning" hidden>Google Cloud의 무료/체험·크레딧 적용은 계정과 서비스 조건에 따라 달라집니다. $300 잔액만으로 Vertex가 무료라고 판단하지 말고 적용 범위와 만료일을 확인하세요. <a href="https://docs.cloud.google.com/free/docs/free-cloud-features" target="_blank" rel="noopener noreferrer">공식 체험 조건 ↗</a></div>
       <p class="muted small">이미 준비했다면 필요한 인증 방식을 고른 뒤 바로 정보 입력으로 이동할 수 있어요. 이 단계의 안내 확인은 실제 인증 검증을 뜻하지 않습니다.</p>

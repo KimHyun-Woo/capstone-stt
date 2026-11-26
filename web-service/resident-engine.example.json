@@ -1,0 +1,22 @@
+{
+  "protocol": "transcription-worker-v1",
+  "command": [
+    "C:/Path/To/Inference/Python/python.exe",
+    "-X",
+    "utf8",
+    "-m",
+    "transcription_pipeline"
+  ],
+  "working_directory": "D:/Path/To/capstone-stt/speech2text-v2",
+  "environment": {
+    "STTP_ASSET_ROOT": "D:/Path/To/Models",
+    "STTP_FFMPEG_DIR": "C:/Path/To/FFmpeg/bin"
+  },
+  "max_duration_ms": 10800000,
+  "timeout_seconds": 3600,
+  "normalization_timeout_seconds": 300,
+  "max_stdout_bytes": 33554432,
+  "max_response_bytes": 65536,
+  "shutdown_timeout_seconds": 5,
+  "language": "ko"
+}

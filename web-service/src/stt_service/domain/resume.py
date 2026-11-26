@@ -4,6 +4,7 @@ import hashlib
 import json
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -11,7 +12,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from .checkpoints import CheckpointStage
-from .llm import ExternalLlmUsage, RiskResponse
+from .clova import ClovaAttempt, ClovaRun, ClovaWindow
+from .clova_plan import ClovaPlan, unconfirmed_window
+from .llm import ExternalLlmUsage, PositionFilter, RiskResponse
 from .models import ServiceError
 from .results import Cost, PipelineContext, PipelineResult
 from .timing import record_reuse
@@ -74,7 +77,9 @@ class ResumePlan(BaseModel):
     version: Literal[1] = 1
     parent_job_id: str
     root_job_id: str
-    from_stage: Literal["local_transcription", "llm_risk", "result_save"]
+    from_stage: Literal[
+        "local_transcription", "llm_risk", "clova_selection", "clova_retranscription", "result_save"
+    ]
     input_duration_ms: int = Field(gt=0)
     state_revision: str
     checkpoints: list[CheckpointRef]
@@ -82,6 +87,15 @@ class ResumePlan(BaseModel):
     external_requests_required: bool
     max_external_requests: int = Field(ge=0)
     external_confirmed: bool = False
+    clova_retry_units: list[str] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    clova_previous_attempts: int | None = Field(
+        default=None, ge=0, strict=True, exclude_if=lambda value: value is None
+    )
+    clova_after_requests: int | None = Field(
+        default=None, ge=0, strict=True, exclude_if=lambda value: value is None
+    )
 
     @property
     def revision(self) -> str:
@@ -95,6 +109,8 @@ class ResumeRuntime:
         self.normalized: Path | None = None
         self.candidate: PipelineResult | None = None
         self.batches = {}
+        self.clova_plan: ClovaPlan | None = None
+        self.clova_windows: dict[str, ClovaWindow] = {}
         self.refs = {}
         for ref in plan.checkpoints:
             value = payloads[(ref.stage, ref.unit_id)]
@@ -105,6 +121,15 @@ class ResumeRuntime:
                 self.normalized = value
             elif ref.stage == "final_candidate":
                 self.candidate = PipelineResult.model_validate(value)
+            elif ref.stage == "clova_plan":
+                self.clova_plan = ClovaPlan.model_validate(value)
+            elif ref.stage in {"clova_result", "clova_attempt"}:
+                window = (
+                    ClovaWindow.model_validate(value)
+                    if ref.stage == "clova_result"
+                    else unconfirmed_window(ClovaAttempt.model_validate(value))
+                )
+                self.clova_windows[ref.unit_id] = window.model_copy(update={"reused": True})
             else:
                 self.batches[ref.unit_id] = value
 
@@ -132,6 +157,25 @@ class ResumeRuntime:
             elif value.cost.llm_usage:
                 usage = ExternalLlmUsage(model=value.cost.llm_usage.model)
                 data["cost"] = Cost.for_external_usage(usage).model_dump(mode="json")
+            if value.clova:
+                run = ClovaRun.model_validate(
+                    value.clova.model_dump(mode="json")
+                    | {
+                        "previous_attempts": value.clova.previous_attempts
+                        + value.clova.new_attempts,
+                        "windows": [
+                            w.model_dump(mode="json") | {"reused": True}
+                            for w in value.clova.windows
+                        ],
+                    }
+                )
+                base_cost = (
+                    Cost.for_external_usage(ExternalLlmUsage(model=value.llm.model))
+                    if value.llm and value.llm.external_usage
+                    else Cost(kind="unavailable")
+                )
+                data["clova"] = run.model_dump(mode="json")
+                data["cost"] = base_cost.with_clova(run).model_dump(mode="json")
         return PipelineResult.model_validate(data)
 
 
@@ -151,6 +195,32 @@ def current_resume() -> ResumeRuntime | None:
     return _runtime.get()
 
 
+@dataclass(frozen=True)
+class SavedRiskBatch:
+    response: RiskResponse
+    position_filter: PositionFilter | None
+
+
+def read_risk_batch(value, provider, transcript_id, inputs, profile_revision) -> SavedRiskBatch:
+    if (
+        value["transcript_id"] != str(transcript_id)
+        or value["provider"] != provider
+        or value["profile_revision"] != profile_revision
+        or value["inputs"] != inputs
+    ):
+        raise ValueError("Saved LLM batch identity differs from baseline")
+    originals = {item["segment_id"]: item["local_text"] for item in inputs}
+    response = RiskResponse.model_validate(value["response"])
+    response.validate_inputs(originals)
+    position_filter = None
+    if value.get("position_filter") is not None:
+        if provider != "vertex_gemini":
+            raise ValueError("Position exclusions require Vertex Gemini")
+        position_filter = PositionFilter.model_validate(value["position_filter"])
+        position_filter.validate_segments(originals)
+    return SavedRiskBatch(response, position_filter)
+
+
 def cached_batch(provider, number, transcript_id, inputs, profile_revision):
     runtime = current_resume()
     if runtime is None:
@@ -159,18 +229,12 @@ def cached_batch(provider, number, transcript_id, inputs, profile_revision):
     value = runtime.batches.get(unit_id)
     if value is None:
         return None
-    if (
-        value["transcript_id"] != str(transcript_id)
-        or value["provider"] != provider
-        or value["profile_revision"] != profile_revision
-        or value["inputs"] != inputs
-    ):
+    try:
+        return read_risk_batch(value, provider, transcript_id, inputs, profile_revision)
+    except (ValueError, TypeError, KeyError) as exc:
         raise ServiceError(
             "RESUME_NOT_AVAILABLE", "저장한 LLM 배치가 현재 기준선과 일치하지 않습니다."
-        )
-    response = RiskResponse.model_validate(value["response"])
-    response.validate_inputs({item["segment_id"]: item["local_text"] for item in inputs})
-    return response
+        ) from exc
 
 
 def notice_batch(provider, number):

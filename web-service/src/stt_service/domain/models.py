@@ -35,16 +35,18 @@ class ServiceError(Exception):
 class ExecutionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     pipeline_mode: Literal["mock", "local"] = "mock"
-    local_stt_provider: Literal["mock", "v1"] = "mock"
+    local_stt_provider: Literal["mock", "v1", "resident"] = "mock"
     llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
     llm_profile_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     vertex_connection_version: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
-    cloud_stt_provider: Literal["mock", "none"] = "mock"
+    cloud_stt_provider: Literal["mock", "none", "clova"] = "mock"
+    clova_connection_version: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
+    clova_audio_confirmed: bool = Field(default=False, strict=True)
     budget_ratio: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
     budget_basis: Literal["cloud_stt_cost_ratio"] = "cloud_stt_cost_ratio"
-    billing_policy_version: Literal["mock-15s-v1", "no-external-v1", "vertex-llm-v1"] = (
-        "mock-15s-v1"
-    )
+    billing_policy_version: Literal[
+        "mock-15s-v1", "no-external-v1", "vertex-llm-v1", "clova-estimated-15s-v1"
+    ] = "mock-15s-v1"
     local_engine_revision: str | None = None
 
     @model_validator(mode="after")
@@ -52,10 +54,16 @@ class ExecutionSettings(BaseModel):
         expected = (
             (
                 "local",
-                "none",
-                "vertex-llm-v1" if self.llm_provider == "vertex_gemini" else "no-external-v1",
+                "clova"
+                if self.cloud_stt_provider == "clova" and self.local_stt_provider == "resident"
+                else "none",
+                "clova-estimated-15s-v1"
+                if self.cloud_stt_provider == "clova"
+                else "vertex-llm-v1"
+                if self.llm_provider == "vertex_gemini"
+                else "no-external-v1",
             )
-            if self.local_stt_provider == "v1"
+            if self.local_stt_provider in {"v1", "resident"}
             else ("mock", "mock", "mock-15s-v1")
         )
         if (self.pipeline_mode, self.cloud_stt_provider, self.billing_policy_version) != expected:
@@ -64,6 +72,10 @@ class ExecutionSettings(BaseModel):
             raise ValueError("Mock jobs must not call an LLM")
         if self.llm_provider == "none" and self.llm_profile_revision is not None:
             raise ValueError("Disabled LLM must not pin a profile")
+        if self.cloud_stt_provider != "clova" and (
+            self.clova_audio_confirmed or self.clova_connection_version
+        ):
+            raise ValueError("CLOVA metadata requires CLOVA mode")
         return self
 
 
@@ -71,9 +83,9 @@ class SettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=1, strict=True)
     budget_ratio: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, strict=True)
-    local_stt_provider: Literal["mock", "v1"] | None = None
+    local_stt_provider: Literal["mock", "v1", "resident"] | None = None
     llm_provider: Literal["none", "ollama", "vertex_gemini"] | None = None
-    cloud_stt_provider: Literal["mock", "none"] | None = None
+    cloud_stt_provider: Literal["mock", "none", "clova"] | None = None
 
     @model_validator(mode="after")
     def validate_changes(self) -> "SettingsPatch":
@@ -97,7 +109,11 @@ class MediaInspection(BaseModel):
 
 
 def mock_allowed_units(duration_ms: int, budget_ratio: float) -> int:
+    return estimated_budget_units(duration_ms, budget_ratio, 15_000)
+
+
+def estimated_budget_units(duration_ms: int, budget_ratio: float, unit_ms: int) -> int:
     if duration_ms <= 0:
         return 0
-    baseline_units = (duration_ms + 14_999) // 15_000
+    baseline_units = (duration_ms + unit_ms - 1) // unit_ms
     return int(Decimal(baseline_units) * Decimal(str(budget_ratio)))

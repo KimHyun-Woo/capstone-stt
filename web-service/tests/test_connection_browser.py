@@ -51,7 +51,7 @@ def test_connection_ui_registers_checks_rotates_and_never_returns_secrets(web):
     expect(page.locator("#clova-version option")).to_have_count(1)
     expect(page.locator("#clova-url")).to_have_value("")
     expect(page.locator("#clova-secret")).to_have_value("")
-    expect(page.locator("#clova-connection-state")).to_contain_text("일반 구간 재전사/매핑 미연결")
+    expect(page.locator("#clova-connection-state")).to_contain_text("상주 워커 또는 작업 음성 전송 허용 설정 필요")
     assert KEY not in page.content() and URL not in page.content()
     screenshot(page, "connections-desktop")
     page.set_viewport_size({"width": 390, "height": 844})

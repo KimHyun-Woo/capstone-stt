@@ -734,6 +734,21 @@ dd {
   margin-bottom: 24px
 }
 
+.quality-panel {
+  padding: 0 24px 20px;
+  margin-bottom: 24px;
+  overflow-wrap: anywhere
+}
+
+.quality-panel > .panel-heading { padding: 20px 0 8px }
+
+.quality-values > div {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere
+}
+
 .timings-panel {
   padding: 0 24px 24px;
   margin-bottom: 24px
@@ -743,6 +758,7 @@ dd {
 .timings-panel table { min-width: 850px }
 .timings-panel th, .timings-panel td { white-space: nowrap }
 @media (max-width:700px) {
+  .quality-panel { padding: 0 16px 16px }
   .timings-panel { padding: 0 16px 16px }
   .timings-panel .metrics { grid-template-columns: 1fr }
 }

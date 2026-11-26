@@ -49,11 +49,12 @@
       <details class="connection-advanced"><summary>요청 수·출력 한도 — 처음에는 기본값을 사용하세요</summary><div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="8"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="2048"></div></div><p class="muted small">원본·재개 전체의 요청 한도와 요청별 출력 상한입니다. 계정 전체 지출을 제한하는 기능은 아닙니다.</p></details>
       <label class="connection-check"><input id="vertex-export" type="checkbox">이 연결 버전에서 전사 텍스트·주변 문맥의 외부 전송 허용</label>
     {% else %}
-      <p class="muted small">장문 인식 빌더의 Invoke URL과 Secret Key를 입력하세요. NCP 범용 Access Key나 CLOVA Studio 키를 입력하는 곳이 아닙니다. 일반 작업의 구간 재전사·매핑은 아직 미연결입니다.</p>
+      <p class="muted small">장문 인식 빌더의 Invoke URL과 Secret Key를 입력하세요. 상주 워커에서 CLOVA 재전사를 사용하려면 작업 음성 전송을 허용한 버전을 적용하세요.</p>
       <label for="clova-url">새 CLOVA Speech Invoke URL</label><input id="clova-url" type="password" autocomplete="new-password" placeholder="https://clovaspeech-gw.ncloud.com/external/v1/…" spellcheck="false">
       <label for="clova-secret">새 Secret Key</label><input id="clova-secret" type="password" autocomplete="new-password" spellcheck="false">
       <label for="clova-language">언어</label><select id="clova-language"><option value="ko-KR">한국어</option><option value="enko">한국어·영어</option><option value="en-US">영어</option></select>
-      <label class="connection-check"><input id="clova-export" type="checkbox">이 연결 버전의 음성 외부 전송 허용 (현재는 명시적 연결 시험만)</label>
+      <label class="connection-check"><input id="clova-export" type="checkbox">연결 시험용 합성 음성 전송 허용</label>
+      <label class="connection-check"><input id="clova-job-export" type="checkbox">동의한 작업의 선택 구간을 CLOVA에 전송하도록 허용</label>
     {% endif %}
       <label class="connection-check"><input id="{{ prefix }}-reuse" type="checkbox">표시 중인 버전의 인증을 재사용해 새 설정 버전 등록</label>
     </fieldset>
