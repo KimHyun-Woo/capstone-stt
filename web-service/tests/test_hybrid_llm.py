@@ -19,7 +19,7 @@ CONFIG = {
 }
 
 
-def fake_gemini(spans_by_id, seen=None):
+def fake_gemini(spans_by_id, seen=None, finish="STOP", drop_ids=()):
     """Answer like Vertex generateContent with the given spans per segment."""
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -31,13 +31,14 @@ def fake_gemini(spans_by_id, seen=None):
             "assessments": [
                 {"segment_id": item["segment_id"], "spans": spans_by_id.get(item["segment_id"], [])}
                 for item in batch
+                if item["segment_id"] not in drop_ids
             ]
         }
         envelope = {
             "candidates": [
                 {
                     "content": {"parts": [{"text": json.dumps(answer, ensure_ascii=False)}]},
-                    "finishReason": "STOP",
+                    "finishReason": finish,
                 }
             ],
             "usageMetadata": {"totalTokenCount": 42},
@@ -111,7 +112,7 @@ def test_cli_gemini_changes_choice_and_report_can_be_reused(tmp_path, monkeypatc
     }
     real = hybrid_llm.load_gemini
     monkeypatch.setattr(
-        hybrid_llm, "load_gemini", lambda path: real(path, transport=fake_gemini(spans))
+        hybrid_llm, "load_gemini", lambda path, **kw: real(path, transport=fake_gemini(spans), **kw)
     )
     audio, transcript = _audio(tmp_path)
     common = ["--audio", str(audio), "--transcript", str(transcript), "--budget", "0.5"]
@@ -129,7 +130,7 @@ def test_cli_gemini_changes_choice_and_report_can_be_reused(tmp_path, monkeypatc
     ]
 
     # Reuse the saved spans with λ=0: back to the NLL-only choice, no Gemini call.
-    monkeypatch.setattr(hybrid_llm, "load_gemini", lambda path: pytest.fail("called Gemini"))
+    monkeypatch.setattr(hybrid_llm, "load_gemini", lambda path, **kw: pytest.fail("called Gemini"))
     second = tmp_path / "second.json"
     args = common + [
         "--llm-from",
@@ -149,7 +150,9 @@ def test_cli_gemini_changes_choice_and_report_can_be_reused(tmp_path, monkeypatc
 def test_cli_gemini_failure_stops_before_clova(tmp_path, monkeypatch):
     real = hybrid_llm.load_gemini
     broken = httpx.MockTransport(lambda request: httpx.Response(500))
-    monkeypatch.setattr(hybrid_llm, "load_gemini", lambda path: real(path, transport=broken))
+    monkeypatch.setattr(
+        hybrid_llm, "load_gemini", lambda path, **kw: real(path, transport=broken, **kw)
+    )
     audio, transcript = _audio(tmp_path)
     out = tmp_path / "o.json"
     with pytest.raises(SystemExit, match="CLOVA 호출 안 함"):
@@ -158,3 +161,30 @@ def test_cli_gemini_failure_stops_before_clova(tmp_path, monkeypatch):
             + ["--gemini", str(write_config(tmp_path)), "--out", str(out)]
         )
     assert not out.exists()
+
+
+def test_bad_spans_and_missing_ids_are_repaired_not_fatal(tmp_path):
+    spans = {"1": [{"start_char": 0, "end_char": 99, "risk_score": 1.0, "reasons": ["x"]}]}
+    transport = fake_gemini(spans, drop_ids=("4",))
+    assessor = hybrid_llm.load_gemini(write_config(tmp_path), transport=transport)
+    segments, _ = load_v2(V2)
+    block = hybrid_llm.assess(assessor, segments)
+    assert block["repairs"] == {"span_outside_text": 1, "missing_id": 1}
+    assert all(a["spans"] == [] for a in block["assessments"])
+
+
+def test_cli_failure_explains_cause_without_text(tmp_path, monkeypatch, capsys):
+    real = hybrid_llm.load_gemini
+    transport = fake_gemini({}, finish="MAX_TOKENS")
+    monkeypatch.setattr(
+        hybrid_llm, "load_gemini", lambda path, **kw: real(path, transport=transport, **kw)
+    )
+    audio, transcript = _audio(tmp_path)
+    with pytest.raises(SystemExit) as stop:
+        main(
+            ["--audio", str(audio), "--transcript", str(transcript)]
+            + ["--gemini", str(write_config(tmp_path)), "--out", str(tmp_path / "o.json")]
+        )
+    message = str(stop.value)
+    assert "Blocked/incomplete" in message and "'http_status': 200" in message
+    assert "회의를" not in message

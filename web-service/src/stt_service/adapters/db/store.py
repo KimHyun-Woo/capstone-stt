@@ -143,7 +143,7 @@ class Store:
                 | patch.changes()
             )
             if "local_stt_provider" in patch.changes():
-                local = values["local_stt_provider"] in {"v1", "resident"}
+                local = values["local_stt_provider"] in {"v1", "resident", "v2"}
                 values.update(
                     pipeline_mode="local" if local else "mock",
                     billing_policy_version="no-external-v1" if local else "mock-15s-v1",
@@ -155,7 +155,7 @@ class Store:
                     values["llm_provider"] = "none"
             values["llm_profile_revision"] = None
             values["vertex_connection_version"] = None
-            if values["local_stt_provider"] in {"v1", "resident"}:
+            if values["local_stt_provider"] in {"v1", "resident", "v2"}:
                 values["billing_policy_version"] = (
                     "clova-estimated-15s-v1"
                     if values["cloud_stt_provider"] == "clova"

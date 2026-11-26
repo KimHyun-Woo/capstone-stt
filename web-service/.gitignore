@@ -12,6 +12,7 @@ build/
 !.env.example
 local-engine*.json
 !local-engine.example.json
+!local-engine-v2.example.json
 llm*.json
 !llm.example.json
 vertex*.json

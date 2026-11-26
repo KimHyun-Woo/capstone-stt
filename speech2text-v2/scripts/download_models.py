@@ -39,7 +39,7 @@ def download_file(url, destination, expected, *, opener=None, attempts=3):
             with tempfile.TemporaryDirectory(prefix=".sttp-download-", dir=destination.parent) as folder:
                 temporary = Path(folder) / "payload"
                 written, last_report = 0, time.monotonic()
-                request = urllib.request.Request(url, headers={"User-Agent": "sttp-model-setup/0.2.0rc1"})
+                request = urllib.request.Request(url, headers={"User-Agent": "sttp-model-setup/0.2.0rc2"})
                 with opener(request, timeout=60) as response, temporary.open("xb") as stream:
                     while block := response.read(1024 * 1024):
                         written += len(block)

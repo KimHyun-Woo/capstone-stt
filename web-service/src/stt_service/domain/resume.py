@@ -107,6 +107,7 @@ class ResumeRuntime:
         self.plan, self.payloads = plan, payloads
         self.baseline: PipelineResult | None = None
         self.normalized: Path | None = None
+        self.v2_output: Path | None = None
         self.candidate: PipelineResult | None = None
         self.batches = {}
         self.clova_plan: ClovaPlan | None = None
@@ -119,6 +120,8 @@ class ResumeRuntime:
                 self.baseline = PipelineResult.model_validate(value)
             elif ref.stage == "normalized_audio":
                 self.normalized = value
+            elif ref.stage == "v2_output":
+                self.v2_output = value
             elif ref.stage == "final_candidate":
                 self.candidate = PipelineResult.model_validate(value)
             elif ref.stage == "clova_plan":

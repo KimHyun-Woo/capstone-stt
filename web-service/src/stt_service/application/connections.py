@@ -97,7 +97,7 @@ class ProviderConnections:
 
     def _active_clova(self, session):
         head = session.get(ConnectionHeadRow, "clova")
-        if engine_provider(self.config.local_engine) != "resident" or not (
+        if engine_provider(self.config.local_engine) not in {"resident", "v2"} or not (
             head and head.active_version
         ):
             return None

@@ -152,6 +152,14 @@ def test_failed_result_reports_clova_status_words():
     assert "FAILED" in error.message and "Invalid audio" in error.message
 
 
+def test_used_up_free_time_stops_all_calls():
+    message = "제공되는 무료 인식 시간을 초과했습니다. 추가 작업 등록을 위해서는 새로운 도메인을 생성해 주세요."
+    client, calls = client_with([(200, {"result": "FAILED", "message": message})])
+    with pytest.raises(ClovaStopped) as stop:
+        client.transcribe(b"wav")
+    assert stop.value.error.code == "PROVIDER_QUOTA_EXCEEDED" and len(calls) == 1
+
+
 def test_empty_recognition_is_empty_text_not_error():
     client, _ = client_with([(200, {"result": "COMPLETED", "segments": []})])
     result = client.transcribe(b"wav")

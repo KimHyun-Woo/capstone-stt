@@ -18,10 +18,11 @@ from stt_service.adapters.db.store import MIN_SQLITE_VERSION
 from stt_service.adapters.engines.process import exchange
 from stt_service.config import DEFAULT_MAX_DURATION_MS
 from stt_service.domain.local_engine import (
+    EngineConfig,
     ResidentEngineConfig,
     V1EngineConfig,
-    engine_provider,
-    load_engine_profile,
+    V2EngineConfig,
+    load_engine_config,
 )
 
 
@@ -169,7 +170,16 @@ def validate_gpu_probe(result: dict) -> dict:
     return result
 
 
-def probe_inference(profile: V1EngineConfig, *, cancelled=None) -> dict:
+V2_GPU_PROBE = GPU_PROBE.replace(
+    "{engine_import}",
+    "from transcription_pipeline.runtime import Settings\n"
+    "s = Settings()\n"
+    "assert s.pyannote_model.is_file() and s.whisper_model.is_dir()\n"
+    "assert (s.whisper_model / 'model.safetensors').is_file()",
+)
+
+
+def probe_inference(profile: EngineConfig, *, cancelled=None) -> dict:
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
     environment.pop("PYTHONHOME", None)
@@ -182,7 +192,11 @@ def probe_inference(profile: V1EngineConfig, *, cancelled=None) -> dict:
         if isinstance(profile, ResidentEngineConfig)
         else "import silero_vad"
     )
-    script = GPU_PROBE.replace("{engine_import}", engine_import)
+    script = (
+        V2_GPU_PROBE
+        if isinstance(profile, V2EngineConfig)
+        else GPU_PROBE.replace("{engine_import}", engine_import)
+    )
     try:
         raw = exchange(
             (profile.command[0], "-X", "utf8", "-c", script),
@@ -221,28 +235,37 @@ def validate_resident_paths(assets: Path, tools: Path) -> None:
         raise LauncherError("상주 엔진의 FFmpeg 폴더에서 ffmpeg.exe와 ffprobe.exe가 필요합니다.")
 
 
-def load_profile(config: LauncherConfig) -> V1EngineConfig | None:
+def validate_profile(profile: EngineConfig) -> EngineConfig:
+    if not Path(profile.command[0]).is_file() or not profile.working_directory.is_dir():
+        raise ValueError("Engine Python/working directory missing")
+    if isinstance(profile, ResidentEngineConfig):
+        validate_resident_paths(
+            Path(profile.environment.get("STTP_ASSET_ROOT", "")),
+            Path(profile.environment.get("STTP_FFMPEG_DIR", "")),
+        )
+    elif isinstance(profile, V2EngineConfig):
+        asset_root = Path(profile.environment.get("STTP_ASSET_ROOT", ""))
+        if (
+            not asset_root.is_absolute()
+            or not (asset_root / "pyannote-segmentation-3.0/model.pt").is_file()
+        ):
+            raise ValueError("V2 VAD asset missing")
+        validate_model_folder(asset_root / "whisper-large-v3-turbo")
+    else:
+        validate_model_folder(Path(profile.environment.get("CAPSTONE_STT_MODEL", "")))
+    return profile
+
+
+def load_profile(config: LauncherConfig) -> EngineConfig | None:
     if config.mode == "mock":
         return None
     try:
         if config.engine_profile is None:
             raise ValueError("No profile")
-        profile = load_engine_profile(config.engine_profile.read_bytes())
-        expected_provider = "resident" if config.mode == "resident" else "v1"
-        if engine_provider(profile) != expected_provider:
+        profile = load_engine_config(config.engine_profile.read_bytes())
+        if (config.mode == "resident") != isinstance(profile, ResidentEngineConfig):
             raise ValueError("Launcher and engine protocol differ")
-        if not Path(profile.command[0]).is_file():
-            raise ValueError("Python missing")
-        if not profile.working_directory.is_dir():
-            raise ValueError("Working directory missing")
-        if isinstance(profile, ResidentEngineConfig):
-            validate_resident_paths(
-                Path(profile.environment["STTP_ASSET_ROOT"]),
-                Path(profile.environment["STTP_FFMPEG_DIR"]),
-            )
-        else:
-            validate_model_folder(Path(profile.environment["CAPSTONE_STT_MODEL"]))
-        return profile
+        return validate_profile(profile)
     except (OSError, ValueError, KeyError) as exc:
         raise LauncherError(
             "로컬 실행체 설정을 확인하거나 setup.bat를 다시 실행해 주세요."
@@ -364,6 +387,7 @@ def configure(
     repo_root: str | None = None,
     asset_root: str | None = None,
     ffmpeg_dir: str | None = None,
+    engine_profile: str | None = None,
     probe=probe_inference,
 ) -> LauncherConfig:
     root = service_root(root)
@@ -390,6 +414,25 @@ def configure(
             gpu = None
             profile_path = root / "var/local-engine.json"
             if mode == "local":
+                source = Path(engine_profile).resolve() if engine_profile else profile_path
+                if source.is_file():
+                    try:
+                        candidate = load_engine_config(source.read_bytes())
+                    except ValueError:
+                        if engine_profile:
+                            raise LauncherError(
+                                "지정한 로컬 실행체 설정이 올바르지 않습니다."
+                            ) from None
+                        candidate = None
+                    if engine_profile or isinstance(candidate, V2EngineConfig):
+                        if isinstance(candidate, ResidentEngineConfig):
+                            raise LauncherError(
+                                "이전 상주 프로필은 -Mode resident로 실행해 주세요."
+                            )
+                        profile = validate_profile(candidate)
+                elif engine_profile:
+                    raise LauncherError("지정한 로컬 실행체 설정 파일이 없습니다.")
+            if mode == "local" and profile is None:
                 old_profile = None
                 if profile_path.is_file():
                     try:
@@ -469,7 +512,7 @@ def configure(
                 saved = None
                 if profile_path.is_file():
                     try:
-                        saved = load_engine_profile(profile_path.read_bytes())
+                        saved = load_engine_config(profile_path.read_bytes())
                     except ValueError:
                         pass
                 profile = _resident_profile(

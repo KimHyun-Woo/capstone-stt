@@ -9,13 +9,28 @@ Outside the web worker the assessor's checkpoint/resume hooks are no-ops.
 
 import json
 import os
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from stt_service.adapters.engines.vertex import VertexRiskAssessor
 from stt_service.domain.llm import RiskAssessment, VertexRiskConfig
+from stt_service.domain.models import ServiceError
 from stt_service.domain.results import Segment
+
+
+def explain(exc: ServiceError) -> str:
+    """Why Vertex failed, without echoing transcript text (pydantic inputs are left out)."""
+    cause = exc.__cause__
+    if cause is None:
+        return ""
+    if isinstance(cause, ValidationError):
+        parts = [f"{'.'.join(map(str, e['loc']))}:{e['type']}" for e in cause.errors()[:5]]
+        return f"{type(cause).__name__} " + ", ".join(parts)
+    return f"{type(cause).__name__}: {str(cause)[:160]}"
 
 
 def llm_inputs(segments: Sequence[Segment]) -> list[dict]:
@@ -49,8 +64,17 @@ def assess(assessor: VertexRiskAssessor, segments: Sequence[Segment]) -> dict:
     return assess_inputs(assessor, llm_inputs(segments))
 
 
-def assess_inputs(assessor: VertexRiskAssessor, inputs: list[dict]) -> dict:
-    evaluation = assessor.assess(uuid4(), inputs)
+def assess_inputs(assessor: VertexRiskAssessor, inputs: list[dict], *, lenient=True) -> dict:
+    """Call Gemini. On failure the ServiceError carries `usage` (per-request tokens/state)."""
+    repairs: Counter = Counter()
+    seen = []
+    try:
+        evaluation = assessor.assess(
+            uuid4(), inputs, on_usage=seen.append, cli_repairs=repairs if lenient else None
+        )
+    except ServiceError as exc:
+        exc.usage = seen[-1].model_dump(mode="json") if seen else None
+        raise
     requests = evaluation.run.external_usage.requests if evaluation.run.external_usage else []
 
     def total(field):
@@ -63,6 +87,8 @@ def assess_inputs(assessor: VertexRiskAssessor, inputs: list[dict]) -> dict:
         "prompt_tokens": total("prompt_tokens"),
         "output_tokens": total("output_tokens"),
         "total_tokens": total("total_tokens"),
+        "thoughts_tokens": total("thoughts_tokens"),
+        "repairs": dict(repairs),
         "assessments": [a.model_dump(mode="json") for a in evaluation.response.assessments],
     }
     if evaluation.run.position_filter is not None:

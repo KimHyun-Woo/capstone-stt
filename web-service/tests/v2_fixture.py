@@ -1,0 +1,125 @@
+"""Synthetic STTP process. No models, dataset, credentials, or network."""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def document():
+    return {
+        "vad_regions": [{"start_sec": 0.05, "end_sec": 0.95}],
+        "segments": [
+            {
+                "segment_id": 4,
+                "tokens": [
+                    {"token_id": 1, "nll": 0.2},
+                    {"token_id": 2, "nll": 0.6},
+                    {"token_id": 3, "nll": 0.4},
+                    {"token_id": 4, "nll": 99.0},
+                ],
+                "words": [
+                    {
+                        "start_sec": 0.1,
+                        "end_sec": 0.4,
+                        "text": "오늘",
+                        "token_indices": [0, 1],
+                        "nll": 0.4,
+                    },
+                    {
+                        "start_sec": 0.4,
+                        "end_sec": 0.9,
+                        "text": "회의를",
+                        "token_indices": [1, 2],
+                        "nll": 0.5,
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def main():
+    mode, marker = sys.argv[1], Path(sys.argv[2])
+    count = 0
+    for line in sys.stdin.buffer:
+        count += 1
+        request = json.loads(line)
+        assert set(request) == {"audio_path", "output_path"}
+        with marker.open("a", encoding="utf-8") as log:
+            log.write(f"{os.getpid()} {count}\n")
+        output = Path(request["output_path"])
+        if mode == "stderr_flood":
+            sys.stderr.write("FAKE_PRIVATE_STDERR" * 100000)
+            sys.stderr.flush()
+        if mode in {"error_first", "fatal_first"} and count == 1:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "code": "WORKER_FATAL" if mode == "fatal_first" else "AUDIO_DECODE_FAILED",
+                        "message": "FAKE_PRIVATE_PATH",
+                    }
+                ),
+                flush=True,
+            )
+            if mode == "fatal_first":
+                return 1
+            continue
+        if mode == "child_sleep":
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            marker.with_suffix(".child").write_text(str(child.pid))
+            time.sleep(60)
+        if mode == "timeout":
+            time.sleep(60)
+        payload = document()
+        if mode == "clova_many":
+            first = payload["segments"][0]
+            first["segment_id"] = 2
+            first["words"][0]["text"] = "합성 문장"
+            first["words"][1]["text"] = "확인"
+            for index in range(1, 4):
+                segment = copy.deepcopy(first)
+                segment["segment_id"] += index
+                shift = 2 * index
+                for word in segment["words"]:
+                    word["start_sec"] += shift
+                    word["end_sec"] += shift
+                payload["segments"].append(segment)
+                payload["vad_regions"].append({"start_sec": shift + 0.05, "end_sec": shift + 0.95})
+        if mode in {"silence", "vad_only"}:
+            payload["segments"] = []
+            if mode == "silence":
+                payload["vad_regions"] = []
+        if mode == "bad_reference":
+            payload["segments"][0]["words"][0]["token_indices"] = [900]
+        if mode == "outside_time":
+            payload["vad_regions"][0]["end_sec"] = 2.0
+        if mode == "missing_vad":
+            del payload["vad_regions"]
+        output.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        if mode == "lost_ack":
+            return 1
+        if mode == "output_limit":
+            output.write_bytes(b"x" * 2048)
+        if mode == "missing_output":
+            output.unlink()
+        if mode == "bad_ack":
+            print('{"ok": 1}', flush=True)
+        elif mode == "log_stdout":
+            print("progress: started", flush=True)
+        elif mode == "fragmented":
+            for chunk in (b'{"o', b'k":', b"true}", b"\n"):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                time.sleep(0.01)
+        else:
+            print('{"ok":true}', flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

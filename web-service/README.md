@@ -8,7 +8,10 @@
 | --- | --- | --- |
 | **Mock** · 기본 | 가짜 전사·구간 재처리 결과로 접수·대기·완료·TXT 흐름 시험 | API·영속성·브라우저 검증 완료. 음성 인식 아님 |
 | **LOCAL / v1** | FFmpeg 정규화 → 팀 Whisper → 원문·구간·NLL 보존, 선택적으로 LLM 위험 위치 판별 | 어댑터·추론 대역 검증 완료. 실제 GPU 품질·속도·VRAM은 별도 검증 |
-| **LOCAL / 상주 워커** | `speech2text-v2`를 여러 파일에 재사용하고 원본 단어 시각·토큰·NLL 보존 | Windows 대역 검증. 실제 GPU 품질·속도·VRAM은 별도 검증 |
+| **LOCAL / 기존 상주 워커** | `speech2text-v2`를 여러 파일에 재사용하고 원본 단어 시각·토큰·NLL 보존 | Windows 대역 검증. 실제 GPU 품질·속도·VRAM은 별도 검증 |
+| **LOCAL / v2** | FFmpeg 정규화 → 상주 STTP 워커 → 단어·토큰·VAD 원본 보존 → 기존 선택적 LLM 판별 | v2 호환 어댑터·저장·재개 경로. [설정·검증 범위](../docs/web-stt-v2-migration.md) |
+
+v2는 준비한 별도 추론 환경과 `local-engine-v2.example.json` 기반 프로필을 사용합니다. `setup.bat -Mode local -EngineProfile "D:\config\local-engine-v2.json" -NoPrompt`로 등록할 수 있습니다. 기존 v1 설정·완료 결과는 유지하며 대기·재개 작업의 엔진을 자동 전환하지 않습니다. v2에서 선택 구간 CLOVA 재전사를 사용할 수 있습니다.
 
 LLM은 의심 위치·위험도를 판별합니다. 상주 전사 모드에서는 음성 전송을 확인한 작업에 한해 선택 구간을 CLOVA Speech로 재전사할 수 있습니다. 15초 단위 예산은 서비스 추정값입니다. 실제 Vertex·CLOVA 인증과 청구액은 별도 검증 대상입니다. 기본 접속 주소는 로컬 PC의 loopback입니다.
 
@@ -59,9 +62,20 @@ cd web-service
 
 ## 2. 실제 로컬 GPU 전사 준비
 
-먼저 Mock을 확인합니다. 서우의 `speech2text-v2` 상주 엔진은 **3 상주 GPU**를 사용합니다. 이전 bridge는 **2 기존 v1**을 사용합니다.
+먼저 Mock을 확인합니다. 현재 팀의 `speech2text-v2` 출력 계약 v1.1을 사용할 때는 아래 v2 프로필을 준비합니다.
 
-### 상주 전사 엔진 (speech2text-v2)
+### 최신 상주 전사 엔진 (speech2text-v2)
+
+1. [엔진 설치 안내](../speech2text-v2/README.md)에 따라 별도 추론 Python, Whisper·VAD 모델, FFmpeg·ffprobe를 준비합니다.
+2. [v2 설정 예제](local-engine-v2.example.json)를 복사하고 추론 Python·모델 경로·코드/자산 revision을 입력합니다. [웹 v2 설정 안내](../docs/web-stt-v2-migration.md)를 참고합니다.
+3. 아래 명령으로 프로필을 등록한 뒤 웹 설정에서 v2·LLM 판별 모드·CLOVA 재전사를 설정합니다. Whisper만 먼저 확인하려면 LLM과 CLOVA를 사용 안 함으로 둡니다.
+
+```powershell
+.\setup.bat -Mode local -EngineProfile "D:\config\local-engine-v2.json" -NoPrompt
+.\run.bat
+```
+
+### 이전 상주 전사 엔진 (전사 출력 계약 v1)
 
 1. [엔진 설치 안내](../speech2text-v2/README.md#설치부터-모델-준비까지)에 따라 `speech2text-v2`에서 별도 추론 Python, Whisper·VAD 모델, FFmpeg·ffprobe를 준비합니다.
 2. `web-service`에서 `setup.bat`를 실행하고 **3 상주 GPU**를 선택합니다. 엔진 폴더의 `.venv`와 엔진 설치 시 저장한 모델·도구 경로를 기본값으로 제안합니다. 이 설정은 선택한 환경의 패키지·CUDA와 모델 파일 구조를 확인합니다.
@@ -146,20 +160,20 @@ ADC는 로컬 `authorized_user`·`service_account` 파일을 지원합니다. �
 
 ### 선택 구간을 CLOVA로 재전사하기
 
-1. 상주 워커로 서버를 실행합니다. 서버 설정에서 **작업 음성 전송을 허용한 CLOVA 연결 버전**을 등록하고 적용합니다.
+1. v2 상주 워커로 서버를 실행합니다. 서버 설정에서 **작업 음성 전송을 허용한 CLOVA 연결 버전**을 등록하고 적용합니다.
 2. 전사 설정에서 **CLOVA Speech · 구간 재전사**와 예산 비율을 선택합니다. 0%는 전송 없이 Whisper 원문을 저장합니다.
-3. 파일 제출 시 선택 구간의 음성 전송과 과금 가능성을 확인합니다. 15초 이하의 선택 구간을 한 요청에 하나씩 전송하고, 성공한 결과는 해당 구간의 최종문에 반영합니다. 구간 상세에서 Whisper 원문과 유지 사유를 볼 수 있습니다.
+3. 파일 제출 시 선택 구간의 음성 전송과 과금 가능성을 확인합니다. 원본 음성에서 15초 이하인 선택 구간을 한 요청에 하나씩 전송하고, 성공한 결과는 해당 구간의 최종문에 반영합니다. 구간 상세에서 Whisper 원문과 유지 사유를 볼 수 있습니다.
 
 전송 시도는 계보 예산에 포함합니다. 선택 구간의 응답이 미확정이면 그 구간은 다시 보내지 않습니다. 확인된 일시 실패나 미전송 구간은 예산이 남아 있고 재개에서 추가 전송을 확인한 경우에만 시도합니다. 비연속 구간의 복합 전송은 시간 대응 계약이 필요합니다.
 
 ## 3. 입력·결과·저장
 
-작업 상세의 **품질 지표**와 `GET /v1/jobs/{id}/segments`의 `quality`는 로컬 전사 기준의 파일·구간별 측정값을 표시합니다. 보고서가 없는 작업은 **미측정**으로 표시합니다. 현재 팀 엔진의 품질 출력 연결에는 지표 정의와 응답 예시가 필요합니다.
+작업 상세의 **품질 지표**와 `GET /v1/jobs/{id}/segments`의 `quality`는 로컬 전사 기준의 파일·구간별 측정값을 표시합니다. 보고서가 없는 작업은 **미측정**으로 표시합니다. v2의 원본 VAD 구간은 별도로 조회할 수 있습니다. 전사 비율의 계산·표시는 후속 범위입니다.
 
 - 지원 형식: WAV, FLAC, MP3, ADTS AAC, AAC M4A. 웹은 다중 선택·드롭 후 요청당 파일 하나씩 제출합니다. 확장자와 ffprobe 메타데이터를 검사하며 실제 디코딩 실패는 워커 오류로 구분합니다.
 - 서비스 기본 상한은 8 GiB·180분(3시간)입니다. **부하·성능 보장값이 아닙니다.** 로컬 예제 profile도 최대 180분이며, 추론 timeout은 별도 3600초입니다. 이는 180분 파일의 실제 처리 완료를 보장하지 않으므로 환경에 맞게 검증해야 합니다. 팀 실행체가 음성을 메모리에 읽으므로 처음부터 장시간 파일을 넣지 않습니다.
 - 상태 `queued / running / completed / cancelled`와 완료 결과 `success / partial_success / failure`를 구분합니다. 대기 취소는 `outcome=null`이며 결과 API는 409 `JOB_CANCELLED`를 반환합니다.
-- Mock TXT는 `.mock.txt`, 로컬 TXT는 `.local.txt`입니다. 로컬 원문·최종문은 현재 동일하며 NLL을 확률로 바꾸지 않습니다. 실제 비용이 없으면 미설정으로 표시합니다.
+- Mock TXT는 `.mock.txt`, 로컬 TXT는 `.local.txt`입니다. CLOVA에서 채택한 구간은 최종문과 TXT에 반영합니다. NLL은 Whisper 원문 기준입니다. 실제 비용이 없으면 미설정으로 표시합니다.
 - `var/`에는 원본·SQLite·결과·개인 실행 설정·로그를 저장합니다. API와 워커는 동일한 폴더를 사용하고 재실행해도 기존 결과를 조회합니다. 원클릭 실행은 실행 위치와 관계없이 이 폴더 안의 `var/`를 사용합니다.
 
 | 경로 | 내용 |

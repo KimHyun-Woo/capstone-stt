@@ -7,6 +7,7 @@ from typing import Literal
 
 CheckpointStage = Literal[
     "normalized_audio",
+    "v2_output",
     "local_baseline",
     "llm_batch",
     "clova_plan",

@@ -43,6 +43,10 @@ class OwnedDirectory(unittest.TestCase):
 
 
 class ChunkTests(unittest.TestCase):
+    def test_default_excludes_long_non_speech_prefix_and_tail(self):
+        chunks = build_chunks(1000 * RATE, [Span(400 * RATE, 405 * RATE)])
+        self.assertEqual(chunks, [Chunk(1, (Span(round(399.8 * RATE), round(405.2 * RATE)),))])
+
     def test_quarters_partition_packed_audio_across_source_gaps(self):
         parent = Chunk(9, (Span(0, 3), Span(10, 15)))
         self.assertEqual(quarter_chunk(parent), [
@@ -57,7 +61,8 @@ class ChunkTests(unittest.TestCase):
             self.assertEqual([c.segment_id for _, c in parts], list(range(1, len(parts) + 1)))
 
     def test_preserve_every_sample_and_use_vad_end(self):
-        chunks = build_chunks(40 * RATE, [Span(RATE, 5 * RATE), Span(8 * RATE, 13 * RATE)])
+        chunks = build_chunks(40 * RATE, [Span(RATE, 5 * RATE), Span(8 * RATE, 13 * RATE)],
+                              replace(Settings(), chunk_policy="preserve_all"))
         self.assertEqual(chunks[0].spans, (Span(0, round(13.2 * RATE)),))
         self.assertEqual(chunks[-1].spans[-1].end_sample, 40 * RATE)
         self.assertEqual(sum(c.length for c in chunks), 40 * RATE)
@@ -67,6 +72,15 @@ class ChunkTests(unittest.TestCase):
     def test_no_speech_and_short_audio(self):
         self.assertEqual(build_chunks(100, []), [])
         self.assertEqual(build_chunks(100, [Span(2, 99)]), [Chunk(1, (Span(0, 100),))])
+
+    def test_default_excludes_non_speech_and_keeps_padded_speech(self):
+        regions = [Span(RATE, 4 * RATE), Span(8 * RATE, 12 * RATE)]
+        chunks = build_chunks(20 * RATE, regions)
+        self.assertEqual(Settings().chunk_policy, "skip_non_speech")
+        self.assertEqual(chunks, [Chunk(1, (
+            Span(RATE - RATE // 5, 4 * RATE + RATE // 5),
+            Span(8 * RATE - RATE // 5, 12 * RATE + RATE // 5)))])
+        self.assertEqual(sum(chunk.length for chunk in chunks), round(7.8 * RATE))
 
     def test_hard_split_long_speech_and_tail(self):
         chunks = build_chunks(31 * RATE, [Span(0, 31 * RATE)])
@@ -106,7 +120,7 @@ class MergeTests(unittest.TestCase):
 
     def test_overlap_uses_token_union_mean(self):
         words = (word(8000, 20_000), word(16_000, 24_000, "회의를", (2, 3, 4)))
-        result = merge_with_length(20 * RATE, [self.chunk], [SttResult(1, TOKENS, words)])
+        result = merge_with_length(20 * RATE, [self.chunk], [SttResult(1, TOKENS, words)], vad_regions=[Span(0, 20 * RATE)])
         merged = result["segments"][0]["words"][0]
         self.assertEqual(merged["text"], "오늘 회의를")
         self.assertAlmostEqual(merged["nll"], 0.32)
@@ -139,21 +153,21 @@ class MergeTests(unittest.TestCase):
     def test_empty_chunk_omitted_without_renumbering(self):
         chunks = [Chunk(1, (Span(0, 100),)), Chunk(2, (Span(100, 200),))]
         results = [SttResult(2, TOKENS, (word(0, 100),)), SttResult(1, (), ())]
-        document = merge_with_length(200, chunks, results)
+        document = merge_with_length(200, chunks, results, vad_regions=[Span(0, 200)])
         self.assertEqual([s["segment_id"] for s in document["segments"]], [2])
         self.assertEqual(document["segments"][0]["words"][0]["start_sec"], 100 / RATE)
 
     def test_missing_and_duplicate_results_fail(self):
         for results in ([], [SttResult(1, (), ()), SttResult(1, (), ())], [SttResult(2, (), ())]):
             with self.subTest(results=results), self.assertRaises(ContractError):
-                merge_with_length(20 * RATE, [self.chunk], results)
+                merge_with_length(20 * RATE, [self.chunk], results, vad_regions=[Span(0, 20 * RATE)])
 
     def test_invalid_score_reference_and_time_fail(self):
         bad = [replace(word(0, 10), nll=float("nan")), replace(word(0, 10), token_indices=(0, 0)), word(0, 10, refs=(0,)), replace(word(0, 10), end_sample=None)]
         bad[2] = replace(bad[2], nll=99.0)
         for unit in bad:
             with self.subTest(unit=unit), self.assertRaises(ContractError):
-                merge_with_length(20 * RATE, [self.chunk], [SttResult(1, TOKENS, (unit,))])
+                merge_with_length(20 * RATE, [self.chunk], [SttResult(1, TOKENS, (unit,))], vad_regions=[Span(0, 20 * RATE)])
 
 
 class TokenTests(unittest.TestCase):
@@ -288,7 +302,7 @@ class ExecutionTests(unittest.TestCase):
         results = transcribe_batches(None, [chunk], Adapter(), Settings(), Cancellation(), logs.append)
         self.assertEqual(calls, [1, 4])
         self.assertEqual(results, [SttResult(1, (), ())])
-        self.assertEqual(merge_with_length(100, [chunk], results), {"segments": []})
+        self.assertEqual(merge_with_length(100, [chunk], results, vad_regions=[Span(0, 100)]), {"vad_regions": [{"start_sec": 0.0, "end_sec": 100 / RATE}], "segments": []})
         self.assertEqual(sum("reason=STT_INVALID_UTF8" in line for line in logs if line.startswith("STT_EXCLUDED:")), 4)
 
     def test_invalid_utf8_marker_is_validated_and_unclassified_exceptions_propagate(self):
@@ -332,7 +346,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(recovered.segment_id, 2)
         self.assertEqual(recovered.tokens, (Token(10, 0.2), Token(30, 0.4)))
         self.assertEqual(recovered.words, (Word(0, 2, "하나", (0,), 0.2), Word(4, 6, "셋", (1,), 0.4)))
-        document = merge_with_length(18, [peer, parent], results)
+        document = merge_with_length(18, [peer, parent], results, vad_regions=[Span(0, 18)])
         self.assertEqual([s["segment_id"] for s in document["segments"]], [1, 2])
         self.assertEqual(document["segments"][1]["words"][1]["start_sec"], 14 / RATE)
         self.assertEqual(sum(line.startswith("STT_EXCLUDED:") for line in logs), 1)
@@ -350,7 +364,7 @@ class ExecutionTests(unittest.TestCase):
         results = transcribe_batches(None, [parent], Adapter(), Settings(), Cancellation(), logs.append)
         self.assertEqual([len(batch) for batch in calls], [1, 4])
         self.assertEqual(results, [SttResult(1, (), ())])
-        self.assertEqual(merge_with_length(100, [parent], results), {"segments": []})
+        self.assertEqual(merge_with_length(100, [parent], results, vad_regions=[Span(0, 100)]), {"vad_regions": [{"start_sec": 0.0, "end_sec": 100 / RATE}], "segments": []})
         self.assertEqual(sum(line.startswith("STT_EXCLUDED:") for line in logs), 4)
 
     def test_quarter_oom_halves_batch_instead_of_excluding_audio(self):
@@ -455,7 +469,7 @@ class StorageTests(OwnedDirectory):
         self.source.write_bytes(b"source must remain unchanged")
         self.output = self.directory / "결과 파일.json"
         self.warnings = []
-        self.document = merge_with_length(100, [Chunk(1, (Span(0, 100),))], [SttResult(1, TOKENS, (word(0, 100),))])
+        self.document = merge_with_length(100, [Chunk(1, (Span(0, 100),))], [SttResult(1, TOKENS, (word(0, 100),))], vad_regions=[Span(0, 100)])
 
     def test_success_is_utf8_complete_and_cleans_only_owned_files(self):
         with storage.Workspace(self.output, self.warnings.append) as workspace:
@@ -467,6 +481,15 @@ class StorageTests(OwnedDirectory):
         self.assertFalse(self.output.read_bytes().startswith(b"\xef\xbb\xbf"))
         self.assertIn("오늘".encode(), self.output.read_bytes())
         self.assertEqual(self.source.read_bytes(), b"source must remain unchanged")
+
+    def test_invalid_vad_cannot_publish_a_partial_result(self):
+        invalid = json.loads(json.dumps(self.document))
+        invalid["vad_regions"][0]["end_sec"] = 101 / RATE
+        with storage.Workspace(self.output, self.warnings.append) as workspace:
+            with self.assertRaises(ContractError):
+                workspace.publish(invalid, 100)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(workspace.path.exists())
 
     def test_preflight_existing_file_directory_and_missing_parent(self):
         for path in (self.source, self.directory):

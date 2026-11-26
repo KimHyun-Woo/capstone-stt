@@ -8,7 +8,14 @@ from test_hybrid_llm import CONFIG, fake_gemini
 
 from stt_service.adapters.engines.clova import ClipResult
 from stt_service.adapters.transcript_v2 import load_v2
-from stt_service.hybrid_eval import edit_distance, main, normalize, pick_ids, references_by_segment
+from stt_service.hybrid_eval import (
+    edit_distance,
+    main,
+    normalize,
+    pick_ids,
+    references_by_segment,
+    split_reference,
+)
 
 
 def word(start, end, text, nll):
@@ -38,13 +45,19 @@ def test_normalize_and_distance():
     assert edit_distance("", "abc") == 3
 
 
-def test_references_go_to_the_segment_holding_their_middle():
+def test_reference_split_follows_text_not_time():
     segments, _ = load_v2(STT)
+    # One answer utterance runs across both segments; text alignment still splits it right.
     refs = references_by_segment(
-        LABEL["utterance"] + [{"start": 9.2, "end": 9.4, "form": "음"}], segments
+        [{"start": 0.0, "end": 19.0, "form": "좋은 아침, 좋은 저녁!"}], segments
     )
-    # 9.3 s is before the 9.5 s border, so it belongs to segment 1.
-    assert refs == {"1": "좋은아침음", "2": "좋은저녁"}
+    assert refs == {"1": "좋은아침", "2": "좋은저녁"}
+
+
+def test_split_reference_keeps_every_char():
+    pieces = ["가나다", "라마", "바사아"]
+    parts = split_reference("가나x다라마바사아자", pieces, band=3)
+    assert "".join(parts) == "가나x다라마바사아자" and parts[1] == "라마"
 
 
 def test_pick_ids_mixes_topics():

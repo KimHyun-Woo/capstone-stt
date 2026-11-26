@@ -1,7 +1,32 @@
 {
-  "engine_version": "0.2.0rc1",
+  "engine_version": "0.2.0rc2",
   "source": "STTP release candidate validated on 2026-11-22",
   "runtime_sources": {
+    "transcription_pipeline/__init__.py": "14e056abc53d202fc40b80b9628b50f636f831231bd34fa39793c1d8d1ed8d23",
+    "transcription_pipeline/__main__.py": "a5d2c7f4be87af6bcf50c4dbb2d8595ad6e840e8e56db624322bd5dcb8806418",
+    "transcription_pipeline/audio.py": "7ffd2782a609f55af56e58eddf3c57c5e76df59e3ab31c140ba2f5c0b574fc7f",
+    "transcription_pipeline/chunking.py": "5cfc5ea22d762e4fae292accd90775e01fc7f2c838f384800c1daa9e0e52ee32",
+    "transcription_pipeline/cli.py": "f2f1b0b2c504d816cadde8011db3efdbcab6d5c43e39cc41ded8d118750f4f04",
+    "transcription_pipeline/client.py": "1b5226845f1a6d908d532c5fe011dd368d4ede32c55ce1e35342c749c5dc083a",
+    "transcription_pipeline/contracts.py": "71dcbc449ebcffc4eea76a7f70cf37ba33ec4adb685b35478b52eb81cfdfdc69",
+    "transcription_pipeline/errors.py": "e2d38180de2c0b85f5eb1fabc25211cca25dbc09fa86ab409abc0a2935a9690f",
+    "transcription_pipeline/merge.py": "b5295e39da5a05640d76e247b5689571319d5184928b49fc0cc2054b38645c58",
+    "transcription_pipeline/runner.py": "834ae7feb078b196bcc55a13d4a929ef22f96ced5d462910774d77f862037709",
+    "transcription_pipeline/runtime.py": "3d7727ca95dd979407b43acb9233ab31c9c73faf2bb28aa4eaa63dd55075d6df",
+    "transcription_pipeline/storage.py": "2c3b31e7836cb241970012d6cc4b19824e2b2d28c64a512d7a69bce3d9afa470",
+    "transcription_pipeline/stt.py": "0990d9e48df94af32e6caf869e69fdaada99d1904a3ead9b026e8fe5ad087bcb",
+    "transcription_pipeline/vad.py": "5effaa60ee7d806874326790e5c3146f0b2e3adeca21fd3784051028d87ab582",
+    "transcription_pipeline/vad_model.py": "af3bf6247d55eb210f86dd77502b058ee7c5d2f65812bd7c763d707321e69ea6",
+    "transcription_pipeline/worker.py": "bfb7180fde9d7560e1efc8cbcca31b4564ad282db5affdd132d2002cdc576836"
+  },
+  "previous_validation": {
+    "C221236": "Full JSON exact against previous reference, including token NLL and word timestamps.",
+    "A221654": "Full JSON exact against bounded UTF-8/EOS recovery reference.",
+    "scope": "Windows x64 / Python 3.13.13 / Torch 2.11.0+cu128 / RTX 5070 Ti 16 GB; fresh target PC and other GPU not validated."
+  },
+  "hash_normalization": "UTF-8 with LF newlines; enforced by .gitattributes",
+  "upstream_engine_version": "0.2.0rc1",
+  "upstream_runtime_sources": {
     "transcription_pipeline/__init__.py": "f9294b34a366ceeae93d7e119eda7e499095956caa72d750b4b5207dda9b8055",
     "transcription_pipeline/__main__.py": "a5d2c7f4be87af6bcf50c4dbb2d8595ad6e840e8e56db624322bd5dcb8806418",
     "transcription_pipeline/audio.py": "7ffd2782a609f55af56e58eddf3c57c5e76df59e3ab31c140ba2f5c0b574fc7f",
@@ -19,10 +44,6 @@
     "transcription_pipeline/vad_model.py": "af3bf6247d55eb210f86dd77502b058ee7c5d2f65812bd7c763d707321e69ea6",
     "transcription_pipeline/worker.py": "bfb7180fde9d7560e1efc8cbcca31b4564ad282db5affdd132d2002cdc576836"
   },
-  "previous_validation": {
-    "C221236": "Full JSON exact against previous reference, including token NLL and word timestamps.",
-    "A221654": "Full JSON exact against bounded UTF-8/EOS recovery reference.",
-    "scope": "Windows x64 / Python 3.13.13 / Torch 2.11.0+cu128 / RTX 5070 Ti 16 GB; fresh target PC and other GPU not validated."
-  },
-  "hash_normalization": "UTF-8 with LF newlines; enforced by .gitattributes"
+  "output_contract": "1.1",
+  "extension": "Adds only top-level vad_regions with source start_sec/end_sec. Upstream runtime hashes and previous validation remain historical; current source hashes are recorded separately."
 }

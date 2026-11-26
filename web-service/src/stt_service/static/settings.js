@@ -14,7 +14,7 @@ export function initSettings() {
   }
   function controls() {
     for (const id of [...Object.values(providers), "budget-percent"]) $(id).disabled = busy || !loaded;
-    const local = ["v1", "resident"].includes($("local-provider").value);
+    const local = ["v1", "resident", "v2"].includes($("local-provider").value);
     if (loaded) {
       if (!local) $("llm-provider").value = "none";
       $("llm-provider").disabled = busy || !local;
@@ -23,7 +23,7 @@ export function initSettings() {
         ? "LLM 판별은 로컬 STT를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
         : "준비된 모드만 선택할 수 있습니다. 서버 파일 변경은 재시작 후, 웹 Vertex 연결 변경은 신규 작업부터 적용합니다. LLM은 원문을 교정하지 않고 의심 위치·위험도를 판별합니다.";
       const cloud = $("cloud-provider");
-      const clovaReady = $("local-provider").value === "resident" && loaded.supported_providers.cloud_stt.includes("clova");
+      const clovaReady = ["resident", "v2"].includes($("local-provider").value) && loaded.supported_providers.cloud_stt.includes("clova");
       for (const option of cloud.options) {
         option.disabled = (option.value === "mock" && local) || (option.value === "clova" && !clovaReady);
       }
@@ -49,7 +49,7 @@ export function initSettings() {
       const options = choices.map(choice => {
         const provider = choice.provider;
         const option = document.createElement("option");
-        option.value = provider; option.textContent = provider === "none" ? "사용 안 함" : provider === "mock" ? "Mock · 모의 제공사" : provider === "v1" ? "로컬 STT · v1 실행체" : provider === "resident" ? "로컬 STT · 상주 워커" : provider === "ollama" ? `로컬 LLM · ${value.llm_models.ollama}` : provider === "vertex_gemini" ? `Vertex Gemini · ${value.llm_models.vertex_gemini}` : provider;
+        option.value = provider; option.textContent = provider === "none" ? "사용 안 함" : provider === "mock" ? "Mock · 모의 제공사" : provider === "v1" ? "로컬 STT · v1 실행체" : provider === "v2" ? "로컬 STT · v2 실행체" : provider === "resident" ? "로컬 STT · 상주 워커" : provider === "ollama" ? `로컬 LLM · ${value.llm_models.ollama}` : provider === "vertex_gemini" ? `Vertex Gemini · ${value.llm_models.vertex_gemini}` : provider;
         if (provider === "clova") option.textContent = "CLOVA Speech · 구간 재전사";
         if (role === "llm") {
           option.textContent = `${choice.label || llmLabel(provider)}${choice.model ? ` · ${choice.model}` : ""}${choice.selectable ? "" : " · 준비 필요"}`;

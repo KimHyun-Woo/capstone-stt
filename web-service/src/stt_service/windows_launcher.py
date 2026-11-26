@@ -307,6 +307,7 @@ def main() -> int:
     setup.add_argument("--repo-root")
     setup.add_argument("--asset-root")
     setup.add_argument("--ffmpeg-dir")
+    setup.add_argument("--engine-profile", help="준비한 v1/v2 로컬 실행체 JSON")
     run_parser = sub.add_parser("run")
     run_parser.add_argument("--no-browser", action="store_true")
     sub.add_parser("stop")
@@ -325,6 +326,7 @@ def main() -> int:
                 repo_root=args.repo_root,
                 asset_root=args.asset_root,
                 ffmpeg_dir=args.ffmpeg_dir,
+                engine_profile=args.engine_profile,
             )
             return 0
         if args.command == "run":

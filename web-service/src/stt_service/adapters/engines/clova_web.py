@@ -7,7 +7,7 @@ from stt_service.domain.checkpoints import checkpoint, checkpoint_active, saved_
 from stt_service.domain.clova import CLOVA_UNIT_MS, ClovaAttempt, ClovaRun, ClovaWindow
 from stt_service.domain.clova_plan import ClovaPlan, choose_targets, unconfirmed_window
 from stt_service.domain.models import ErrorInfo, ServiceError, estimated_budget_units
-from stt_service.domain.results import PipelineResult, clova_metrics
+from stt_service.domain.results import V2_RESULT_VERSION, PipelineResult, clova_metrics
 from stt_service.domain.timing import timed
 
 from .clova import cut_wav
@@ -92,7 +92,10 @@ class ClovaStage:
                 result = ClovaWindow(target=target, state="not_sent", error=stop)
             else:
                 result = self._send(client, audio, target)
-                if result.error and result.error.code == "PROVIDER_AUTH_FAILED":
+                if result.error and result.error.code in {
+                    "PROVIDER_AUTH_FAILED",
+                    "PROVIDER_QUOTA_EXCEEDED",
+                }:
                     stop = result.error
             checkpoint("clova_result", unit, result.model_dump(mode="json"))
             windows[unit] = result
@@ -162,7 +165,9 @@ class ClovaStage:
             w.state not in {"replaced", "empty"} for w in run.windows
         )
         data.update(
-            schema_version="web-result-0.6",
+            schema_version=V2_RESULT_VERSION
+            if baseline.transcription_v2 is not None
+            else "web-result-0.6",
             outcome="partial_success" if partial else "success",
             clova=run.model_dump(mode="json"),
             metrics=clova_metrics(run, baseline.duration_ms).model_dump(),

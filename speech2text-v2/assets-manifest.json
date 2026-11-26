@@ -1,6 +1,6 @@
 {
   "format": "sttp-assets-v1",
-  "engine_version": "0.2.0rc1",
+  "engine_version": "0.2.0rc2",
   "files": {
     "pyannote-segmentation-3.0/model.pt": {
       "sha256": "8b581be4687be91f4c255c74e71b81d9bdde32898f25542d43ac97b509b905a4",

@@ -8,7 +8,10 @@ from .clova import CLOVA_UNIT_MS, ClovaRun
 from .llm import ExternalLlmUsage, RiskAssessment, RiskRun
 from .models import ErrorInfo, ExecutionSettings, estimated_budget_units, mock_allowed_units
 from .quality import QualityReport
+from .transcript_v2 import V2Document
 from .transcription import Transcript
+
+V2_RESULT_VERSION = "web-result-0.7"
 
 
 class Metrics(BaseModel):
@@ -85,6 +88,9 @@ class LocalProvenance(BaseModel):
     source_duration_ms: int = Field(gt=0, strict=True)
     normalized_duration_ms: int = Field(gt=0, strict=True)
     normalization: Literal["pcm-s16le-16khz-mono-v1"] = "pcm-s16le-16khz-mono-v1"
+    package_version: str | None = None
+    code_revision: str | None = None
+    assets_revision: str | None = None
 
 
 class ResidentProvenance(BaseModel):
@@ -167,6 +173,7 @@ class PipelineResult(BaseModel):
         "web-result-0.4",
         "web-result-0.5",
         "web-result-0.6",
+        "web-result-0.7",
     ] = "web-result-0.1"
     job_id: UUID
     pipeline_mode: Literal["mock", "local"] = "mock"
@@ -177,15 +184,19 @@ class PipelineResult(BaseModel):
     windows: list[Window]
     metrics: Metrics
     cost: Cost
-    producer: Literal["mock-pipeline-v1", "v1-local-pipeline-v1", "resident-local-pipeline-v1"] = (
-        "mock-pipeline-v1"
-    )
+    producer: Literal[
+        "mock-pipeline-v1",
+        "v1-local-pipeline-v1",
+        "resident-local-pipeline-v1",
+        "v2-local-pipeline-v1",
+    ] = "mock-pipeline-v1"
     local_engine: LocalProvenance | ResidentProvenance | None = None
     llm: RiskRun | None = None
     clova: ClovaRun | None = None
     quality: QualityReport | None = Field(default=None, exclude_if=lambda value: value is None)
     warnings: list[StageWarning] = Field(default_factory=list)
     baseline_transcript_id: UUID | None = None
+    transcription_v2: V2Document | None = None
 
     @property
     def text(self) -> str:
@@ -205,6 +216,7 @@ class PipelineResult(BaseModel):
             raise ValueError("Mock jobs must not contain real LLM assessments")
         if (
             self.producer != "mock-pipeline-v1"
+            or self.transcription_v2 is not None
             or self.local_engine is not None
             or self.quality is not None
             or self.schema_version != "web-result-0.1"
@@ -285,14 +297,12 @@ class PipelineResult(BaseModel):
         return self
 
     def validate_local(self) -> "PipelineResult":
+        v2 = self.producer == "v2-local-pipeline-v1"
         fallback = bool(self.warnings)
         position_filter = self.llm.position_filter if self.llm else None
         cloud = self.clova
         if fallback and (
-            len(self.warnings) != 1
-            or self.outcome != "partial_success"
-            or self.schema_version != "web-result-0.4"
-            or self.llm is not None
+            len(self.warnings) != 1 or self.outcome != "partial_success" or self.llm is not None
         ):
             raise ValueError("Invalid local fallback result")
         usage = self.llm.external_usage if self.llm else self.cost.llm_usage if fallback else None
@@ -325,11 +335,13 @@ class PipelineResult(BaseModel):
             else Cost(kind="unavailable", estimated_billable_seconds=0)
         )
         if cloud:
-            if fallback or not isinstance(self.local_engine, ResidentProvenance):
-                raise ValueError("CLOVA requires a resident baseline and completed LLM stage")
+            if fallback or (not v2 and not isinstance(self.local_engine, ResidentProvenance)):
+                raise ValueError("CLOVA requires a persistent baseline and completed LLM stage")
             expected_cost = expected_cost.with_clova(cloud)
         version = (
-            "web-result-0.6"
+            V2_RESULT_VERSION
+            if v2
+            else "web-result-0.6"
             if cloud
             else "web-result-0.5"
             if position_filter
@@ -339,11 +351,18 @@ class PipelineResult(BaseModel):
             if self.llm
             else "web-result-0.2"
         )
+        # PR #7 produced 0.5 for pre-integration v2 results. The producer and
+        # v2 document distinguish them from 0.5 Vertex-filtered results.
+        legacy_v2 = (
+            v2 and self.schema_version == "web-result-0.5" and not cloud and not position_filter
+        )
         if (
-            self.schema_version != version
+            (self.schema_version != version and not legacy_v2)
             or self.producer
             != (
-                "resident-local-pipeline-v1"
+                "v2-local-pipeline-v1"
+                if v2
+                else "resident-local-pipeline-v1"
                 if isinstance(self.local_engine, ResidentProvenance)
                 else "v1-local-pipeline-v1"
             )
@@ -402,7 +421,7 @@ class PipelineResult(BaseModel):
                 if assessment.segment_id != segment.segment_id:
                     raise ValueError("LLM assessment identity mismatch")
                 assessment.validate_text(segment.local_text)
-            if segment.original_text != segment.local_text or segment.review is None:
+            if segment.original_text != segment.local_text or (not v2 and segment.review is None):
                 raise ValueError("Local baseline was modified")
             window = keep_local.get(segment.segment_id)
             if window and (window.target.start_ms, window.target.end_ms) != (
@@ -439,6 +458,33 @@ class PipelineResult(BaseModel):
             self.quality.validate_segments(seen)
         if not set(keep_local).issubset(seen):
             raise ValueError("CLOVA target segment missing")
+        if v2:
+            if (
+                not isinstance(self.local_engine, LocalProvenance)
+                or self.transcription_v2 is None
+                or not all(
+                    (
+                        self.local_engine.package_version,
+                        self.local_engine.code_revision,
+                        self.local_engine.assets_revision,
+                    )
+                )
+            ):
+                raise ValueError("V2 data/provenance missing")
+            self.transcription_v2.validate_duration(self.duration_ms)
+            # Validate the projection again when loading persisted/checkpointed data.
+            expected = [
+                Segment.model_validate(s)
+                for s in self.transcription_v2.web_segments(self.duration_ms)
+            ]
+            if len(expected) != len(self.segments) or any(
+                (a.segment_id, a.start_ms, a.end_ms, a.local_text, a.confidence, a.review)
+                != (b.segment_id, b.start_ms, b.end_ms, b.local_text, b.confidence, b.review)
+                for a, b in zip(expected, self.segments)
+            ):
+                raise ValueError("V2 projection differs from engine data")
+        elif self.transcription_v2 is not None:
+            raise ValueError("V1 result cannot contain v2 data")
         return self
 
     def validate_context(self, context: PipelineContext) -> None:
@@ -462,7 +508,11 @@ class PipelineResult(BaseModel):
             ):
                 raise ValueError("Local engine profile changed")
             expected_provider = (
-                "resident" if isinstance(self.local_engine, ResidentProvenance) else "v1"
+                "v2"
+                if self.transcription_v2 is not None
+                else "resident"
+                if isinstance(self.local_engine, ResidentProvenance)
+                else "v1"
             )
             if context.settings.local_stt_provider != expected_provider:
                 raise ValueError("Result engine protocol differs from job snapshot")

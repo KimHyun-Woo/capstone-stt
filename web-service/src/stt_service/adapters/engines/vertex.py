@@ -108,13 +108,23 @@ def _offset_error(start, end, length: int) -> PositionExclusionCode | None:
     return None
 
 
-def _filter_positions(content: str, originals: dict[str, str]):
+def _filter_positions(
+    content: str, originals: dict[str, str], *, cli_repairs: Counter[str] | None = None
+):
     raw = VertexResponse.model_validate(
         json.loads(content, object_pairs_hook=_strict_object, parse_constant=_invalid_constant)
     )
-    validate_risk_segment_ids([item.segment_id for item in raw.assessments], originals)
+    if cli_repairs is None:
+        validate_risk_segment_ids([item.segment_id for item in raw.assessments], originals)
     assessments, exclusions = [], []
+    seen = set()
     for item in raw.assessments:
+        if cli_repairs is not None and (
+            item.segment_id in seen or item.segment_id not in originals
+        ):
+            cli_repairs["unknown_or_duplicate_id"] += 1
+            continue
+        seen.add(item.segment_id)
         spans = []
         reasons: Counter[PositionExclusionCode] = Counter()
         length = len(originals[item.segment_id])
@@ -126,6 +136,8 @@ def _filter_positions(content: str, originals: dict[str, str]):
                 spans.append(RiskSpan.model_validate(span.model_dump()))
         assessments.append(RiskAssessment(segment_id=item.segment_id, spans=spans))
         if reasons:
+            if cli_repairs is not None:
+                cli_repairs["span_outside_text"] += sum(reasons.values())
             exclusions.append(
                 SegmentPositionExclusions(
                     segment_id=item.segment_id,
@@ -134,6 +146,11 @@ def _filter_positions(content: str, originals: dict[str, str]):
                     ],
                 )
             )
+    if cli_repairs is not None:
+        for segment_id in originals:
+            if segment_id not in seen:
+                cli_repairs["missing_id"] += 1
+                assessments.append(RiskAssessment(segment_id=segment_id, spans=[]))
     result = RiskResponse(assessments=assessments)
     result.validate_inputs(originals)
     return result, exclusions
@@ -163,7 +180,14 @@ class VertexRiskAssessor:
             self.headers_factory = missing_key
 
     @timed("llm_risk")
-    def assess(self, transcript_id: UUID, inputs: list[dict], *, on_usage=None) -> RiskEvaluation:
+    def assess(
+        self,
+        transcript_id: UUID,
+        inputs: list[dict],
+        *,
+        on_usage=None,
+        cli_repairs: Counter[str] | None = None,
+    ) -> RiskEvaluation:
         config = self.config
         if not config.allow_text_export:
             raise ServiceError(
@@ -294,7 +318,9 @@ class VertexRiskAssessor:
                         part["text"] for part in parts if not part.get("thought", False)
                     )
                     result, excluded = _filter_positions(
-                        content, {item["segment_id"]: item["local_text"] for item in batch}
+                        content,
+                        {item["segment_id"]: item["local_text"] for item in batch},
+                        cli_repairs=cli_repairs,
                     )
                     position_filter = _position_filter(excluded)
                     diagnostics = (

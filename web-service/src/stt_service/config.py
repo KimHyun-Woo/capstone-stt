@@ -4,11 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stt_service.domain.llm import OllamaRiskConfig, VertexRiskConfig
-from stt_service.domain.local_engine import (
-    ResidentEngineConfig,
-    V1EngineConfig,
-    load_engine_profile,
-)
+from stt_service.domain.local_engine import EngineConfig, load_engine_config
 
 DEFAULT_MAX_DURATION_MS = 180 * 60 * 1000
 
@@ -23,7 +19,7 @@ class RuntimeConfig:
     chunk_bytes: int = 64 * 1024
     multipart_overhead_bytes: int = 64 * 1024
     ffmpeg: str = "ffmpeg"
-    local_engine: V1EngineConfig | ResidentEngineConfig | None = None
+    local_engine: EngineConfig | None = None
     local_llm: OllamaRiskConfig | None = None
     vertex_llm: VertexRiskConfig | None = None
     clova_job_ready: bool = False
@@ -73,7 +69,7 @@ class RuntimeConfig:
             str(local_ffmpeg) if local_ffmpeg.is_file() else "ffmpeg"
         )
         profile = os.environ.get("STT_LOCAL_ENGINE_CONFIG")
-        engine = load_engine_profile(Path(profile).read_bytes()) if profile else None
+        engine = load_engine_config(Path(profile).read_bytes()) if profile else None
         llm_path = Path(os.environ.get("STT_LLM_CONFIG", str(data_dir / "llm.json")))
         llm = (
             OllamaRiskConfig.model_validate_json(llm_path.read_bytes())

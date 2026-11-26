@@ -33,7 +33,7 @@ class Cancellation:
 @dataclass(frozen=True)
 class Settings:
     # Internal prototype policy, deliberately absent from the two-path CLI.
-    chunk_policy: str = "preserve_all"
+    chunk_policy: str = "skip_non_speech"
     pack_spans: bool = True
     max_samples: int = 15 * RATE
     padding_samples: int = RATE // 5

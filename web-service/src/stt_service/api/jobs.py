@@ -8,7 +8,15 @@ from fastapi.responses import JSONResponse, Response
 from stt_service.domain.models import ServiceError
 
 from .errors import ERROR_RESPONSES
-from .schemas import ClovaRunView, Job, JobAccepted, JobCollection, SegmentCollection, Transcript
+from .schemas import (
+    ClovaRunView,
+    Job,
+    JobAccepted,
+    JobCollection,
+    SegmentCollection,
+    Transcript,
+    V2Transcript,
+)
 from .uploads import upload_bound, uploaded_file
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"], responses=ERROR_RESPONSES)
@@ -144,4 +152,16 @@ def get_segments(request: Request, job_id: UUID) -> SegmentCollection:
         clova=ClovaRunView.from_run(result.clova) if result.clova else None,
         quality=result.quality,
         warnings=result.warnings,
+    )
+
+
+@router.get("/{job_id}/transcription-v2", summary="v2 원본 구조의 단어·토큰·VAD 조회")
+def get_v2_transcription(request: Request, job_id: UUID) -> V2Transcript:
+    result = request.app.state.results.load(str(job_id))
+    if result.transcription_v2 is None:
+        raise ServiceError("V2_DATA_UNAVAILABLE", "이 작업에는 v2 전사 데이터가 없습니다.")
+    return V2Transcript(
+        job_id=job_id,
+        producer=result.producer,
+        transcription=result.transcription_v2,
     )

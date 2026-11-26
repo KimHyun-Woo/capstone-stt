@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-class V1EngineConfig(BaseModel):
+class EngineProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     command: tuple[str, ...] = Field(min_length=1)
     working_directory: Path
@@ -17,7 +17,6 @@ class V1EngineConfig(BaseModel):
     max_stdout_bytes: int = Field(default=32 * 1024**2, ge=1024, le=256 * 1024**2)
     max_duration_ms: int = Field(gt=0, le=43_200_000)
     normalization_timeout_seconds: float = Field(default=300, gt=0, le=3600, allow_inf_nan=False)
-    language: Literal["ko", "en", "auto"] = "ko"
 
     @model_validator(mode="after")
     def validate_paths(self):
@@ -35,6 +34,31 @@ class V1EngineConfig(BaseModel):
         return hashlib.sha256(value).hexdigest()
 
 
+class V1EngineConfig(EngineProfile):
+    language: Literal["ko", "en", "auto"] = "ko"
+
+    @property
+    def provider(self) -> str:
+        return "v1"
+
+
+class V2EngineConfig(EngineProfile):
+    """Pinned server profile for the two-path, persistent STTP worker.
+
+    Explicit code/asset revisions participate in the job fingerprint. The
+    operator verifies these when preparing the separate inference environment.
+    """
+
+    provider: Literal["v2"] = "v2"
+    language: Literal["ko"] = "ko"
+    package_version: str = Field(default="0.2.0rc2", min_length=1)
+    model_version: str = Field(default="whisper-large-v3-turbo", min_length=1)
+    code_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    assets_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    max_result_bytes: int = Field(default=32 * 1024**2, ge=1024, le=256 * 1024**2)
+    shutdown_timeout_seconds: float = Field(default=30, gt=0, le=60, allow_inf_nan=False)
+
+
 class ResidentEngineConfig(V1EngineConfig):
     """The operator's process profile, not fields sent to transcription_pipeline."""
 
@@ -44,13 +68,28 @@ class ResidentEngineConfig(V1EngineConfig):
     shutdown_timeout_seconds: float = Field(default=5, gt=0, le=60, allow_inf_nan=False)
     # Inherited max_stdout_bytes bounds the result JSON file for this protocol.
 
+    @property
+    def provider(self) -> str:
+        return "resident"
 
-def load_engine_profile(raw: bytes) -> V1EngineConfig | ResidentEngineConfig:
-    value = json.loads(raw)
-    if isinstance(value, dict) and value.get("protocol") == "transcription-worker-v1":
+
+EngineConfig = V1EngineConfig | ResidentEngineConfig | V2EngineConfig
+
+
+def load_engine_config(body: bytes) -> EngineConfig:
+    value = json.loads(body)
+    if not isinstance(value, dict):
+        raise ValueError("Engine profile must be an object")
+    if value.get("provider") == "v2":
+        return V2EngineConfig.model_validate(value)
+    if value.get("protocol") == "transcription-worker-v1":
         return ResidentEngineConfig.model_validate(value)
     return V1EngineConfig.model_validate(value)
 
 
-def engine_provider(profile: V1EngineConfig | None) -> str | None:
-    return "resident" if isinstance(profile, ResidentEngineConfig) else "v1" if profile else None
+def load_engine_profile(raw: bytes) -> EngineConfig:
+    return load_engine_config(raw)
+
+
+def engine_provider(profile: EngineConfig | None) -> str | None:
+    return profile.provider if profile is not None else None

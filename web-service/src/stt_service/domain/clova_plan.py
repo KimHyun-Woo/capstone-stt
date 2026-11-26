@@ -35,14 +35,16 @@ class ClovaPlan(BaseModel):
 
 
 def choose_targets(baseline: PipelineResult, units: int) -> list[ClovaTarget]:
-    resident = baseline.local_engine
-    if not isinstance(resident, ResidentProvenance) or baseline.clova or baseline.warnings:
-        raise ValueError("Single-segment CLOVA requires a completed resident baseline")
+    transcript = baseline.transcription_v2
+    if isinstance(baseline.local_engine, ResidentProvenance):
+        transcript = baseline.local_engine.transcript
+    if transcript is None or baseline.clova or baseline.warnings:
+        raise ValueError("Single-segment CLOVA requires a completed persistent baseline")
     if not units:
         return []
     words = {
         str(segment.segment_id): [WordScore(word.text, word.nll) for word in segment.words]
-        for segment in resident.transcript.segments
+        for segment in transcript.segments
     }
     eligible = [s for s in baseline.segments if s.end_ms - s.start_ms <= CLOVA_UNIT_MS]
     policy = SelectionConfig(scorer="nll_word_llm" if baseline.llm else "nll_word")

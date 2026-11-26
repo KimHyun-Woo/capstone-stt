@@ -11,8 +11,8 @@ Then every (variant, λ, budget) combination is computed offline for free.
         --prompts hybrid-prompts.example.json --work var\\eval
 
 Accuracy = character error rate (CER) against the label's utterance "form" text,
-spaces and punctuation ignored. Each answer utterance is given to the segment its
-middle falls in, so every combination is scored on the same split.
+spaces and punctuation ignored. The answer text is split across segments by
+aligning it to the local text, so every combination is scored on the same split.
 Outputs (numbers only, no transcript text): work/summary.csv, work/per_file.csv,
 work/gemini_tokens.csv.
 """
@@ -58,23 +58,70 @@ def edit_distance(a: str, b: str) -> int:
     return previous[-1]
 
 
-def references_by_segment(utterances: Sequence[Mapping], segments: Sequence[Segment]) -> dict:
-    """Give each answer utterance to the segment whose time slot holds its middle.
+def split_reference(ref: str, pieces: Sequence[str], band: int = 400) -> list[str]:
+    """Cut ref into len(pieces) parts where an edit alignment of "".join(pieces) meets it.
 
-    Slot borders are halfway between neighbouring segments, so audio no segment
-    covers still counts (as deletions) against the nearest one.
+    Banded DP around the proportional diagonal (±band chars) keeps a 40-minute
+    recording to a few seconds in pure Python.
     """
-    if not segments:
-        return {}
-    borders = [
-        (segments[i].end_ms + segments[i + 1].start_ms) / 2 for i in range(len(segments) - 1)
-    ]
-    chunks = defaultdict(list)
-    for item in utterances:
-        middle = (float(item["start"]) + float(item["end"])) * 500  # seconds -> ms, halved
-        index = sum(middle >= b for b in borders)
-        chunks[segments[index].segment_id].append(item.get("form") or "")
-    return {s.segment_id: normalize("".join(chunks[s.segment_id])) for s in segments}
+    hyp = "".join(pieces)
+    n, m = len(hyp), len(ref)
+    if n == 0 or not pieces:
+        return [""] * (len(pieces) - 1) + [ref] if pieces else []
+    infinity = 1 << 30
+    low, rows, previous = [0] * (n + 1), [], []
+    for i in range(n + 1):
+        centre = i * m // n
+        first, last = max(0, centre - band), min(m, centre + band)
+        low[i] = first
+        current, back = [infinity] * (last - first + 1), bytearray(last - first + 1)
+        for j in range(first, last + 1):
+            k = j - first
+            if i == 0:
+                current[k], back[k] = j, 2
+                continue
+            best, move = infinity, 0
+            offset = low[i - 1]
+            if 0 <= j - 1 - offset < len(previous):  # match / substitute
+                best = previous[j - 1 - offset] + (hyp[i - 1] != ref[j - 1])
+            if 0 <= j - offset < len(previous) and previous[j - offset] + 1 < best:
+                best, move = previous[j - offset] + 1, 1  # extra hypothesis char
+            if k > 0 and current[k - 1] + 1 < best:
+                best, move = current[k - 1] + 1, 2  # missing reference char
+            current[k], back[k] = best, move
+        rows.append(back)
+        previous = current
+    position = [0] * (n + 1)
+    i, j = n, m
+    while i > 0 or j > 0:
+        move = rows[i][j - low[i]] if 0 <= j - low[i] < len(rows[i]) else 2
+        if i > 0 and move in (0, 1):
+            position[i] = j
+            j -= move == 0
+            i -= 1
+        else:
+            j -= 1
+    position[n] = m
+    cuts, total = [0], 0
+    for piece in pieces[:-1]:
+        total += len(piece)
+        cuts.append(position[total])
+    cuts.append(m)
+    return [ref[cuts[t] : cuts[t + 1]] for t in range(len(pieces))]
+
+
+def references_by_segment(utterances: Sequence[Mapping], segments: Sequence[Segment]) -> dict:
+    """Split the whole answer text across segments by aligning it to the local text.
+
+    Answer utterances run straight across segment borders, so a time split
+    gave each border's words to the wrong side (CER ~42% instead of ~10% on
+    C221111). Aligning text keeps the per-segment sum equal to the whole-file
+    local CER, and CLOVA text is then scored against the same pieces.
+    """
+    ordered = sorted(utterances, key=lambda item: float(item["start"]))
+    ref = normalize("".join(item.get("form") or "" for item in ordered))
+    pieces = split_reference(ref, [normalize(s.local_text) for s in segments])
+    return {s.segment_id: piece for s, piece in zip(segments, pieces, strict=True)}
 
 
 # ---------- one file ----------
@@ -338,7 +385,10 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
                 try:
                     clova = ensure_clova(rec, wav, client, clova_cache)
                 except ClovaStopped as stop:
-                    sys.exit(f"CLOVA 인증 문제로 멈춤: {stop.error.code}")
+                    sys.exit(
+                        f"CLOVA 멈춤 ({stop.error.code}): {stop.error.message} "
+                        "· 받은 구간은 저장돼 있어요."
+                    )
             elif clova_cache.exists():
                 clova = json.loads(clova_cache.read_text(encoding="utf-8"))
             else:

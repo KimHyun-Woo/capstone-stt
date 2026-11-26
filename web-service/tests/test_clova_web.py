@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import wave
+from dataclasses import replace
 from uuid import uuid4
 
 import httpx
@@ -12,8 +13,10 @@ from fastapi.testclient import TestClient
 from playwright.sync_api import expect
 from test_browser import browser as browser_fixture
 from test_connections import KEY, URL, admin, publish, row, save
+from test_local_v2 import profile as v2_profile
 from test_media_integration import FFMPEG, FFPROBE, live_server
 from test_resident_engine import profile, requests
+from test_vertex import assessor, vertex_profile, vertex_with_positions
 
 from stt_service.adapters.engines.clova_web import ClovaStage
 from stt_service.config import RuntimeConfig
@@ -39,7 +42,7 @@ def test_time_range_validation_keeps_original_window_without_a_call(tmp_path):
     assert result.error.code == "CLOVA_MAPPING_FAILED"
 
 
-def enable(api, *, budget=1):
+def enable(api, *, budget=1, local_provider="resident"):
     admin(api)
     probe_only = row(save(api, provider="clova", invoke_url=URL), "clova")
     version = publish(api, probe_only, "clova")
@@ -47,7 +50,7 @@ def enable(api, *, budget=1):
     settings = api.get("/v1/admin/settings").json()
     patch = dict(
         expected_revision=settings["revision"],
-        local_stt_provider="resident",
+        local_stt_provider=local_provider,
         cloud_stt_provider="clova",
         budget_ratio=budget,
     )
@@ -83,10 +86,14 @@ def worker(config, transport):
     return result
 
 
-def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(tmp_path):
+@pytest.mark.parametrize("local_provider", ["resident", "v2"])
+def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(tmp_path, local_provider):
+    engine_profile = v2_profile if local_provider == "v2" else profile
     config = RuntimeConfig(
         data_dir=tmp_path / "data",
-        local_engine=profile(tmp_path, "clova_many").model_copy(update={"max_duration_ms": 120000}),
+        local_engine=engine_profile(tmp_path, "clova_many").model_copy(
+            update={"max_duration_ms": 120000}
+        ),
         ffmpeg=FFMPEG,
         ffprobe=FFPROBE,
     )
@@ -107,7 +114,7 @@ def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(tmp_path):
         return httpx.Response(200, json={"result": "COMPLETED", "text": "CLOVA 교체"})
 
     with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
-        connection = enable(api)
+        connection = enable(api, local_provider=local_provider)
         assert (
             submit(api, consent=False).json()["error"]["code"] == "EXTERNAL_CONFIRMATION_REQUIRED"
         )
@@ -164,7 +171,15 @@ def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(tmp_path):
         with worker(config, provider) as service:
             assert service.run_once()
         child = retry.headers["location"]
-        assert len(calls) == 5 and len(requests(tmp_path)) == 1
+        assert len(calls) == 5
+        if local_provider == "v2":
+            assert len((tmp_path / "calls.txt").read_text().splitlines()) == 1
+            original = api.get(parent + "/transcription-v2").json()["transcription"]
+            after = api.get(child + "/transcription-v2").json()["transcription"]
+            assert after == original
+            assert len(after["vad_regions"]) == 4
+        else:
+            assert len(requests(tmp_path)) == 1
         resumed = api.get(child + "/segments").json()["clova"]
         assert resumed["previous_attempts"] == 4
         assert [item["reused"] for item in resumed["windows"]] == [True, True, False, True]
@@ -173,6 +188,41 @@ def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(tmp_path):
         assert api.get(parent + "/segments").json() == result
     with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
         assert api.get(child + "/transcript?format=txt").text.splitlines()[2] == "CLOVA 교체"
+
+
+def test_v2_clova_quota_stops_remaining_uploads_and_keeps_whisper(tmp_path):
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=v2_profile(tmp_path, "clova_many"),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    calls = []
+
+    def provider(request):
+        calls.append(request)
+        return httpx.Response(200, json={"result": "FAILED", "message": "quota exceeded"})
+
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        enable(api, local_provider="v2")
+        upload = submit(api, seconds=60)
+        assert upload.status_code == 202, upload.text
+        with worker(config, provider) as service:
+            assert service.run_once()
+        path = upload.headers["location"]
+        result = api.get(path + "/segments").json()
+        assert len(calls) == 1
+        assert api.get(path).json()["outcome"] == "partial_success"
+        assert [w["state"] for w in result["clova"]["windows"]] == [
+            "failed",
+            "not_sent",
+            "not_sent",
+            "not_sent",
+        ]
+        assert all(
+            w["error"]["code"] == "PROVIDER_QUOTA_EXCEEDED" for w in result["clova"]["windows"]
+        )
+        assert all(segment["text"] == segment["local_text"] for segment in result["segments"])
 
 
 def test_zero_budget_never_sends_audio_and_requires_no_consent(tmp_path):
@@ -287,18 +337,24 @@ def test_resume_after_llm_failure_confirms_clova_before_any_audio_is_sent(tmp_pa
 
 
 @pytest.mark.browser
+@pytest.mark.parametrize("gemini", [False, True])
 def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
-    tmp_path, browser, monkeypatch
+    tmp_path, browser, monkeypatch, gemini
 ):
     config = RuntimeConfig(
         data_dir=tmp_path / "data",
-        local_engine=profile(tmp_path),
+        local_engine=v2_profile(tmp_path),
         ffmpeg=FFMPEG,
         ffprobe=FFPROBE,
     )
     engine = tmp_path / "engine.json"
     engine.write_text(config.local_engine.model_dump_json(), encoding="utf-8")
     monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(engine))
+    if gemini:
+        config = replace(config, vertex_llm=vertex_profile())
+        vertex = tmp_path / "vertex.json"
+        vertex.write_text(config.vertex_llm.model_dump_json(), encoding="utf-8")
+        monkeypatch.setenv("STT_VERTEX_CONFIG", str(vertex))
     with socket.socket() as candidate:
         candidate.bind(("127.0.0.1", 0))
         port = candidate.getsockname()[1]
@@ -306,7 +362,17 @@ def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
     page = context.new_page()
     try:
         with live_server(config.data_dir, port) as api:
-            enable(api)
+            enable(api, local_provider="v2")
+            if gemini:
+                settings = api.get("/v1/admin/settings").json()
+                response = api.patch(
+                    "/v1/admin/settings",
+                    json={
+                        "expected_revision": settings["revision"],
+                        "llm_provider": "vertex_gemini",
+                    },
+                )
+                assert response.status_code == 200, response.text
             page.goto(str(api.base_url))
             expect(page.locator("#clova-upload-confirmation")).to_be_visible()
             page.locator("#audio-file").set_input_files(
@@ -320,12 +386,21 @@ def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
                 config,
                 lambda _: httpx.Response(200, json={"result": "COMPLETED", "text": "CLOVA 결과"}),
             ) as service:
+                if gemini:
+                    service.processor.pipeline.risk_providers["vertex_gemini"] = assessor(
+                        config.vertex_llm,
+                        lambda request: httpx.Response(
+                            200, json=vertex_with_positions(request, [[(0, 1), (0, 99)]])
+                        ),
+                    )
                 assert service.run_once()
             expect(page.locator("#transcript-text")).to_have_text("CLOVA 결과")
             page.locator(".segments-panel > summary").click()
             expect(page.get_by_text("CLOVA 결과 채택")).to_be_visible()
             page.get_by_text("로컬 원문 보기").click()
-            expect(page.get_by_text("합성 문장 확인")).to_be_visible()
+            expect(page.get_by_text("오늘 회의를")).to_be_visible()
+            if gemini:
+                expect(page.get_by_text("LLM 유효 위치 1곳 · 잘못된 위치 1곳 제외")).to_be_visible()
             with page.expect_download() as pending:
                 page.locator("#download-txt").click()
             assert pending.value.path().read_text(encoding="utf-8") == "CLOVA 결과"

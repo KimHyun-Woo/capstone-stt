@@ -104,6 +104,8 @@ export function initJob() {
     $("job-duration").textContent = duration(job.duration_ms);
     $("job-created").textContent = timestamp(job.created_at);
     $("job-llm-mode").textContent = llmLabel(job.llm_provider || "none");
+    const sttLabels = { v2: "로컬 STT · v2", v1: "로컬 STT · v1", resident: "로컬 STT · 상주 워커" };
+    $("job-stt-mode").textContent = sttLabels[job.local_stt_provider] || "Mock · 모의 제공사";
     $("job-lineage").hidden = !job.parent_job_id;
     if (job.parent_job_id) {
       $("job-parent").href = `/jobs/${job.parent_job_id}`;

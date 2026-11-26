@@ -6,6 +6,7 @@ param(
     [string]$RepoRoot = '',
     [string]$AssetRoot = '',
     [string]$FFmpegDir = '',
+    [string]$EngineProfile = '',
     [switch]$NoPrompt,
     [switch]$Offline
 )
@@ -116,6 +117,7 @@ try {
     if ($RepoRoot) { $setupArgs += @('--repo-root', $RepoRoot) }
     if ($AssetRoot) { $setupArgs += @('--asset-root', $AssetRoot) }
     if ($FFmpegDir) { $setupArgs += @('--ffmpeg-dir', $FFmpegDir) }
+    if ($EngineProfile) { $setupArgs += @('--engine-profile', $EngineProfile) }
     & $python @setupArgs
     if ($LASTEXITCODE -ne 0) { throw 'Launcher configuration was not completed.' }
     Write-Host 'Ready. Double-click run.bat. Use stop.bat or close the run window to stop.'

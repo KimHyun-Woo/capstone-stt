@@ -35,7 +35,7 @@ class ServiceError(Exception):
 class ExecutionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     pipeline_mode: Literal["mock", "local"] = "mock"
-    local_stt_provider: Literal["mock", "v1", "resident"] = "mock"
+    local_stt_provider: Literal["mock", "v1", "resident", "v2"] = "mock"
     llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
     llm_profile_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     vertex_connection_version: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
@@ -55,7 +55,8 @@ class ExecutionSettings(BaseModel):
             (
                 "local",
                 "clova"
-                if self.cloud_stt_provider == "clova" and self.local_stt_provider == "resident"
+                if self.cloud_stt_provider == "clova"
+                and self.local_stt_provider in {"resident", "v2"}
                 else "none",
                 "clova-estimated-15s-v1"
                 if self.cloud_stt_provider == "clova"
@@ -63,7 +64,7 @@ class ExecutionSettings(BaseModel):
                 if self.llm_provider == "vertex_gemini"
                 else "no-external-v1",
             )
-            if self.local_stt_provider in {"v1", "resident"}
+            if self.local_stt_provider in {"v1", "resident", "v2"}
             else ("mock", "mock", "mock-15s-v1")
         )
         if (self.pipeline_mode, self.cloud_stt_provider, self.billing_policy_version) != expected:
@@ -83,7 +84,7 @@ class SettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=1, strict=True)
     budget_ratio: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, strict=True)
-    local_stt_provider: Literal["mock", "v1", "resident"] | None = None
+    local_stt_provider: Literal["mock", "v1", "resident", "v2"] | None = None
     llm_provider: Literal["none", "ollama", "vertex_gemini"] | None = None
     cloud_stt_provider: Literal["mock", "none", "clova"] | None = None
 
