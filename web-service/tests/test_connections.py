@@ -414,6 +414,7 @@ def test_clova_probe_is_synthetic_and_does_not_enable_normal_stt(client, app):
         assert request.headers["X-CLOVASPEECH-API-KEY"] == KEY
         body = request.read()
         assert b"RIFF" in body and b'"completion": "sync"' in body
+        assert b'"diarization": {"enable": false}' in body
         return httpx.Response(
             200,
             json={

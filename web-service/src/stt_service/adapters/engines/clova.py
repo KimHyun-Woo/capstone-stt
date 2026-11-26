@@ -121,6 +121,7 @@ class ClovaClient:
             "completion": "sync",
             "fullText": True,
             "wordAlignment": False,
+            "diarization": {"enable": False},
         }
         status = None
         try:

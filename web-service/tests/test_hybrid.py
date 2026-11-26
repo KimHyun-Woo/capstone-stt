@@ -106,6 +106,7 @@ def test_success_joins_segment_texts_and_sends_key_header():
     assert calls[0].url.path.endswith("/recognizer/upload")
     assert calls[0].headers["X-CLOVASPEECH-API-KEY"] == "k" * 20
     assert b'"completion": "sync"' in calls[0].content
+    assert b'"diarization": {"enable": false}' in calls[0].content
 
 
 def test_temporary_error_retries_once_then_succeeds():

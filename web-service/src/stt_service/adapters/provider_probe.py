@@ -69,6 +69,7 @@ def probe(provider, profile, secret, headers_factory=None, transport=None):
                         "completion": "sync",
                         "fullText": True,
                         "wordAlignment": False,
+                        "diarization": {"enable": False},
                     }
                 )
             },
