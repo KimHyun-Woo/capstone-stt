@@ -69,6 +69,7 @@ class Worker:
         self._active = False
 
     def __enter__(self):
+        silence_http_client_logs()
         self.config.prepare()
         self.lock.acquire()
         try:
@@ -233,6 +234,19 @@ class Worker:
                     self.stop.wait(0.25)
 
 
+def silence_http_client_logs() -> None:
+    # Prevent httpx/httpcore INFO logs from writing secret-bearing URLs (e.g. CLOVA Invoke URL).
+    for name in ("httpx", "httpcore"):
+        client_logger = logging.getLogger(name)
+        if client_logger.level == logging.NOTSET or client_logger.level < logging.WARNING:
+            client_logger.setLevel(logging.WARNING)
+
+
+def configure_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    silence_http_client_logs()
+
+
 def run() -> int:
     # Keep Korean help/logs readable when Windows sends output through pipes.
     for stream in (sys.stdout, sys.stderr):
@@ -243,7 +257,7 @@ def run() -> int:
     )
     parser.add_argument("--once", action="store_true", help="대기 작업 최대 한 건 처리 후 종료")
     options = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    configure_logging()
     worker = Worker(RuntimeConfig.from_env())
 
     def request_stop(_number, _frame):

@@ -1,6 +1,10 @@
+import json
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+
+from stt_service.domain.llm import VertexRiskConfig
 
 
 @pytest.mark.parametrize("path", ["/", "/settings", f"/jobs/{uuid4()}"])
@@ -35,3 +39,19 @@ def test_web_assets_are_served(client, asset):
     if asset.endswith(".js"):
         assert "javascript" in response.headers["content-type"]
         assert ".innerHTML" not in response.text
+
+
+def test_vertex_defaults_support_thinking_models_and_longer_audio(client):
+    example_path = Path(__file__).resolve().parents[1] / "vertex.example.json"
+    raw = json.loads(example_path.read_text(encoding="utf-8"))
+    assert raw["max_requests_per_job"] == 12
+    assert raw["max_output_tokens"] == 16384
+    validated = VertexRiskConfig.model_validate(
+        raw | {"project_id": "test-project-id", "model": "gemini-test-model"}
+    )
+    assert validated.max_requests_per_job == 12
+    assert validated.max_output_tokens == 16384
+
+    settings_html = client.get("/settings").text
+    assert 'id="vertex-max-requests" type="number" min="1" max="10000" value="12"' in settings_html
+    assert 'id="vertex-max-output" type="number" min="1" max="65536" value="16384"' in settings_html

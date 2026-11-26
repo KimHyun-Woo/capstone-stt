@@ -1,3 +1,4 @@
+import logging
 import os
 import subprocess
 import sys
@@ -5,12 +6,13 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
 from test_worker import LongInspector
 
 from stt_service.adapters.engines.process import ProcessGroup
 from stt_service.main import create_app
-from stt_service.worker import Worker
+from stt_service.worker import Worker, configure_logging
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -132,3 +134,30 @@ def test_real_worker_lock_heartbeat_termination_and_recovery(config, tmp_path):
         assert client.get(completed).json() == completed_before
         assert worker_command(config.data_dir, "--once").returncode == 0
         assert client.get(interrupted).json() == failed
+
+
+def test_http_client_info_logs_never_leak_secret_urls(config, caplog):
+    secret_token = "SECRET_CLOVA_INVOKE_TOKEN_0123456789"
+    url = f"https://clovaspeech-gw.ncloud.com/external/v1/99999/{secret_token}/recognizer/upload"
+    previous = {name: logging.getLogger(name).level for name in ("httpx", "httpcore")}
+    try:
+        for name in ("httpx", "httpcore"):
+            logging.getLogger(name).setLevel(logging.INFO)
+        configure_logging()
+        assert logging.getLogger("httpx").level >= logging.WARNING
+        assert logging.getLogger("httpcore").level >= logging.WARNING
+
+        for name in ("httpx", "httpcore"):
+            logging.getLogger(name).setLevel(logging.INFO)
+        with TestClient(create_app(config), base_url="http://127.0.0.1"):
+            assert logging.getLogger("httpx").level >= logging.WARNING
+            assert logging.getLogger("httpcore").level >= logging.WARNING
+            with caplog.at_level(logging.INFO):
+                with httpx.Client(
+                    transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={}))
+                ) as http:
+                    http.post(url)
+            assert secret_token not in caplog.text
+    finally:
+        for name, level in previous.items():
+            logging.getLogger(name).setLevel(level)

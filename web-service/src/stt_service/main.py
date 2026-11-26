@@ -1,4 +1,5 @@
 import argparse
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -28,15 +29,25 @@ class RevalidatingStaticFiles(StaticFiles):
         return response
 
 
+def silence_http_client_logs() -> None:
+    # Prevent httpx/httpcore INFO logs from writing secret-bearing URLs (e.g. CLOVA Invoke URL).
+    for name in ("httpx", "httpcore"):
+        client_logger = logging.getLogger(name)
+        if client_logger.level == logging.NOTSET or client_logger.level < logging.WARNING:
+            client_logger.setLevel(logging.WARNING)
+
+
 def create_app(
     config: RuntimeConfig | None = None, inspector: MediaInspector | None = None
 ) -> FastAPI:
+    silence_http_client_logs()
     config = config or RuntimeConfig.from_env()
     store = Store(config.data_dir)
     admission = AdmissionControl(config, store)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        silence_http_client_logs()
         try:
             await asyncify(config.prepare)()
             await asyncify(store.initialize)()

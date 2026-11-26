@@ -52,8 +52,8 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 | `location` | `global` 또는 선택 모델이 지원하는 지역 |
 | `model` | 해당 프로젝트·지역에서 사용할 실제 Gemini 모델 ID |
 | `allow_text_export` | 기본 `false`. 크레딧·요금·전송 범위 확인 후 사용자가 `true`로 변경 |
-| `max_requests_per_job` | 작업별 외부 모델 요청 수 한도. 예제 3회는 초기 시험용이며 제품의 음성 길이 정책이 아님 |
-| `max_output_tokens` | 요청별 출력 토큰 상한. 예제 2048은 품질·비용 실측값이 아님 |
+| `max_requests_per_job` | 작업별 외부 모델 요청 수 한도. 예제 12회는 기본 배치(8구간) 기준 약 10~15분 음성을 고려한 초기값이며 제품의 음성 길이 정책이 아님 |
+| `max_output_tokens` | 요청별 출력 토큰 상한. thinking 모델은 내부 추론 토큰도 출력 상한에 포함되므로 예제 16384를 기본값으로 제공 (품질·비용 실측값은 아님) |
 | 요청 시간·배치·입출력 크기 | 실제 모델에 맞춰 조절. 입력을 조용히 잘라 버리지 않음 |
 
 기본 파일은 데이터 폴더의 `vertex.json`이며 `STT_VERTEX_CONFIG`로 다른 설정 파일을 지정할 수 있습니다. API·워커는 같은 설정을 사용합니다. 웹 연결을 발행하지 않은 기존 파일 모드에서는 `allow_text_export=false`이거나 파일이 없으면 Vertex를 선택할 수 없습니다. 파일 변경 후에는 재시작합니다. 설정 등록·선택이 ADC 인증이나 크레딧 적용 검증을 뜻하지는 않습니다.
