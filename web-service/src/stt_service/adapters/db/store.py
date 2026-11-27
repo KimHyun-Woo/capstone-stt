@@ -41,7 +41,7 @@ from .models import (
 )
 from .requests import finish, replay, request_for_lease
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 MIN_SQLITE_VERSION = (3, 51, 3)
 
 
@@ -320,8 +320,9 @@ class Store:
             return list(session.exec(self._job_page_query(limit, offset)).all())
 
     def job_page(
-        self, limit: int, offset: int, *, query: str, status: JobListStatus | None
-    ) -> tuple[list[JobRow], int, int]:
+        self, limit: int, offset: int, *, query: str, status: JobListStatus | None,
+        locate: str | None = None,
+    ) -> tuple[list[JobRow], int, int, int]:
         filters = []
         if query:
             filters.append(func.instr(func.lower(JobRow.original_filename), func.lower(query)) > 0)
@@ -335,10 +336,21 @@ class Store:
             session.exec(text("BEGIN"))
             overall_total = session.exec(count).one()
             total = session.exec(count.where(*filters)).one() if filters else overall_total
+            if locate:
+                created = session.exec(
+                    select(JobRow.created_at).where(JobRow.job_id == locate, *filters)
+                ).one_or_none()
+                if created is None:
+                    offset = min(offset, max(0, total - 1) // limit * limit)
+                else:
+                    # Follow the same newest-first ordering as _job_page_query.
+                    before = or_(JobRow.created_at > created,
+                                 and_(JobRow.created_at == created, JobRow.job_id > locate))
+                    offset = session.exec(count.where(*filters, before)).one() // limit * limit
             if offset >= total:
-                return [], total, overall_total
+                return [], total, overall_total, offset
             rows = session.exec(self._job_page_query(limit, offset).where(*filters)).all()
-            return list(rows), total, overall_total
+            return list(rows), total, overall_total, offset
 
     def file(self, job_id: str, role: str) -> JobFileRow:
         with Session(self.engine) as session:

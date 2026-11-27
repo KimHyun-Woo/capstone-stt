@@ -58,6 +58,15 @@ def job(request: Request, job_id: str):
     )
 
 
+@router.get("/library", response_class=HTMLResponse)
+def library(request: Request):
+    return templates.TemplateResponse(
+        request=request, name="library.html",
+        context={"page": "library", "active_nav": "library", "page_title": "전사 보관함",
+                 **mode_context(request)},
+    )
+
+
 @router.get("/settings", response_class=HTMLResponse)
 def settings(request: Request):
     return templates.TemplateResponse(

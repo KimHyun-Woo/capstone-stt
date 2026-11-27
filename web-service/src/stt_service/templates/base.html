@@ -12,6 +12,7 @@
 <a class="skip-link" href="#main-content">본문으로 이동</a>
 <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4m4-8v12m4-16v20m4-16v12m4-8v4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8l-5-5v5h5M8 12h8M8 16h6"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"/></symbol>
   <symbol id="i-upload" viewBox="0 0 24 24"><path d="m7 9 5-5 5 5M12 4v12M4 15v5h16v-5"/></symbol>
@@ -23,6 +24,16 @@
   <p class="nav-caption">워크스페이스</p>
   <nav aria-label="주 메뉴">
     <a class="nav-link{% if active_nav == 'jobs' %} active{% endif %}" href="/"{% if active_nav == 'jobs' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>전사 작업</a>
+    <div class="library-nav">
+      <a class="nav-link{% if active_nav == 'library' %} active{% endif %}" href="/library"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>전사 보관함</a>
+      {% if page == "library" %}
+      <div class="library-tree">
+        <a data-system-folder="all" href="/library?folder=all">모든 폴더</a>
+        <a data-system-folder="unfiled" href="/library?folder=unfiled">미분류</a>
+        <div id="library-folders" aria-label="내 폴더"></div>
+      </div>
+      {% endif %}
+    </div>
     <a class="nav-link{% if active_nav == 'settings' %} active{% endif %}" href="/settings"{% if active_nav == 'settings' %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>서버 설정</a>
   </nav>
   <div class="sidebar-bottom"><span class="local-label">로컬 워크스페이스</span><a href="/docs" target="_blank" rel="noopener">API 문서 ↗</a></div>

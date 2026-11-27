@@ -5,6 +5,7 @@ from asyncer import asyncify
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 
+from stt_service.application.comparison import JobComparison, compare
 from stt_service.domain.models import JobListStatus, ServiceError
 
 from .errors import ERROR_RESPONSES
@@ -97,9 +98,10 @@ def list_jobs(
     offset: Annotated[int, Query(ge=0)] = 0,
     q: Annotated[str, Query(max_length=255, description="파일명 부분 검색")] = "",
     status: Annotated[JobListStatus | None, Query(description="작업 상태 또는 완료 결과")] = None,
+    locate: Annotated[UUID | None, Query(description="필터 내 지정 작업이 있는 페이지 조회")] = None,
 ) -> JobCollection:
-    rows, total, overall_total = request.app.state.store.job_page(
-        limit, offset, query=q.strip(), status=status
+    rows, total, overall_total, offset = request.app.state.store.job_page(
+        limit, offset, query=q.strip(), status=status, locate=str(locate) if locate else None
     )
     positions = request.app.state.store.queue_positions()
     return JobCollection(
@@ -179,3 +181,8 @@ def get_v2_transcription(request: Request, job_id: UUID) -> V2Transcript:
         producer=result.producer,
         transcription=result.transcription_v2,
     )
+
+
+@router.get("/{job_id}/comparison", summary="작업별 예상 외부 API 비용과 문자 오류율 비교")
+def get_comparison(request: Request, job_id: UUID) -> JobComparison:
+    return compare(request.app.state.results, str(job_id))

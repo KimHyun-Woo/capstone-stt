@@ -12,7 +12,7 @@ from stt_service.adapters.admission import AdmissionControl
 from stt_service.adapters.db.store import Store
 from stt_service.adapters.files import ManagedFiles
 from stt_service.adapters.media import FFprobeInspector
-from stt_service.api import connections, health, jobs, pages, queue, resume, settings
+from stt_service.api import connections, health, jobs, library, pages, queue, resume, settings
 from stt_service.api.errors import error_response, install_handlers
 from stt_service.application.connections import ProviderConnections
 from stt_service.application.jobs import JobService
@@ -113,6 +113,7 @@ def create_app(
             response.headers["Pragma"] = "no-cache"
         return response
 
+    app.include_router(library.router)
     app.include_router(jobs.router)
     app.include_router(resume.router)
     app.include_router(connections.router)

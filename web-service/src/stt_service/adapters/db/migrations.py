@@ -8,6 +8,7 @@ from sqlmodel import SQLModel
 
 from stt_service.domain.models import ExecutionSettings
 
+from .library import install_library
 from .models import JobRow, QueueCounterRow, RequestKeyRow, ResumeRequestRow, SettingsRow
 
 
@@ -158,5 +159,7 @@ def initialize_tables(connection, version, normalize_timestamps):
                         response_json=json.dumps(body, ensure_ascii=False),
                     )
                 )
+    if version < 10:
+        install_library(connection)
     if connection.exec_driver_sql("PRAGMA foreign_key_check").all():
         raise RuntimeError("DB 전환의 외래 키 검사에 실패했습니다. 기존 데이터는 유지됩니다.")

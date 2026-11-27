@@ -22,7 +22,9 @@ export function initJobs() {
     $("jobs-query").value = query;
     $("jobs-status-filter").value = params.get("status") || "";
     if ($("jobs-status-filter").selectedIndex < 0) $("jobs-status-filter").value = "";
-    return { page: page >= 1 && Number.isSafeInteger(page) && Number.isSafeInteger(page * pageSize) ? page - 1 : 0, query, status: $("jobs-status-filter").value };
+    const id = params.get("locate") || history.state?.recentJob;
+    const locate = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) ? id : null;
+    return { locate, page: page >= 1 && Number.isSafeInteger(page) && Number.isSafeInteger(page * pageSize) ? page - 1 : 0, query, status: $("jobs-status-filter").value };
   }
   function searchString(view) {
     const params = new URLSearchParams();
@@ -51,15 +53,18 @@ export function initJobs() {
     const params = new URLSearchParams({ limit: pageSize, offset: view.page * pageSize });
     if (view.query) params.set("q", view.query);
     if (view.status) params.set("status", view.status);
+    if (view.locate) params.set("locate", view.locate);
     const collection = await json(`/v1/jobs?${params}`, { signal });
     if (signal.aborted || requested !== view) return;
     const end = Math.max(0, Math.ceil(collection.total / pageSize) - 1);
-    if (view.page > end) {
+    const page = view.locate ? Math.floor(collection.offset / pageSize) : view.page;
+    if (page > end) {
       navigate(end, view, pushHistory);
       return;
     }
-    const search = searchString(view);
-    if (location.search !== search) {
+    const resolved = { ...view, page, locate: null };
+    const search = searchString(resolved);
+    if (location.search !== search || view.locate) {
       if (pushHistory) history.pushState(null, "", "/" + search);
       else history.replaceState(null, "", "/" + search);
     }
@@ -71,11 +76,16 @@ export function initJobs() {
       if (!row) {
         row = $("job-row-template").content.firstElementChild.cloneNode(true);
         row.querySelector('[data-field="engines"]').append(...engineBadges(job));
+        row.querySelector('[data-field="filename"]').addEventListener("click", event => {
+          if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+            history.replaceState({ ...history.state, recentJob: job.job_id }, "", location.href);
+          }
+        });
         rows.set(job.job_id, row);
       }
       const field = (name) => row.querySelector(`[data-field="${name}"]`);
       field("filename").textContent = job.original_filename;
-      field("filename").href = `/jobs/${encodeURIComponent(job.job_id)}${search}`;
+      field("filename").href = `/jobs/${encodeURIComponent(job.job_id)}${search}${search ? "&" : "?"}from=recent`;
       field("created").textContent = timestamp(job.created_at);
       badge(field("status"), job);
       field("position").textContent = job.queue_position ? `대기 ${job.queue_position}번째` : "";
@@ -104,13 +114,19 @@ export function initJobs() {
     const total = collection.overall_total.toLocaleString("ko-KR");
     const count = filtered ? `검색 결과 ${collection.total.toLocaleString("ko-KR")}건 · 전체 ${total}건` : `총 ${total}건`;
     if ($("jobs-count").textContent !== count) message("jobs-count", count);
-    displayed = view;
+    displayed = requested = resolved;
     lastPage = end;
     pagination(false);
     $("page-label").textContent = `${displayed.page + 1} 페이지`;
     message("jobs-error");
+    if (view.locate) {
+      const target = rows.get(view.locate)?.querySelector('[data-field="filename"]') || $("jobs-heading");
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"nearest"});
+    }
   }, (error) => {
-    requested = displayed; pagination(false);
+    if (!requested.locate) requested = displayed;
+    pagination(false);
     $("jobs-loading").hidden = true;
     message("jobs-error", `목록을 갱신하지 못했습니다. ${error.message}`);
   });
@@ -127,6 +143,9 @@ export function initJobs() {
   $("jobs-status-filter").addEventListener("change", applyFilters);
   $("reset-jobs-filters").addEventListener("click", () => { $("jobs-filters").reset(); applyFilters(); });
   $("refresh-jobs").addEventListener("click", list.refresh);
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) requested = viewFromUrl();
+  });
   window.addEventListener("popstate", () => {
     const view = viewFromUrl();
     navigate(view.page, view, false);

@@ -146,6 +146,7 @@ def test_browser_displays_quality_values_and_missing_states(web, tmp_path):
     ):
         page.goto(str(api.base_url.join(f"/jobs/{job_id}")))
         expect(page.locator("#job-result")).to_be_visible()
+        page.locator("#timings-heading").click()
         if job_id == missing:
             expect(page.locator("#job-quality")).to_be_hidden()
         else:

@@ -1,40 +1,59 @@
 {% extends "base.html" %}
 {% block content %}
+<div id="job-detail-view">
 <a class="back-link" href="/">← 전사 작업으로</a>
-<div class="page-heading"><div class="heading-copy"><p class="eyebrow">TRANSCRIPT</p><h1 id="job-filename">작업 확인 중…</h1></div></div>
+<div class="page-heading"><div class="heading-copy"><h1 id="job-filename">작업 확인 중…</h1></div></div>
 <p id="job-fetch-error" class="alert error" role="alert" hidden></p>
-<section class="panel job-overview" aria-label="작업 정보">
-  <div class="job-state-row"><span id="job-state" class="badge">조회 중</span><button id="cancel-job" class="button quiet small" type="button" hidden>대기 취소</button><button id="retry-job" class="button quiet small" type="button">다시 조회</button></div>
+<section class="job-overview" aria-label="작업 정보">
+  <div class="job-state-row"><span id="job-state" class="badge">조회 중</span><span class="job-brief"><span><span class="sr-only">음성 길이 </span><span id="job-duration"></span></span><span><span class="sr-only">접수 일시 (KST) </span><span id="job-created"></span></span></span><button id="cancel-job" class="button quiet small" type="button" hidden>대기 취소</button><button id="retry-job" class="button quiet small" type="button">다시 조회</button></div>
   <p id="job-cancel-error" class="alert error" role="alert" hidden></p>
-  <dl class="metadata"><div><dt>음성 길이</dt><dd id="job-duration">—</dd></div><div><dt>접수 일시 (KST)</dt><dd id="job-created">—</dd></div><div class="job-id"><dt>작업 ID</dt><dd>{{ job_id }}</dd></div></dl>
-  <p id="job-llm-usage" class="muted small" hidden></p>
-  <p class="muted small">이 작업 LLM: <span id="job-llm-mode">확인 중…</span></p>
-  <p class="muted small">이 작업 STT: <span id="job-stt-mode">확인 중…</span></p>
   <p id="job-lineage" class="muted small" hidden>실패 지점부터 이어 처리하는 작업입니다. <a id="job-parent">이전 작업</a> <a id="job-root" hidden>최초 작업</a></p>
 </section>
 <section id="job-processing" class="panel processing-panel" aria-live="polite"><h2 id="processing-title">작업을 확인하고 있습니다</h2><p id="processing-description" class="muted">저장된 처리 상태를 불러옵니다.</p><progress id="processing-progress" max="100" aria-label="전사 처리 진행"></progress></section>
 <p id="job-cancelled" class="panel cancellation-note" role="status" hidden>대기 작업을 취소했습니다. 전사는 실행하지 않았으며 접수 정보와 원본 파일은 보존합니다.</p>
 <p id="job-failure" class="alert error" role="alert" hidden></p>
-<p id="job-partial" class="alert warning" hidden>일부 구간의 재전사에 실패해 해당 구간의 로컬 원문을 유지했습니다. 구간 상세에서 확인할 수 있습니다.</p>
+<p id="job-partial" class="alert warning" hidden><span id="job-partial-text"></span> <button type="button" id="review-warning" class="button quiet small" hidden>해당 구간 보기</button></p>
 <div id="job-result" hidden>
   <section class="panel transcript-panel" aria-labelledby="transcript-heading">
-    <div class="panel-heading"><h2 id="transcript-heading">최종 전사문</h2><div class="transcript-actions"><span class="mock-tag" id="result-mode-tag">확인 중</span><button id="download-txt" class="button primary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>TXT 저장</button><button id="copy-transcript" class="button secondary small" type="button" disabled>전사문 복사</button></div></div>
+    <div class="panel-heading"><h2 id="transcript-heading">최종 전사문</h2><div class="transcript-actions"><span class="mock-tag" id="result-mode-tag">확인 중</span><button id="open-review" type="button" class="button quiet small" aria-controls="job-review" hidden>검수하기</button><button id="download-txt" class="button primary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>TXT 저장</button><button id="copy-transcript" class="button secondary small" type="button" disabled>전사문 복사</button></div></div>
     <p id="transcript-error" class="alert error" role="alert" hidden></p>
     <button id="retry-transcript" type="button" class="button secondary small" hidden>전사문 다시 조회</button>
     <pre id="transcript-text" class="transcript" tabindex="0" hidden></pre>
-    <p id="v2-summary" class="result-note muted small" hidden></p>
-    <p id="result-note" class="result-note muted small"></p>
+    <p id="transcript-notice" class="result-note muted small" hidden></p>
     <p id="copy-transcript-status" class="result-note small" role="status" hidden></p>
   </section>
   <p id="segments-error" class="alert error" role="alert" hidden></p>
   <button id="retry-segments" type="button" class="button secondary small" hidden>구간 다시 조회</button>
-  <details class="panel segments-panel"><summary>구간 상세 <span id="segment-count" class="muted small"></span></summary><ol id="segments-list" class="segments-list"></ol></details>
-  <section id="job-quality" class="panel quality-panel" aria-labelledby="quality-heading" hidden>
-    <div class="panel-heading"><h2 id="quality-heading">품질 지표</h2></div>
-    <p id="quality-note" class="muted small">미측정</p>
-    <dl id="quality-values" class="quality-values" hidden></dl>
-  </section>
-  <dl class="metrics"><div><dt>재전사 반영 비율</dt><dd id="job-ratio">—</dd></div><div><dt>재전사 시도 비율</dt><dd id="job-attempt-ratio">—</dd><dt class="small muted">실패·미확정</dt><dd class="metric-note" id="job-failed-count">—</dd></div><div><dt>예상 비용</dt><dd id="job-cost">미설정</dd></div><div><dt>예상 과금 음성</dt><dd id="job-billing">—</dd></div></dl>
+  <details id="job-review" class="panel segments-panel"><summary>구간 검수 <span id="segment-count" class="muted small"></span><span id="review-brief" class="muted small"></span></summary>
+    <section id="audio-timeline" class="audio-timeline" aria-labelledby="timeline-heading" hidden>
+      <div class="timeline-heading"><h3 id="timeline-heading">오디오 타임라인</h3><span class="timeline-duration">전체 길이 <strong id="timeline-length"></strong></span></div>
+      <div class="timeline-plot">
+      <div class="timeline-ruler" id="timeline-ruler" aria-hidden="true"></div>
+      <div class="timeline-row"><span>음성·전사</span><div id="timeline-audio" class="timeline-track"><div id="timeline-vad" aria-hidden="true"></div><div id="timeline-local"></div></div></div>
+      <div class="timeline-row"><span>검수 위치</span><div id="timeline-review" class="timeline-track"></div></div>
+      </div>
+      <div class="timeline-legend small muted"><span class="key-local">전사 구간</span><span id="vad-key" class="key-vad" hidden>음성 감지</span><span id="quiet-key" class="key-quiet" hidden>음성 미감지</span><span class="key-risk">LLM 의심</span><span class="key-applied">CLOVA 반영</span><span class="key-failed">실패·미확정</span></div>
+      <p id="timeline-info" class="muted small" role="status"></p>
+      <button id="retry-vad" class="button quiet small" type="button" hidden>음성 감지 범위 다시 조회</button>
+    </section>
+    <div class="local-audio" id="local-audio">
+      <button type="button" id="connect-audio" class="button secondary small">원본 파일 연결</button>
+      <input id="review-audio-file" type="file" accept="audio/*,.wav,.flac,.mp3,.aac,.m4a" hidden>
+      <span id="audio-filename" class="small muted"></span>
+      <span id="audio-controls" hidden><label><input type="checkbox" id="repeat-segment">구간 반복</label></span>
+      <span id="audio-play-status" class="small muted" role="status"></span>
+      <span id="audio-file-warning" class="small" role="status"></span>
+    </div>
+    <label id="review-mode-label" hidden>보기 <select id="review-mode"><option value="final">구간 상세</option><option value="highlight">변경·의심 강조</option><option value="compare">로컬 vs 최종 비교</option></select></label>
+    <div id="review-filters" role="group" aria-label="구간 필터" hidden>
+      {% for key, label in [('local','전체'), ('changed','문장 변경'), ('replaced','CLOVA 반영'), ('suspect','LLM 의심'), ('failed','실패·미확정')] %}
+      <button {% if key == 'local' %}id="show-all-segments"{% endif %} type="button" data-filter="{{ key }}" aria-controls="segments-list"><span>{{ label }}</span> <strong></strong></button>
+      {% endfor %}
+    </div>
+    <p id="review-legend" class="muted small" hidden>파란색은 문장 변경, 점선 밑줄은 LLM 의심 위치입니다. 표현을 선택하면 원문과 판별 근거를 확인할 수 있습니다.</p>
+    <ol id="segments-list" class="segments-list"></ol>
+  </details>
+
 </div>
 <section id="job-resume" class="panel resume-panel" aria-labelledby="resume-heading" hidden>
   <h2 id="resume-heading">실패 지점부터 이어 처리</h2>
@@ -54,11 +73,41 @@
   <div class="resume-actions"><button id="submit-resume" class="button primary small" type="button" hidden>새 작업으로 재개</button><button id="reset-resume" class="button quiet small" type="button" hidden>요청 기록을 지우고 계획 다시 확인</button></div>
 </section>
 <details class="panel timings-panel" aria-labelledby="timings-heading">
-  <summary id="timings-heading">단계별 소요 시간</summary>
+  <summary id="timings-heading">처리 기록</summary>
+  <dl class="record-meta metadata"><div><dt>로컬 STT</dt><dd id="job-stt-mode">확인 중…</dd></div><div><dt>LLM</dt><dd id="job-llm-mode">확인 중…</dd></div><div class="job-id"><dt>작업 ID</dt><dd>{{ job_id }}</dd></div></dl>
+  <p id="job-llm-usage" class="muted small" hidden></p>
+  <div id="job-record-results" hidden>
+    <button id="open-comparison" type="button" class="button secondary small">비용·품질 비교</button>
+    <p id="result-note" class="muted small"></p>
+    <section id="hybrid-summary" class="hybrid-summary" aria-labelledby="hybrid-heading" hidden>
+      <h2 id="hybrid-heading">하이브리드 처리 요약</h2>
+      <div class="hybrid-steps">
+        {% for key, label in [('local', '로컬 전사'), ('selected', 'CLOVA 선택'), ('attempted', '전송 시도'), ('replaced', '최종 반영')] %}
+        <button type="button" data-summary-key="{{ key }}" aria-controls="segments-list"><span>{{ label }}</span><strong></strong></button>
+        {% endfor %}
+      </div>
+      <div class="hybrid-indicators">
+        <button type="button" data-summary-key="suspect" aria-controls="segments-list"><span>LLM 의심</span> <strong></strong></button>
+        <span><label for="hybrid-meter">전송 시도 음성 비율</label> <strong id="hybrid-coverage"></strong></span>
+        <meter id="hybrid-meter" min="0" max="1" value="0" hidden></meter>
+        <span id="hybrid-new-attempts" hidden></span>
+      </div>
+    </section>
+      <p id="v2-summary" class="muted small" hidden></p>
+    <section id="job-quality" class="quality-panel" aria-labelledby="quality-heading" hidden>
+      <div class="panel-heading"><h2 id="quality-heading">품질 지표</h2></div>
+      <p id="quality-note" class="muted small">미측정</p>
+      <dl id="quality-values" class="quality-values" hidden></dl>
+    </section>
+    <dl class="metrics"><div><dt>재전사 반영 비율</dt><dd id="job-ratio">—</dd></div><div><dt>재전사 시도 비율</dt><dd id="job-attempt-ratio">—</dd><dt class="small muted">실패·미확정</dt><dd class="metric-note" id="job-failed-count">—</dd></div><div><dt>예상 비용</dt><dd id="job-cost">미설정</dd></div><div><dt>예상 과금 음성</dt><dd id="job-billing">—</dd></div></dl>
+  </div>
+  <h2>단계별 소요 시간</h2>
   <button id="download-timings" type="button" class="button secondary small" disabled>시간 기록 저장</button>
   <dl class="metrics"><div><dt>대기</dt><dd id="timing-queue">—</dd></div><div><dt>워커 처리</dt><dd id="timing-worker">—</dd></div><div><dt>작업 등록 후 총 경과</dt><dd id="timing-total">—</dd></div></dl>
   <p id="timings-note" class="muted small">시간 기록을 확인하고 있습니다.</p>
   <div id="timings-table" class="table-scroll" hidden><table><caption class="sr-only">단계별 시작·종료 시각과 소요 시간</caption><thead><tr><th scope="col">단계</th><th scope="col">상태</th><th scope="col">시작 (KST)</th><th scope="col">종료 (KST)</th><th scope="col">소요 시간</th></tr></thead><tbody id="timings-body"></tbody></table></div>
   <p class="muted fine">로컬 전사에는 실행체 시작·모델 로딩, LLM에는 인증·통신이 포함됩니다. 파일 업로드와 접수 시 초기 검사는 총 경과에서 제외됩니다.</p>
 </details>
+</div>
+{% include "comparison-view.html" %}
 {% endblock %}

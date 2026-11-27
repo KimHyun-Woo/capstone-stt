@@ -1,5 +1,10 @@
 import { $, api, json, poll, message, badge, duration, llmLabel, localSttLabel, timestamp, timecode, percent, retranscriptionApplied, cost, workerAvailable, showMode } from "./common.js";
 import { initResume } from "./resume.js";
+import { initHybridSummary } from "./hybrid-summary.js";
+import { initComparison } from "./comparison.js";
+import { initLocalAudio } from "./local-audio.js";
+import { initTimeline } from "./timeline.js";
+import { initTranscriptReview } from "./transcript-review.js";
 
 const exclusionLabels = {
   offset_not_integer: "위치 값이 정수가 아님",
@@ -92,10 +97,23 @@ function renderQuality(report) {
 
 export function initJob() {
   const id = document.body.dataset.jobId, path = `/v1/jobs/${encodeURIComponent(id)}`;
-  document.querySelector(".back-link").href = "/" + location.search;
+  const back = document.querySelector(".back-link"), query = new URLSearchParams(location.search);
+  if (query.get("from") === "library") {
+    query.delete("from"); query.set("locate", id);
+    back.href = "/library?" + query;
+    back.textContent = "← 전사 보관함으로";
+  } else if (query.get("from") === "recent") {
+    query.delete("from"); query.set("locate", id);
+    back.href = "/?" + query;
+  } else back.href = "/" + location.search;
   const resumer = initResume(id);
+  const showHybridSummary = initHybridSummary();
+  const review = initTranscriptReview();
+  const timeline = initTimeline(path);
   let currentJob, resultReady = false, downloading = false, timingRetries = 0, cancelling = false;
   let refreshResults = true, segmentNote = "", segmentWarning = "", suppressResume = null;
+  const updateAudio = initLocalAudio(() => currentJob);
+  const bindComparison = initComparison(path, () => currentJob);
   function elapsed(ms) {
     if (ms == null) return "미확인";
     if (ms < 1000) return `${ms.toLocaleString("ko-KR", { maximumFractionDigits: 3 })} ms`;
@@ -144,12 +162,13 @@ export function initJob() {
     const awaitingLocalResult = job.pipeline_mode === "local" && job.outcome === "partial_success" && !warning;
     resumer.update(job, suppressResume ?? awaitingLocalResult);
     $("job-partial").hidden = !segmentWarning && (job.outcome !== "partial_success" || awaitingLocalResult);
-    $("job-partial").textContent = segmentWarning || (warning
+    $("job-partial-text").textContent = segmentWarning || (warning
       ? `LLM 판별에 실패해 로컬 전사문을 유지했습니다. 외부 재전사는 수행하지 않았습니다. ${warning.error.message}`
       : "일부 구간의 재전사에 실패해 해당 구간의 로컬 원문을 유지했습니다. 구간 상세에서 확인할 수 있습니다.");
   }
   function renderJob(job) {
     currentJob = job;
+    $("job-record-results").hidden = job.status !== "completed" || !["success","partial_success"].includes(job.outcome);
     renderPartial(job);
     renderTimings(job);
     showMode(job);
@@ -206,8 +225,13 @@ export function initJob() {
     const sources = { local: ["로컬", ""], retranscribed: ["재전사", "working"], retranscription_failed: ["재전사 실패 · 원문 유지", "partial"] };
     for (const segment of segments) {
       const item = document.createElement("li"); item.className = "segment";
+      item.dataset.segmentId = segment.segment_id;
+      item.tabIndex = -1;
       const header = document.createElement("div"); header.className = "segment-header";
-      const time = document.createElement("span"); time.className = "segment-time";
+      const time = document.createElement("button"); time.type = "button"; time.className = "segment-time";
+      time.dataset.startMs = segment.start_ms;
+      time.dataset.endMs = segment.end_ms;
+      time.setAttribute("aria-pressed", "false");
       time.textContent = `${timecode(segment.start_ms, showHours)} – ${timecode(segment.end_ms, showHours)}`;
       const window = clovaWindows.get(segment.segment_id);
       const source = document.createElement("span");
@@ -219,6 +243,8 @@ export function initJob() {
       item.append(header);
       const spans = segment.llm_assessment?.spans || [];
       const original = Array.from(segment.local_text);
+      const body = document.createElement("div");
+      body.className = "segment-body"; item.append(body);
       if (window?.state === "replaced" || segment.text !== segment.local_text) {
         const comparison = document.createElement("div"); comparison.className = "segment-comparison";
         const final = document.createElement("p"); final.textContent = segment.text;
@@ -226,9 +252,9 @@ export function initJob() {
           comparisonColumn(currentJob.pipeline_mode === "local" ? "Whisper 원문" : "로컬 원문", highlightOriginal(original, spans)),
           comparisonColumn("최종문", final),
         );
-        item.append(comparison);
+        body.append(comparison);
       } else {
-        item.append(highlightOriginal(original, spans));
+        body.append(highlightOriginal(original, spans));
       }
       if (segment.llm_assessment) {
         const details = document.createElement("details"), summary = document.createElement("summary");
@@ -276,6 +302,7 @@ export function initJob() {
       fragment.append(item);
     }
     $("segments-list").replaceChildren(fragment);
+    updateAudio();
     $("segment-count").textContent = `${segments.length}개`;
   }
   function showTranscriptNote() {
@@ -283,6 +310,7 @@ export function initJob() {
     $("result-note").textContent = !$("transcript-text").textContent
       ? "전사 결과가 없습니다. 빈 결과만으로 음성 유무나 처리 중 제외된 구간을 판단할 수 없습니다."
       : segmentNote;
+    message("transcript-notice", !$("transcript-text").textContent || currentJob.pipeline_mode === "mock" ? $("result-note").textContent : "");
   }
   function renderTranscript(transcript) {
     $("transcript-text").textContent = transcript.text;
@@ -331,6 +359,10 @@ export function initJob() {
       (collection.quality?.segment_metrics || []).map(({ segment_id, metrics }) => [segment_id, metrics]),
     );
     renderSegments(collection.segments, exclusions, clovaWindows, qualityBySegment);
+    const navigate = showHybridSummary(job, collection);
+    bindComparison(navigate);
+    timeline.load(job, collection, clovaWindows, navigate);
+    review.load(collection.segments);
   }
   function resultReader(resource, label, render) {
     const retry = $(`retry-${resource}`);

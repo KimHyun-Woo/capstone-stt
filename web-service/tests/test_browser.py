@@ -595,8 +595,34 @@ def test_browser_pagination_keeps_current_page_after_read_failure(web):
     expect(query).to_have_value(".wav")
     expect(page.locator("#jobs-status-filter")).to_have_value("success")
     assert page.url == saved_url
+    expect(page.locator(".filename-link")).to_be_focused()
     page.reload()
     expect(page.locator("#page-label")).to_have_text("2 페이지")
+    page.locator("#previous-page").click()
+    expect(page.locator(".filename-link")).to_have_count(20)
+    last = page.locator(".filename-link").last
+    name = last.text_content()
+    last.click()
+    seed(data, filename="신규 회의.wav")
+    page.go_back()
+    expect(page.locator("#page-label")).to_have_text("2 페이지")
+    restored = page.get_by_role("link", name=name, exact=True)
+    expect(restored).to_be_focused()
+    expect(restored).to_be_in_viewport()
+    expect(query).to_have_value(".wav")
+    expect(page.locator("#jobs-status-filter")).to_have_value("success")
+    # Background refresh must not take focus again.
+    query.focus()
+    page.locator("#refresh-jobs").evaluate("button => button.click()")
+    expect(query).to_be_focused()
+    pending = api.post("/v1/jobs", files={"file": ("상태 변경.wav", wave_bytes())}).json()["job_id"]
+    page.locator("#jobs-status-filter").select_option("queued")
+    page.get_by_role("link", name="상태 변경.wav", exact=True).click()
+    assert api.post(f"/v1/jobs/{pending}/cancel").is_success
+    page.locator(".back-link").click()
+    expect(page.locator("#jobs-heading")).to_be_focused()
+    expect(page.locator("#jobs-status-filter")).to_have_value("queued")
+    expect(page.locator("#jobs-empty-title")).to_have_text("조건에 맞는 작업이 없습니다.")
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
