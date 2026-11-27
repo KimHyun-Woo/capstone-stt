@@ -2,7 +2,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .clova import CLOVA_UNIT_MS, ClovaTarget, ClovaWindow
+from .clova import CLOVA_UNIT_MS, ClovaTarget, ClovaWindow, clova_target_range
 from .models import ErrorInfo, estimated_budget_units
 from .results import PipelineResult, ResidentProvenance
 from .selection import SelectionConfig, WordScore, select_segments
@@ -46,7 +46,17 @@ def choose_targets(baseline: PipelineResult, units: int) -> list[ClovaTarget]:
         str(segment.segment_id): [WordScore(word.text, word.nll) for word in segment.words]
         for segment in transcript.segments
     }
-    eligible = [s for s in baseline.segments if s.end_ms - s.start_ms <= CLOVA_UNIT_MS]
+    raw_by_id = {str(segment.segment_id): segment for segment in transcript.segments}
+    eligible = []
+    for segment in baseline.segments:
+        raw = raw_by_id.get(segment.segment_id)
+        raw_start = raw.words[0].start_sec if raw and raw.words else None
+        raw_end = raw.words[-1].end_sec if raw and raw.words else None
+        bounds = clova_target_range(segment.start_ms, segment.end_ms, raw_start, raw_end)
+        if bounds is not None:
+            eligible.append(
+                segment.model_copy(update={"start_ms": bounds[0], "end_ms": bounds[1]})
+            )
     policy = SelectionConfig(scorer="nll_word_llm" if baseline.llm else "nll_word")
     return [
         ClovaTarget(

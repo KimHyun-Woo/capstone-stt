@@ -8,9 +8,37 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .models import ErrorInfo
 
 CLOVA_UNIT_MS = 15_000
+CLOVA_RAW_DURATION_TOLERANCE_SEC = 1e-6
 ClovaWindowState = Literal[
     "replaced", "empty", "failed", "mapping_failed", "not_sent", "unconfirmed"
 ]
+
+
+def clova_target_range(
+    start_ms: int,
+    end_ms: int,
+    raw_start_sec: float | None = None,
+    raw_end_sec: float | None = None,
+) -> tuple[int, int] | None:
+    """Return the single-unit (<=15s) CLOVA clip bounds for a segment, or None if too long.
+
+    V2 outward-rounds sample-precise word timestamps (floor start, ceil end), which turns
+    an exact 15.0s window with sub-millisecond offset into 15,001ms. Trim that 1ms rounding
+    overshoot back inside [start_ms, end_ms] so the sent clip stays within one 15s unit.
+    """
+    if 0 < end_ms - start_ms <= CLOVA_UNIT_MS:
+        return start_ms, end_ms
+    if (
+        end_ms - start_ms == CLOVA_UNIT_MS + 1
+        and raw_start_sec is not None
+        and raw_end_sec is not None
+        and 0 < raw_end_sec - raw_start_sec <= CLOVA_UNIT_MS / 1000 + CLOVA_RAW_DURATION_TOLERANCE_SEC
+    ):
+        start = max(start_ms, min(round(raw_start_sec * 1000), end_ms - 1))
+        end = min(end_ms, start + CLOVA_UNIT_MS)
+        if 0 < end - start <= CLOVA_UNIT_MS:
+            return start, end
+    return None
 
 
 class ClovaTarget(BaseModel):

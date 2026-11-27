@@ -438,3 +438,167 @@ def test_timeout_kills_worker_descendants(tmp_path):
         assert win32event.WaitForSingleObject(handle, 3000) == win32event.WAIT_OBJECT_0
     finally:
         handle.Close()
+
+
+def test_clova_target_range_trims_v2_15s_outward_rounding_only():
+    from stt_service.domain.clova import clova_target_range
+
+    # Exact 15.0s with sub-ms offset outward-rounded to 15,001ms trims back to 15,000ms.
+    assert clova_target_range(33, 15034, 0.0334375, 15.0334375) == (33, 15033)
+    assert clova_target_range(33, 15034, 0.0336, 15.0336) == (34, 15034)
+    # Float64 drift on 30.0334375 - 15.0334375 (= 15.000000000000002) still fits one 15s unit.
+    assert clova_target_range(15033, 30034, 15.0334375, 30.0334375) == (15033, 30033)
+    # Segments that are genuinely longer than 15.0s or lack raw v2 bounds stay ineligible.
+    assert clova_target_range(33, 15034, 0.0334375, 15.035) is None
+    assert clova_target_range(33, 15034) is None
+    assert clova_target_range(33, 15035, 0.0334375, 15.0334375) is None
+    assert clova_target_range(30033, 38894, 30.0334375, 38.8934375) == (30033, 38894)
+
+
+def test_v2_exact_15s_segments_are_eligible_for_clova_selection_and_validation():
+    from uuid import uuid4
+
+    from stt_service.adapters.engines.clova_web import ClovaStage
+    from stt_service.domain.clova import ClovaAttempt, ClovaRun, ClovaWindow
+    from stt_service.domain.clova_plan import ClovaPlan, choose_targets
+    from stt_service.domain.llm import RiskAssessment, RiskRun, RiskSpan
+    from stt_service.domain.results import (
+        V2_RESULT_VERSION,
+        Cost,
+        LocalProvenance,
+        Metrics,
+        PipelineResult,
+        Segment,
+    )
+
+    v2 = V2Document.model_validate(
+        {
+            "vad_regions": [{"start_sec": 0.0334375, "end_sec": 38.8934375}],
+            "segments": [
+                {
+                    "segment_id": 1,
+                    "tokens": [{"token_id": 1, "nll": 0.12}],
+                    "words": [
+                        {
+                            "start_sec": 0.0334375,
+                            "end_sec": 15.0334375,
+                            "text": "위험한구간",
+                            "token_indices": [0],
+                            "nll": 0.12,
+                        }
+                    ],
+                },
+                {
+                    "segment_id": 2,
+                    "tokens": [{"token_id": 2, "nll": 0.11}],
+                    "words": [
+                        {
+                            "start_sec": 15.0334375,
+                            "end_sec": 30.0334375,
+                            "text": "두번째구간",
+                            "token_indices": [0],
+                            "nll": 0.11,
+                        }
+                    ],
+                },
+                {
+                    "segment_id": 3,
+                    "tokens": [{"token_id": 3, "nll": 0.02}],
+                    "words": [
+                        {
+                            "start_sec": 30.0334375,
+                            "end_sec": 38.8934375,
+                            "text": "정상구간",
+                            "token_indices": [0],
+                            "nll": 0.02,
+                        }
+                    ],
+                },
+            ],
+        }
+    )
+    duration_ms = 38_911
+    segments = [Segment.model_validate(s) for s in v2.web_segments(duration_ms)]
+    assert (segments[0].end_ms - segments[0].start_ms) == 15_001
+    assert (segments[1].end_ms - segments[1].start_ms) == 15_001
+    segments[0] = segments[0].model_copy(
+        update={
+            "llm_assessment": RiskAssessment(
+                segment_id="1",
+                spans=[RiskSpan(start_char=0, end_char=3, risk_score=0.9, reasons=["asr_error"])],
+            )
+        }
+    )
+    segments[1] = segments[1].model_copy(
+        update={"llm_assessment": RiskAssessment(segment_id="2", spans=[])}
+    )
+    segments[2] = segments[2].model_copy(
+        update={"llm_assessment": RiskAssessment(segment_id="3", spans=[])}
+    )
+    baseline = PipelineResult(
+        schema_version=V2_RESULT_VERSION,
+        job_id=uuid4(),
+        pipeline_mode="local",
+        outcome="success",
+        producer="v2-local-pipeline-v1",
+        settings_revision=1,
+        duration_ms=duration_ms,
+        text="\n".join(s.text for s in segments),
+        segments=segments,
+        windows=[],
+        metrics=Metrics(retranscription_ratio=0, successful_retranscription_ratio=0),
+        cost=Cost(kind="unavailable", estimated_billable_seconds=0, actual_external_request_count=0),
+        local_engine=LocalProvenance(
+            request_id=uuid4(),
+            model_version="whisper-v2-test",
+            config_version="v2-test",
+            engine_revision="a" * 64,
+            source_duration_ms=duration_ms,
+            normalized_duration_ms=duration_ms,
+            package_version="0.1.0",
+            code_revision="b" * 40,
+            assets_revision="c" * 64,
+        ),
+        transcription_v2=v2,
+        llm=RiskRun(
+            provider="ollama",
+            model="test-llm",
+            profile_revision="d" * 64,
+            prompt_version="risk-spans-v1",
+            request_count=1,
+        ),
+    )
+
+    targets = choose_targets(baseline, 1)
+    assert len(targets) == 1
+    assert (targets[0].segment_id, targets[0].start_ms, targets[0].end_ms) == ("1", 33, 15033)
+    conn_id = uuid4()
+    ClovaPlan(baseline=baseline, connection_version=conn_id, allowed_units=1, targets=targets)
+
+    run = ClovaRun(
+        connection_version=conn_id,
+        allowed_units=1,
+        windows=[
+            ClovaWindow(
+                target=targets[0],
+                state="replaced",
+                attempt=ClovaAttempt(target=targets[0], audio_sha256="e" * 64),
+                http_status=200,
+                retranscribed_text="교정된구간",
+            )
+        ],
+    )
+    merged = ClovaStage._merge(baseline, run)
+    assert merged.segments[0].text == "교정된구간"
+    assert (merged.segments[0].start_ms, merged.segments[0].end_ms) == (33, 15034)
+    assert (merged.clova.windows[0].target.start_ms, merged.clova.windows[0].target.end_ms) == (
+        33,
+        15033,
+    )
+
+    # Tampered target range (off by 1ms from deterministic clova_target_range) is still rejected.
+    bad = merged.model_dump(mode="json")
+    bad["clova"]["windows"][0]["target"]["end_ms"] = 15032
+    bad["clova"]["windows"][0]["attempt"]["target"]["end_ms"] = 15032
+    with pytest.raises(ValidationError):
+        PipelineResult.model_validate(bad)

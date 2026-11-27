@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .clova import CLOVA_UNIT_MS, ClovaRun
+from .clova import CLOVA_UNIT_MS, ClovaRun, clova_target_range
 from .llm import ExternalLlmUsage, RiskAssessment, RiskRun
 from .models import ErrorInfo, ExecutionSettings, estimated_budget_units, mock_allowed_units
 from .quality import QualityReport
@@ -405,6 +405,11 @@ class PipelineResult(BaseModel):
         )
         if self.metrics != expected_metrics:
             raise ValueError("Local-only metrics mismatch")
+        raw_by_id = (
+            {str(item.segment_id): item for item in self.transcription_v2.segments}
+            if self.transcription_v2 is not None
+            else {}
+        )
         seen, previous_start = set(), -1
         for segment in self.segments:
             if (
@@ -424,11 +429,19 @@ class PipelineResult(BaseModel):
             if segment.original_text != segment.local_text or (not v2 and segment.review is None):
                 raise ValueError("Local baseline was modified")
             window = keep_local.get(segment.segment_id)
-            if window and (window.target.start_ms, window.target.end_ms) != (
-                segment.start_ms,
-                segment.end_ms,
-            ):
-                raise ValueError("CLOVA target differs from local time range")
+            if window:
+                raw = raw_by_id.get(segment.segment_id)
+                expected_bounds = clova_target_range(
+                    segment.start_ms,
+                    segment.end_ms,
+                    raw.words[0].start_sec if raw and raw.words else None,
+                    raw.words[-1].end_sec if raw and raw.words else None,
+                )
+                if (
+                    expected_bounds is None
+                    or (window.target.start_ms, window.target.end_ms) != expected_bounds
+                ):
+                    raise ValueError("CLOVA target differs from local time range")
             if window and window.state == "replaced":
                 if (segment.source, segment.text, segment.retranscribed_text, segment.error) != (
                     "retranscribed",
