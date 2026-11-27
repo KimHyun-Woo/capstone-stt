@@ -524,24 +524,51 @@ td {
   vertical-align: middle
 }
 
+.jobs-panel {
+  --jobs-gutter: 24px
+}
+
+.jobs-panel .panel-heading,.jobs-panel .pagination {
+  padding-inline: var(--jobs-gutter)
+}
+
+.jobs-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px
+}
+
 .jobs-panel table {
   min-width: 690px
 }
 
-.jobs-panel th,.jobs-panel td,.timings-panel th,.timings-panel td {
+.timings-panel th,.timings-panel td {
   padding: 12px 14px
 }
 
+.jobs-panel th,.jobs-panel td {
+  padding: 16px 12px
+}
+
+.jobs-panel :is(th,td):first-child {
+  padding-inline-start: var(--jobs-gutter)
+}
+
+.jobs-panel :is(th,td):last-child {
+  padding-inline-end: var(--jobs-gutter)
+}
+
 .jobs-panel th:first-child {
-  width: 32%
+  width: 34%
 }
 
 .jobs-filters {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto auto auto;
   align-items: end;
   gap: 8px;
-  padding: 0 24px 12px
+  padding: 0 var(--jobs-gutter) 16px
 }
 
 .jobs-filters label {
@@ -549,11 +576,6 @@ td {
   gap: 4px;
   font-size: 13px;
   color: var(--muted)
-}
-
-.jobs-filters label:first-child {
-  flex: 1 1 220px;
-  min-width: 0
 }
 
 .jobs-filters input,.jobs-filters select {
@@ -567,7 +589,6 @@ td {
   padding: 6px 10px
 }
 
-.jobs-count { padding: 0 24px 12px }
 .job-engines { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px }
 .job-engine { padding: 2px 6px; border-radius: 4px; color: var(--muted); background: #f1f4f8; font-size: 11px }
 
@@ -782,7 +803,10 @@ dd {
   padding: 0 24px 24px;
   margin-bottom: 24px
 }
-.timings-panel>.panel-heading { padding: 24px 0 }
+.timings-panel:not([open]) { padding-bottom: 0 }
+.timings-panel>summary { cursor: pointer; padding: 20px 0; font-weight: 600 }
+.timings-panel>#download-timings { margin-bottom: 16px }
+.segments-panel { margin-bottom: 24px }
 .timings-panel .metrics { grid-template-columns: repeat(3,minmax(0,1fr)) }
 .timings-panel table { min-width: 620px }
 .timings-panel td:first-child { overflow-wrap: anywhere }
@@ -934,7 +958,7 @@ dd {
   margin-top: 0
 }
 
-input,select {
+input:where(:not([type="checkbox"], [type="radio"])),select {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -944,6 +968,16 @@ input,select {
   color: var(--text);
   background: #fff;
   font-size: 14px
+}
+
+input[type="checkbox"],input[type="radio"] {
+  --choice-size: 18px;
+  width: var(--choice-size);
+  height: var(--choice-size);
+  flex: none;
+  /* Center the control on the first line even when the label wraps. */
+  margin: calc((1lh - var(--choice-size)) / 2) 0 0;
+  padding: 0
 }
 
 input:disabled,select:disabled {
@@ -1194,6 +1228,11 @@ footer {
   .transcript {
     padding: 20px
   }
+  .transcript-panel>.panel-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px
+  }
   .result-note {
     padding: 0 20px 20px;
     font-size: 12px
@@ -1219,6 +1258,15 @@ footer {
   .not-found {
     padding: 32px 20px
   }
+  .jobs-panel {
+    --jobs-gutter: 16px
+  }
+  .jobs-filters {
+    grid-template-columns: minmax(0,1fr) auto auto
+  }
+  .jobs-filters label:first-child {
+    grid-column: 1 / -1
+  }
   .jobs-panel .panel-heading .small {
     font-size: 12px
   }
@@ -1243,8 +1291,16 @@ footer {
 .resume-panel h3 { margin-top: 20px; font-size: 14px }
 .resume-panel ul { padding-left: 20px }
 .resume-actions,.resume-consent { margin-top: 16px }
-.resume-consent { display: flex; align-items: flex-start; gap: 8px; font-size: 14px }
-.resume-consent input { width: 18px; height: 18px; flex: 0 0 18px; padding: 0; margin: 3px 0 }
+.resume-consent,.connection-check {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  align-content: center;
+  align-items: start;
+  column-gap: 8px;
+  min-height: 44px;
+  font-size: 14px;
+  cursor: pointer
+}
 
 .connections-panel { margin-top: 32px }
 .connections-panel>.inset { margin: 0 24px 16px }
@@ -1257,8 +1313,7 @@ footer {
 .connection-fields { border: 0; padding: 0; margin: 20px 0; display: grid; gap: 8px }
 .connection-fields>label { margin-top: 12px }
 .connection-numbers { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px }
-.connection-check { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; margin: 12px 0 }
-.connection-check input { width: 18px; height: 18px; flex: 0 0 18px; padding: 0; margin: 3px 0 }
+.connection-check { margin: 12px 0 }
 .connection-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 }
 .connection-probe { border-top: 1px solid var(--border); padding-top: 16px; margin-top: 16px }
 .connection-card select { min-width: 0; max-width: 100% }
@@ -1297,7 +1352,6 @@ html:has(.connection-guide[open]) { overflow: hidden; scrollbar-gutter: stable }
 .guide-choices { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin: 20px 0 }
 .guide-choice { display: flex; align-items: flex-start; gap: 12px; padding: 20px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer }
 .guide-choice:has(input:checked) { border-color: var(--primary); background: var(--blue-bg) }
-.guide-choice input { width: 18px; height: 18px; flex: 0 0 18px; margin-top: 5px; padding: 0 }
 .guide-choice strong,.guide-choice span span,.guide-choice small { display: block }
 .guide-choice span span { color: var(--primary); font-size: 14px; margin: 6px 0 }
 .guide-choice small { color: var(--muted); font-size: 13px }

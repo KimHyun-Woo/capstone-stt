@@ -33,6 +33,78 @@ def choose(page, api, files):
     page.locator("#audio-file").set_input_files(files)
 
 
+def test_reselect_requires_original_name_and_size(web):
+    page, api, _ = web
+    original = audio("A.wav", 0.1)
+    choose(page, api, [original])
+    page.reload()
+    row = page.locator(".upload-item")
+    for wrong in [audio("B.wav", 0.1), audio("A.wav", 0.2)]:
+        with page.expect_file_chooser() as picker:
+            row.get_by_role("button", name="같은 파일 다시 선택").click()
+        picker.value.set_files(wrong)
+        expect(row).to_have_attribute("data-status", "needs_file")
+        expect(page.locator("#upload-error")).to_contain_text("다른 파일")
+        expect(page.locator("#submit-upload")).to_be_disabled()
+    with page.expect_file_chooser() as picker:
+        row.get_by_role("button", name="같은 파일 다시 선택").click()
+    picker.value.set_files(original)
+    page.locator("#submit-upload").click()
+    page.wait_for_url("**/jobs/*")
+    assert api.get("/v1/jobs").json()["items"][0]["original_filename"] == "A.wav"
+
+
+def test_keyboard_remove_follows_remaining_files(web):
+    page, api, _ = web
+    choose(page, api, [audio(name, 0.1) for name in ["A.wav", "B.wav", "C.wav"]])
+    buttons = page.locator("#upload-items [data-action=remove]")
+    buttons.nth(1).press("Enter")
+    expect(buttons.nth(1)).to_be_focused()
+    expect(page.locator(".upload-item-name").nth(1)).to_have_text("2. C.wav")
+    page.keyboard.press("Enter")
+    expect(buttons.first).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#choose-file")).to_be_focused()
+
+
+def test_clova_consent_expires_with_list_but_survives_receipt_replay(web):
+    page, api, _ = web
+    settings = api.get("/v1/admin/settings").json()
+    settings.update(cloud_stt_provider="clova", budget_ratio=0.5)
+    page.route("**/v1/admin/settings", lambda route: route.fulfill(json=settings))
+    first, second = audio("A.wav", 0.1), audio("B.wav", 0.2)
+    choose(page, api, [first])
+    consent = page.locator("#confirm-clova-audio")
+    submit = page.locator("#submit-upload")
+    consent.check()
+    page.locator("#audio-file").set_input_files(second)
+    expect(consent).not_to_be_checked()
+    consent.check()
+    page.locator("#remove-file").click()
+    page.locator("#audio-file").set_input_files(second)
+    expect(submit).to_be_disabled()
+    consent.check()
+    attempts = []
+
+    def lose_receipt(route):
+        request = route.request
+        attempts.append((request.headers["idempotency-key"], request.post_data_buffer))
+        route.abort()
+
+    page.route("**/v1/jobs", lose_receipt)
+    submit.click()
+    expect(page.locator("[data-status=uncertain]")).to_be_visible()
+    page.reload()
+    expect(page.locator("[data-status=needs_file]")).to_be_visible()
+    page.locator("#audio-file").set_input_files(second)
+    expect(consent).not_to_be_checked()
+    submit.click()
+    expect(page.locator("[data-status=uncertain]")).to_be_visible()
+    assert len(attempts) == 2
+    assert attempts[0][0] == attempts[1][0]
+    assert all(b'name="confirm_clova_audio"\r\n\r\ntrue' in body for _, body in attempts)
+
+
 def test_multi_order_interleaving_and_per_file_settings(web):
     page, api, _ = web
     choose(page, api, [audio("Z.wav", 0.1), audio("A.wav", 0.2), audio("M.wav", 0.3)])
@@ -100,6 +172,33 @@ def test_multi_invalid_and_duplicate_do_not_block_other_files(web):
     page.locator("#submit-upload").click()
     expect(page.locator('.upload-item[data-status="accepted"]')).to_have_count(3)
     assert len(api.get("/v1/jobs").json()["items"]) == 3
+
+
+def test_restored_settings_revalidate_selected_files_and_flag_failed_receipts(web):
+    page, api, _ = web
+    page.route("**/v1/admin/settings", lambda route: route.abort())
+    page.goto(str(api.base_url))
+    expect(page.locator("#retry-upload-config")).to_be_visible()
+    page.locator("#audio-file").set_input_files(
+        [
+            audio("good.wav", 0.1),
+            dict(name="broken.wav", mimeType="audio/wav", buffer=b"synthetic invalid stream"),
+        ]
+    )
+    expect(page.locator("#submit-upload")).to_be_disabled()
+    page.unroute("**/v1/admin/settings")
+    page.locator("#retry-upload-config").click()
+    expect(page.locator("#submit-upload")).to_be_enabled()
+    page.locator("#submit-upload").click()
+    summary = page.locator("#upload-batch-summary")
+    expect(summary).to_contain_text("접수 완료 1개 · 개별 확인 1개")
+    row = page.locator(".upload-item").filter(has_text="broken.wav")
+    expect(row).to_contain_text("음성 검사 실패")
+    error_job = api.get("/v1/jobs", params={"q": "broken.wav"}).json()["items"][0]
+    assert error_job["outcome"] == "failure"
+    expect(row.locator("a")).to_have_attribute("href", "/jobs/" + error_job["job_id"])
+    page.reload()
+    expect(summary).to_contain_text("개별 확인 1개")
 
 
 def test_multi_capacity_pause_keeps_remaining_files_and_never_auto_posts(web):

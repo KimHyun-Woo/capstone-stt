@@ -3,13 +3,14 @@ import { $, json, message, bytes, durationLimit, llmLabel, localSttLabel, scaleB
 export function initUploads(onChange) {
   const storage = "capstone.stt.uploads.v2", legacy = "capstone.stt.pending-upload.v1";
   const validId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || "");
-  const statuses = new Set(["ready", "needs_file", "invalid", "sending", "accepted", "duplicate", "failed", "uncertain", "blocked"]);
+  const statuses = new Set(["ready", "needs_file", "validating", "invalid", "sending", "accepted", "inspection_failed", "duplicate", "failed", "uncertain", "blocked"]);
   let items = [], limits, queue, active = false, loading = false, stop = false, targetId = null, clovaRequired = false;
   try {
     const saved = JSON.parse(sessionStorage.getItem(storage));
     if (Array.isArray(saved)) items = saved.filter(x => validId(x.id) && validId(x.key) && typeof x.name === "string" && Number.isSafeInteger(x.size) && x.size >= 0 && ["reject", "create"].includes(x.policy) && statuses.has(x.status)).map(x => ({
       id: x.id, key: x.key, name: x.name, size: x.size, policy: x.policy,
-      status: ["ready", "sending", "blocked", "uncertain"].includes(x.status) ? "needs_file" : x.status,
+      status: ["ready", "validating", "sending", "blocked", "uncertain"].includes(x.status) ? "needs_file"
+        : x.status === "accepted" && x.error ? "inspection_failed" : x.status,
       attempted: !!x.attempted, jobId: validId(x.jobId) ? x.jobId : null, existingId: validId(x.existingId) ? x.existingId : null,
       clovaConsent: x.clovaConsent === true,
       mode: ["mock", "local"].includes(x.mode) ? x.mode : null, llm: ["none", "ollama", "vertex_gemini"].includes(x.llm) ? x.llm : null, error: typeof x.error === "string" ? x.error : "", file: null,
@@ -43,22 +44,29 @@ export function initUploads(onChange) {
     node.dataset.action = action; node.textContent = label; node.disabled = active;
     node.addEventListener("click", () => {
       if (active) return;
+      const index = items.indexOf(item);
+      if (action === "remove" || action === "rerun") $("confirm-clova-audio").checked = false;
       if (action === "remove") items = items.filter(x => x !== item);
       if (action === "reselect") { targetId = item.id; $("audio-file").multiple = false; $("audio-file").value = ""; $("audio-file").click(); return; }
       if (action === "retry") { item.status = item.file ? "ready" : "needs_file"; item.error = ""; }
-      if (action === "rerun") { item.key = crypto.randomUUID(); item.policy = "create"; item.attempted = false; item.existingId = null; item.error = ""; item.status = item.file ? "ready" : "needs_file"; }
+      if (action === "rerun") { item.key = crypto.randomUUID(); item.policy = "create"; item.attempted = false; item.clovaConsent = false; item.existingId = null; item.error = ""; item.status = item.file ? "ready" : "needs_file"; }
       persist(); render();
+      if (action === "remove") {
+        const remaining = $("upload-items").children;
+        const adjacent = remaining[index] || remaining[index - 1];
+        (adjacent?.querySelector('[data-action="remove"]') || $("choose-file")).focus();
+      }
     });
     row.append(node);
   }
   function render() {
-    const labels = { ready: "제출 준비", needs_file: "파일 다시 선택 필요", invalid: "선택 오류", sending: "파일 전송·접수 중", accepted: "접수 완료", duplicate: "기존 작업 있음", failed: "접수 실패", uncertain: "접수 여부 확인 필요", blocked: "접수 한도 대기" };
+    const labels = { ready: "제출 준비", needs_file: "파일 다시 선택 필요", validating: "업로드 설정 확인 대기", invalid: "선택 오류", sending: "파일 전송·접수 중", accepted: "접수 완료", inspection_failed: "접수됨 · 음성 검사 실패", duplicate: "기존 작업 있음", failed: "접수 실패", uncertain: "접수 여부 확인 필요", blocked: "접수 한도 대기" };
     const fragment = document.createDocumentFragment();
     items.forEach((item, index) => {
       const row = document.createElement("li"); row.className = "upload-item"; row.dataset.itemId = item.id; row.dataset.status = item.status;
       const heading = document.createElement("div"); heading.className = "upload-item-heading";
       const name = document.createElement("strong"); name.className = "upload-item-name"; name.textContent = `${index + 1}. ${item.name}`;
-      const state = document.createElement("span"); state.className = "badge"; state.textContent = labels[item.status]; heading.append(name, state); row.append(heading);
+      const state = document.createElement("span"); state.className = item.status === "inspection_failed" ? "badge failure" : "badge"; state.textContent = labels[item.status]; heading.append(name, state); row.append(heading);
       const meta = document.createElement("p"); meta.className = "muted small";
       meta.textContent = `${bytes(item.size)} · ${item.mode ? `${item.mode.toUpperCase()} · LLM ${item.llm ? llmLabel(item.llm) : "확인 필요"}` : "실행 모드는 접수 시 확정"}${item.policy === "create" ? " · 처음부터 새 전사" : ""}`; row.append(meta);
       if (item.error) { const error = document.createElement("p"); error.className = "small"; error.textContent = item.error; row.append(error); }
@@ -81,26 +89,40 @@ export function initUploads(onChange) {
     $("upload-clear").hidden = items.length === 0;
     const batchSize = items.length > 1 ? ` · 합계 ${bytes(items.reduce((sum, item) => sum + item.size, 0))}` : "";
     message("upload-batch-summary", items.length
-      ? `목록 ${items.length}개${batchSize} · 접수 완료 ${items.filter(x => x.status === "accepted").length}개 · 개별 확인 ${items.filter(x => ["invalid", "duplicate", "failed", "uncertain", "needs_file"].includes(x.status)).length}개`
+      ? `목록 ${items.length}개${batchSize} · 접수 완료 ${items.filter(x => x.status === "accepted").length}개 · 개별 확인 ${items.filter(x => ["invalid", "inspection_failed", "duplicate", "failed", "uncertain", "needs_file"].includes(x.status)).length}개`
       : "");
     controls();
   }
   function validate(file) {
-    if (!limits) return "업로드 설정을 먼저 확인해 주세요.";
     if (!limits.supported_extensions.includes("." + file.name.split(".").pop().toLowerCase())) return "지원하지 않는 파일 형식입니다.";
     if (!file.size) return "빈 파일은 제출할 수 없습니다.";
     if (file.size > limits.max_file_bytes) return `파일 크기는 ${bytes(limits.max_file_bytes)} 이하여야 합니다.`;
     return "";
   }
+  function validateItem(item) {
+    item.error = limits ? validate(item.file) : "";
+    item.status = !limits ? "validating" : item.error ? "invalid" : "ready";
+  }
   function choose(files) {
-    if (active) return;
-    for (const file of Array.from(files)) {
-      const item = (targetId ? items.find(x => x.id === targetId) : null) || items.find(x => !x.file && !["accepted", "duplicate", "invalid"].includes(x.status) && x.name === file.name && x.size === file.size);
-      const error = validate(file);
-      if (item) { item.file = file; item.status = error ? "invalid" : "ready"; item.error = error; }
-      else items.push({ id: crypto.randomUUID(), key: crypto.randomUUID(), name: file.name, size: file.size, policy: "reject", status: error ? "invalid" : "ready", attempted: false, file, error });
+    if (active || !files.length) return;
+    const target = items.find(item => item.id === targetId);
+    targetId = null;
+    if (target && (files.length !== 1 || target.name !== files[0].name || target.size !== files[0].size)) {
+      message("upload-error", "기존 파일과 이름 또는 크기가 다릅니다. 다른 파일은 ‘파일 선택’으로 새로 추가해 주세요.");
+      return;
     }
-    targetId = null; persist(); render();
+    message("upload-error");
+    $("confirm-clova-audio").checked = false;
+    for (const file of Array.from(files)) {
+      let item = target || items.find(x => !x.file && ["needs_file", "failed"].includes(x.status) && x.name === file.name && x.size === file.size);
+      if (!item) {
+        item = { id: crypto.randomUUID(), key: crypto.randomUUID(), name: file.name, size: file.size, policy: "reject", attempted: false };
+        items.push(item);
+      }
+      item.file = file;
+      validateItem(item);
+    }
+    persist(); render();
   }
   async function loadLimits() {
     if (loading) return;
@@ -115,7 +137,12 @@ export function initUploads(onChange) {
         : "CLOVA Speech 사용 안 함";
       $("upload-llm").textContent = `신규 작업 · ${localSttLabel(settings.local_stt_provider)} · LLM: ${llmLabel(settings.llm_provider)} · ${clova} · 파일별 접수 시 확정`;
       $("audio-file").accept = limits.supported_extensions.join(","); $("retry-upload-config").hidden = true;
-    } catch (error) { message("upload-error", error.message); $("retry-upload-config").hidden = false; }
+      message("upload-config-error");
+      if (items.some(item => item.status === "validating")) {
+        for (const item of items) if (item.status === "validating") validateItem(item);
+        persist(); render();
+      }
+    } catch (error) { limits = null; message("upload-config-error", error.message); $("retry-upload-config").hidden = false; }
     finally { loading = false; controls(); }
   }
   function send(item, progress) {
@@ -150,7 +177,7 @@ export function initUploads(onChange) {
         const progress = $("upload-items").querySelector('[data-status="sending"] progress');
         const { status, body } = await send(item, progress);
         if ([201, 202].includes(status) && validId(body?.job_id)) {
-          item.status = "accepted"; item.jobId = body.job_id; item.mode = body.pipeline_mode; item.error = body.error?.message || "";
+          item.status = status === 201 ? "inspection_failed" : "accepted"; item.jobId = body.job_id; item.mode = body.pipeline_mode; item.error = body.error?.message || "";
           try { const job = await json(`/v1/jobs/${item.jobId}`); item.llm = job.llm_provider; } catch { /* The status link remains usable. */ }
           persist(); onChange();
           if (single && !stop) { items = []; persist(); window.location.assign(`/jobs/${item.jobId}`); return; }
@@ -175,7 +202,13 @@ export function initUploads(onChange) {
   $("confirm-clova-audio").addEventListener("change", controls);
   $("choose-file").addEventListener("click", () => { targetId = null; $("audio-file").multiple = true; $("audio-file").value = ""; $("audio-file").click(); });
   $("audio-file").addEventListener("change", event => choose(event.target.files));
-  $("remove-file").addEventListener("click", () => { if (!active) { items = []; persist(); render(); } });
+  $("remove-file").addEventListener("click", () => {
+    if (active) return;
+    items = [];
+    $("confirm-clova-audio").checked = false;
+    persist(); render();
+    $("choose-file").focus();
+  });
   $("pause-uploads").addEventListener("click", () => { stop = true; message("upload-pause-note", "현재 접수를 마친 뒤 다음 파일부터 멈춥니다. 이미 접수된 작업은 계속 처리됩니다."); controls(); });
   $("retry-upload-config").addEventListener("click", loadLimits);
   for (const type of ["dragover", "dragenter", "dragleave", "drop"]) $("dropzone").addEventListener(type, event => {

@@ -32,14 +32,26 @@ export function initConnections() {
   function controls() {
     for (const prefix of prefixes) {
       const row = version(prefix), enabled = !!row && !row.revoked;
+      const matchesVersion = stored(prefix);
       $(`${prefix}-fields`).disabled = busy || !data;
       $(`${prefix}-save`).disabled = busy || !data || !data.secret_storage_available;
-      for (const action of ["check", "publish"]) $(`${prefix}-${action}`).disabled = busy || !enabled;
+      for (const action of ["check", "publish"]) $(`${prefix}-${action}`).disabled = busy || !matchesVersion;
       $(`${prefix}-disable`).disabled = busy || !selected(prefix);
       $(`${prefix}-version`).disabled = busy || !selected(prefix)?.versions.length;
-      $(`${prefix}-probe`).disabled = busy || !enabled || !$(`${prefix}-probe-export`).checked || !$(`${prefix}-probe-cost`).checked;
+      $(`${prefix}-probe`).disabled = busy || !matchesVersion || !$(`${prefix}-probe-export`).checked || !$(`${prefix}-probe-cost`).checked;
       $(`${prefix}-new-probe`).disabled = busy || !enabled;
       $(`${prefix}-revoke`).disabled = busy || !enabled || !$(`${prefix}-revoke-consent`).checked;
+      let target = "";
+      if (enabled) {
+        const config = row.config;
+        const scope = prefix === "vertex" ? "전사 텍스트" : "작업 음성";
+        const allowed = prefix === "vertex" ? config.allow_text_export : config.allow_job_audio_export;
+        const model = prefix === "vertex" ? config.model : "CLOVA Speech";
+        target = matchesVersion
+          ? `적용 대상 · ${row.version_id.slice(0, 8)} · ${model} · ${scope} 전송 ${allowed ? "허용" : "차단"}`
+          : "입력값이 등록한 버전과 다릅니다. ‘새 버전 등록’ 후 적용하세요.";
+      }
+      message(`${prefix}-apply-target`, target);
     }
     const keyMode = $("vertex-auth").value === "api_key";
     $("vertex-secret").disabled = busy || !keyMode;
@@ -137,6 +149,7 @@ export function initConnections() {
   }
   async function action(prefix, kind) {
     if (busy || !data || !csrf) return;
+    if (["publish", "check", "probe"].includes(kind) && !stored(prefix)) return;
     const connection = selected(prefix), row = version(prefix), base = `/${providers[prefix]}`;
     let path, payload, key;
     if (kind === "save") {

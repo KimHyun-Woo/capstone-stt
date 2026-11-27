@@ -68,6 +68,7 @@
     {% endif %}
       <label class="connection-check"><input id="{{ prefix }}-reuse" type="checkbox">표시 중인 버전의 인증을 재사용해 새 설정 버전 등록</label>
     </fieldset>
+    <p id="{{ prefix }}-apply-target" class="small" role="status" hidden></p>
     <div class="connection-actions"><button id="{{ prefix }}-save" data-connection-action="save" type="button" class="button secondary small">새 버전 등록</button><button id="{{ prefix }}-check" data-connection-action="check" type="button" class="button quiet small">설정 검사</button><button id="{{ prefix }}-publish" data-connection-action="publish" type="button" class="button primary small">연결 버전 적용</button><button id="{{ prefix }}-disable" data-connection-action="disable" type="button" class="button quiet small">연결 사용 중지</button></div>
     <details class="connection-probe"><summary>실제 호출 시험<span class="connection-maintenance">·인증 버전 폐기</span></summary>
       <p class="muted small">{% if prefix == 'vertex' %}연결 확인용 고정 합성 문장 1회·출력 최대 32토큰. 사용자 전사문은 보내지 않습니다.{% else %}1초 합성 무음 WAV로 인식 1회. 사용자 음성은 보내지 않습니다.{% endif %} 금액·크레딧 적용은 미확인이며 시험 성공이 현재 가용성·무료 사용을 보장하지 않습니다.</p>

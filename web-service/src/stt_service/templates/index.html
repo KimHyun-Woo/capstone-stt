@@ -13,6 +13,7 @@
       <p id="upload-limits" class="muted fine">업로드 제한 확인 중…</p>
     </div>
     <p id="upload-error" class="alert error" role="alert" hidden></p>
+    <p id="upload-config-error" class="alert error" role="alert" hidden></p>
     <div id="pending-upload" class="alert warning" hidden>
       <p>새로고침 후 음성 파일은 보관하지 않습니다. 같은 파일을 다시 선택하면 원래 요청 키로 확인·재전송합니다. 목록에서 기록을 지워도 이미 접수된 작업은 취소되지 않습니다.</p>
     </div>
@@ -32,7 +33,16 @@
   <p id="queue-error" class="alert error" role="alert" hidden></p>
 </section>
 <section class="panel jobs-panel" aria-labelledby="jobs-heading">
-  <div class="panel-heading"><div><h2 id="jobs-heading">최근 작업</h2><p class="muted small">처리 상태는 자동으로 갱신됩니다.</p></div><button id="refresh-jobs" class="button quiet small" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>새로고침</button></div>
+  <div class="panel-heading">
+    <div>
+      <div class="jobs-title">
+        <h2 id="jobs-heading">최근 작업</h2>
+        <span id="jobs-count" class="muted small" role="status" hidden></span>
+      </div>
+      <p class="muted small">처리 상태는 자동으로 갱신됩니다.</p>
+    </div>
+    <button id="refresh-jobs" class="button quiet small" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>새로고침</button>
+  </div>
   <form id="jobs-filters" class="jobs-filters" role="search" aria-label="최근 작업 검색">
     <label for="jobs-query">파일명 검색<input id="jobs-query" name="q" type="search" maxlength="255"></label>
     <label for="jobs-status-filter">상태<select id="jobs-status-filter" name="status">
@@ -42,7 +52,6 @@
     </select></label>
     <button class="button secondary small" type="submit">검색</button><button id="reset-jobs-filters" class="button quiet small" type="button">초기화</button>
   </form>
-  <p id="jobs-count" class="jobs-count muted small" role="status" hidden></p>
   <p id="jobs-error" class="alert error inset" role="alert" hidden></p>
   <p id="jobs-action-error" class="alert error inset" role="alert" hidden></p>
   <p id="jobs-loading" class="empty-state">작업을 불러오는 중입니다…</p>

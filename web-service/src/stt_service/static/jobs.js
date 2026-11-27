@@ -15,7 +15,23 @@ function engineBadges(job) {
 
 export function initJobs() {
   const pageSize = 20;
-  let requested = { page: 0, query: "", status: "" }, displayed = requested, lastPage = 0;
+  function viewFromUrl() {
+    const params = new URLSearchParams(location.search);
+    const page = Number(params.get("page"));
+    const query = (params.get("q") || "").trim().slice(0, $("jobs-query").maxLength);
+    $("jobs-query").value = query;
+    $("jobs-status-filter").value = params.get("status") || "";
+    if ($("jobs-status-filter").selectedIndex < 0) $("jobs-status-filter").value = "";
+    return { page: page >= 1 && Number.isSafeInteger(page) && Number.isSafeInteger(page * pageSize) ? page - 1 : 0, query, status: $("jobs-status-filter").value };
+  }
+  function searchString(view) {
+    const params = new URLSearchParams();
+    if (view.query) params.set("q", view.query);
+    if (view.status) params.set("status", view.status);
+    if (view.page) params.set("page", view.page + 1);
+    return params.size ? `?${params}` : "";
+  }
+  let requested = viewFromUrl(), displayed = requested, lastPage = 0, pushHistory = false;
   const rows = new Map(), cancelling = new Set();
   const uploads = initUploads(() => { list.refresh(); queue.refresh(); });
   const queue = poll(async signal => {
@@ -39,9 +55,15 @@ export function initJobs() {
     if (signal.aborted || requested !== view) return;
     const end = Math.max(0, Math.ceil(collection.total / pageSize) - 1);
     if (view.page > end) {
-      navigate(end, view);
+      navigate(end, view, pushHistory);
       return;
     }
+    const search = searchString(view);
+    if (location.search !== search) {
+      if (pushHistory) history.pushState(null, "", "/" + search);
+      else history.replaceState(null, "", "/" + search);
+    }
+    pushHistory = false;
     const items = collection.items, ids = new Set(items.map(x => x.job_id));
     for (const [id, row] of rows) if (!ids.has(id)) { row.remove(); rows.delete(id); }
     items.forEach((job, index) => {
@@ -53,7 +75,7 @@ export function initJobs() {
       }
       const field = (name) => row.querySelector(`[data-field="${name}"]`);
       field("filename").textContent = job.original_filename;
-      field("filename").href = `/jobs/${encodeURIComponent(job.job_id)}`;
+      field("filename").href = `/jobs/${encodeURIComponent(job.job_id)}${search}`;
       field("created").textContent = timestamp(job.created_at);
       badge(field("status"), job);
       field("position").textContent = job.queue_position ? `대기 ${job.queue_position}번째` : "";
@@ -92,8 +114,9 @@ export function initJobs() {
     $("jobs-loading").hidden = true;
     message("jobs-error", `목록을 갱신하지 못했습니다. ${error.message}`);
   });
-  function navigate(page, filters = displayed) {
+  function navigate(page, filters = displayed, push = true) {
     requested = { ...filters, page };
+    pushHistory = push;
     pagination(true);
     list.refresh();
   }
@@ -103,7 +126,11 @@ export function initJobs() {
   $("jobs-filters").addEventListener("submit", event => { event.preventDefault(); applyFilters(); });
   $("jobs-status-filter").addEventListener("change", applyFilters);
   $("reset-jobs-filters").addEventListener("click", () => { $("jobs-filters").reset(); applyFilters(); });
-  $("refresh-jobs").addEventListener("click", applyFilters);
+  $("refresh-jobs").addEventListener("click", list.refresh);
+  window.addEventListener("popstate", () => {
+    const view = viewFromUrl();
+    navigate(view.page, view, false);
+  });
   $("previous-page").addEventListener("click", () => { if (displayed.page > 0) navigate(displayed.page - 1); });
   $("next-page").addEventListener("click", () => { if (displayed.page < lastPage) navigate(displayed.page + 1); });
 }

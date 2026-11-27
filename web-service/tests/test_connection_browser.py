@@ -18,6 +18,45 @@ from stt_service.main import create_app
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(not FFPROBE, reason="ffprobe required")]
 
 
+@pytest.mark.parametrize("provider", ["vertex", "clova"])
+def test_edited_connection_must_be_registered_before_apply(web, provider):
+    page, api, _ = web
+    page.goto(str(api.base_url) + "/settings")
+    page.locator(f"#{provider}-tab").click()
+    if provider == "vertex":
+        page.locator("#vertex-auth").select_option("api_key")
+        page.locator("#vertex-model").fill("gemini-original")
+        permission = page.locator("#vertex-export")
+    else:
+        page.locator("#clova-url").fill(URL)
+        permission = page.locator("#clova-job-export")
+    page.locator(f"#{provider}-secret").fill(KEY)
+    permission.check()
+    page.locator(f"#{provider}-save").click()
+    versions = page.locator(f"#{provider}-version option")
+    expect(versions).to_have_count(1)
+    permission.uncheck()
+    if provider == "vertex":
+        page.locator("#vertex-model").fill("gemini-edited")
+    publish = page.locator(f"#{provider}-publish")
+    expect(publish).to_be_disabled()
+    expect(page.locator(f"#{provider}-apply-target")).to_contain_text("새 버전 등록")
+    page.locator(f"#{provider}-reuse").check()
+    page.locator(f"#{provider}-save").click()
+    expect(versions).to_have_count(2)
+    page.locator(f"#{provider}-check").click()
+    expect(page.locator(f"#{provider}-check-state")).to_have_text("로컬 검사 통과")
+    expect(page.locator(f"#{provider}-apply-target")).to_contain_text("전송 차단")
+    publish.click()
+    expect(page.locator(f"#{provider}-apply-state")).to_have_text("이 버전 적용 중")
+    page.reload()
+    page.locator(f"#{provider}-tab").click()
+    expect(versions).to_have_count(2)
+    expect(permission).not_to_be_checked()
+    if provider == "vertex":
+        expect(page.locator("#vertex-model")).to_have_value("gemini-edited")
+
+
 def test_connection_ui_registers_checks_rotates_and_never_returns_secrets(web):
     page, api, _ = web
     page.goto(str(api.base_url) + "/settings")

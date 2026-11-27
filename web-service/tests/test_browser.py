@@ -506,22 +506,44 @@ def test_browser_result_read_failure_is_retryable(web):
         lambda route: route.fulfill(status=500, json={"error": {"message": "결과 조회 실패"}}),
     )
     page.goto(str(api.base_url) + f"/jobs/{job_id}")
-    expect(page.locator("#job-fetch-error")).to_contain_text("결과 조회 실패")
+    expect(page.locator("#transcript-error")).to_contain_text("결과 조회 실패")
     expect(page.locator("#job-state")).to_have_text("성공")
     expect(page.locator("#job-failure")).to_be_hidden()
     page.unroute("**/transcript")
-    page.locator("#retry-job").click()
+    page.locator("#retry-transcript").click()
     expect(page.locator("#job-result")).to_be_visible()
     page.route(
         "**/transcript",
         lambda route: route.fulfill(status=500, json={"error": {"message": "재조회 실패"}}),
     )
     page.locator("#retry-job").click()
-    expect(page.locator("#job-fetch-error")).to_contain_text("재조회 실패")
+    expect(page.locator("#transcript-error")).to_contain_text("재조회 실패")
     page.unroute("**/transcript")
     page.locator("#retry-job").click()
-    expect(page.locator("#job-fetch-error")).to_be_hidden()
+    expect(page.locator("#transcript-error")).to_be_hidden()
     expect(page.locator("#job-result")).to_be_visible()
+
+
+def test_segment_read_error_preserves_text_and_retries_only_segments(web):
+    page, api, data = web
+    job_id = seed(data)
+    resource = f"/v1/jobs/{job_id}/transcript"
+    expected = api.get(resource).json()["text"]
+    reads = []
+    page.on("request", lambda request: reads.append(request.url))
+    page.route("**/segments", lambda route: route.abort())
+    page.goto(str(api.base_url) + f"/jobs/{job_id}")
+    expect(page.locator("#segments-error")).to_be_visible()
+    expect(page.locator("#transcript-text")).to_have_text(expected)
+    expect(page.locator("#copy-transcript")).to_be_enabled()
+    with page.expect_download() as download:
+        page.locator("#download-txt").click()
+    assert Path(download.value.path()).read_text(encoding="utf-8").strip() == expected.strip()
+    page.unroute("**/segments")
+    page.locator("#retry-segments").click()
+    expect(page.locator("#segments-error")).to_be_hidden()
+    expect(page.locator("#segment-count")).not_to_be_empty()
+    assert sum(url.endswith(resource) for url in reads) == 1
 
 
 def test_browser_pagination_keeps_current_page_after_read_failure(web):
@@ -560,6 +582,21 @@ def test_browser_pagination_keeps_current_page_after_read_failure(web):
     expect(page.locator("#jobs-count")).to_have_text("총 21건")
     expect(query).to_have_value("")
     expect(page.locator("#jobs-status-filter")).to_have_value("")
+    query.fill(".wav")
+    page.locator("#jobs-status-filter").select_option("success")
+    page.locator("#next-page").click()
+    expect(page.locator("#page-label")).to_have_text("2 페이지")
+    saved_url = page.url
+    assert all(part in saved_url for part in ["q=.wav", "status=success", "page=2"])
+    page.locator(".filename-link").click()
+    page.locator(".back-link").click()
+    expect(page.locator("#page-label")).to_have_text("2 페이지")
+    expect(page.locator(".filename-link")).to_have_text("지난회의_Archive.wav")
+    expect(query).to_have_value(".wav")
+    expect(page.locator("#jobs-status-filter")).to_have_value("success")
+    assert page.url == saved_url
+    page.reload()
+    expect(page.locator("#page-label")).to_have_text("2 페이지")
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
@@ -895,6 +932,17 @@ def test_browser_phase_timings_and_json_download_survive_reload(web):
     expect(page.locator("#timings-body")).not_to_contain_text("로컬 전사")
     expect(page.locator("#timings-body")).not_to_contain_text("LLM 위험도 판별")
     expect(page.locator("#timing-worker")).not_to_have_text("미확인")
+    timings = page.locator("details.timings-panel")
+    assert not timings.evaluate("el => el.open")
+    for width, height in [(1440, 900), (390, 844)]:
+        page.set_viewport_size({"width": width, "height": height})
+        text = page.locator("#transcript-text")
+        expect(text).to_be_visible()
+        assert text.bounding_box()["y"] < height
+        assert text.bounding_box()["y"] < page.locator(".segments-panel").bounding_box()["y"]
+        assert page.locator(".segments-panel").bounding_box()["y"] < timings.bounding_box()["y"]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    timings.locator("summary").click()
     with page.expect_download() as download:
         page.locator("#download-timings").click()
     artifact = download.value
