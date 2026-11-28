@@ -4,6 +4,8 @@ import math
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .quality import QualityReport, speech_quality_report
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -78,6 +80,15 @@ class V2Document(StrictModel):
             w.end_sec > end for s in self.segments for w in s.words
         ):
             raise ValueError("V2 interval outside normalized audio")
+
+    def quality_report(self, duration_ms: int) -> QualityReport:
+        """VAD 말소리와 단어 시각으로 로컬 전사 품질을 판정한다 (STT_FC_ENG_05)."""
+        self.validate_duration(duration_ms)
+        return speech_quality_report(
+            [(r.start_sec, r.end_sec) for r in self.vad_regions],
+            [(w.start_sec, w.end_sec) for s in self.segments for w in s.words],
+            duration_ms / 1000,
+        )
 
     def web_segments(self, duration_ms: int) -> list[dict]:
         """Projection v1: stable IDs, space-joined text, outward-rounded ms.

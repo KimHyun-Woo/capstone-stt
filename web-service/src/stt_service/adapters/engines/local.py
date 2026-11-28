@@ -294,6 +294,7 @@ class LocalPipeline:
                 else "v1-local-pipeline-v1"
             ),
             local_engine=provenance,
+            quality=document.quality_report(duration) if document is not None else None,
             transcription_v2=document,
         )
 

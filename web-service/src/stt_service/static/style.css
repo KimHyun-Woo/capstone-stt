@@ -810,6 +810,9 @@ dd {
   overflow-wrap: anywhere
 }
 
+.quality-values > div[data-judgment="warn"] dd { color: #9a5b00; font-weight: 600 }
+.quality-values > div[data-judgment="fail"] dd { color: #b42318; font-weight: 600 }
+
 .timings-panel {
   padding: 0 24px 24px;
   margin-bottom: 24px
