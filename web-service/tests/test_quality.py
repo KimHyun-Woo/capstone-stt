@@ -216,7 +216,6 @@ def test_almost_silent_file_is_no_speech_and_ratio_not_judged(speech):
     assert metrics["transcribed_ratio"].judgment is None
 
 
-
 @pytest.mark.browser
 @pytest.mark.skipif(not FFPROBE, reason="ffprobe required for the live test server")
 def test_browser_marks_speech_quality_warning_and_failure(web, tmp_path):
