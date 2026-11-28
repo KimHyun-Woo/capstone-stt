@@ -301,16 +301,18 @@ def ensure_clova(rec: Recording, wav: Path, client: ClovaClient, cache: Path) ->
 
 
 @contextmanager
-def _system_prompt(text: str | None):
+def _system_prompt(text: str | None, thinking_level: str | None = None):
     from stt_service.adapters.engines import vertex
 
-    original = vertex.SYSTEM_PROMPT
+    original, extra = vertex.SYSTEM_PROMPT, vertex.EXTRA_GENERATION_CONFIG
     if text:
         vertex.SYSTEM_PROMPT = text
+    if thinking_level:
+        vertex.EXTRA_GENERATION_CONFIG = {"thinkingConfig": {"thinkingLevel": thinking_level}}
     try:
         yield
     finally:
-        vertex.SYSTEM_PROMPT = original
+        vertex.SYSTEM_PROMPT, vertex.EXTRA_GENERATION_CONFIG = original, extra
 
 
 def ensure_llm(rec: Recording, variant: Mapping, gemini_path: Path, cache: Path, transport=None):
@@ -326,7 +328,7 @@ def ensure_llm(rec: Recording, variant: Mapping, gemini_path: Path, cache: Path,
         inputs = [i | {"context_before": None, "context_after": None} for i in inputs]
     if not variant.get("confidence", True):
         inputs = [i | {"confidence": None} for i in inputs]
-    with _system_prompt(variant.get("system_prompt")):
+    with _system_prompt(variant.get("system_prompt"), variant.get("thinking_level")):
         block = hybrid_llm.assess_inputs(assessor, inputs)
     _write(cache, block)
     return block

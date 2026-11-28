@@ -34,6 +34,10 @@ from stt_service.domain.timing import timed
 
 from .llm import SYSTEM_PROMPT, _parse_json, _strict_object, build_batches
 
+# Experiment hook (hybrid_eval only): extra generationConfig keys such as
+# {"thinkingConfig": {"thinkingLevel": "minimal"}}. Empty for the web service.
+EXTRA_GENERATION_CONFIG: dict = {}
+
 
 class AdcHeaders:
     def __init__(self):
@@ -268,7 +272,8 @@ class VertexRiskAssessor:
                         "maxOutputTokens": config.max_output_tokens,
                         "responseMimeType": "application/json",
                         "responseSchema": response_schema(),
-                    },
+                    }
+                    | EXTRA_GENERATION_CONFIG,
                 }
                 try:
                     with client.stream(

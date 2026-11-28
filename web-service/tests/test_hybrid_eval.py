@@ -187,3 +187,19 @@ def test_gemini_won_counts_thinking_as_output():
     block = {"prompt_tokens": 1_000_000, "output_tokens": 500_000, "thoughts_tokens": 500_000}
     assert gemini_won(block, 1000, 1.0, 2.0) == 3000  # (1 + 1 x 2) USD x 1000
     assert gemini_won(None, 1000) == 0
+
+
+def test_thinking_level_variant_reaches_request_and_is_reset(tmp_path):
+    from stt_service.adapters.engines import vertex
+
+    archive, audio, clova, gemini = _setup(tmp_path)
+    prompts = tmp_path / "prompts.json"
+    prompts.write_text(json.dumps([{"name": "nothink", "thinking_level": "minimal"}]))
+    seen = []
+    args = ["--zip", str(archive), "--audio-dir", str(audio), "--work", str(tmp_path / "w")]
+    args += ["--gemini", str(gemini), "--prompts", str(prompts), "--yes", "--usd-krw", "1400"]
+    assert main(args, gemini_transport=fake_gemini({}, seen=seen)) == 0
+    config = json.loads(seen[0].content)["generationConfig"]
+    assert config["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    assert config["responseMimeType"] == "application/json"
+    assert vertex.EXTRA_GENERATION_CONFIG == {}
