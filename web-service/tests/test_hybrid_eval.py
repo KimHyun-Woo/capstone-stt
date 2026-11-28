@@ -119,7 +119,7 @@ def test_full_run_then_cached_rerun(tmp_path, capsys):
     work = tmp_path / "work"
     spans = {"2": [{"start_char": 0, "end_char": 2, "risk_score": 1.0, "reasons": ["x"]}]}
     args = ["--zip", str(archive), "--audio-dir", str(audio), "--work", str(work)]
-    args += ["--lambdas", "0,3", "--budgets", "0.34"]
+    args += ["--lambdas", "0,3", "--budgets", "0.34", "--usd-krw", "1400"]
     FakeClova.calls = 0
     code = main(
         args + ["--clova", str(clova), "--gemini", str(gemini), "--yes"],
@@ -130,7 +130,7 @@ def test_full_run_then_cached_rerun(tmp_path, capsys):
     assert FakeClova.calls == 2  # every segment once
     summary = {(r["mode"], r["lambda"]): r for r in _rows(work / "summary.csv")}
     assert float(summary[("local_only", "-")]["cer"]) == pytest.approx(2 / 8)
-    assert float(summary[("clova_all", "-")]["cer"]) == 0
+    assert float(summary[("clova_segments", "-")]["cer"]) == 0
     # 20 s = 2 units, int(2 * 0.34) = 0 -> nothing sent
     assert summary[("nll_only", "0")]["sent_units"] == "0"
     tokens = _rows(work / "gemini_tokens.csv")
@@ -140,7 +140,7 @@ def test_full_run_then_cached_rerun(tmp_path, capsys):
     # Second run: no CLOVA/Gemini options, everything comes from the cache.
     code = main(
         ["--zip", str(archive), "--audio-dir", str(audio), "--work", str(work),
-         "--lambdas", "0,3", "--budgets", "0.5"],
+         "--lambdas", "0,3", "--budgets", "0.5", "--usd-krw", "1400"],
         gemini_transport=fake_gemini({}),
         clova_factory=lambda *a: pytest.fail("CLOVA called"),
     )  # fmt: skip
@@ -149,4 +149,41 @@ def test_full_run_then_cached_rerun(tmp_path, capsys):
     # budget 0.5 -> 1 unit. NLL alone picks segment 2 (higher NLL) -> fixed.
     assert float(summary[("nll_only", "0")]["cer"]) == 0
     assert float(summary[("nll_llm", "3.0")]["cer"]) == 0
-    assert summary[("nll_llm", "3.0")]["estimated_won"] == "5"
+    assert summary[("nll_llm", "3.0")]["clova_won"] == "5"
+
+
+class FullClova(FakeClova):
+    def transcribe(self, clip):
+        if len(clip) > 32000 * 15:  # the whole 20 s recording
+            FakeClova.calls += 1
+            return ClipResult(text="좋은 아침 좋은 저녁", error=None, attempts=1, http_status=200)
+        return super().transcribe(clip)
+
+
+def test_clova_full_baseline_random_and_cost_metrics(tmp_path):
+    archive, audio, clova, gemini = _setup(tmp_path)
+    work = tmp_path / "work"
+    FakeClova.calls = 0
+    args = ["--zip", str(archive), "--audio-dir", str(audio), "--work", str(work)]
+    args += ["--budgets", "0.5", "--clova", str(clova), "--clova-full", "--yes"]
+    assert main(args, clova_factory=FullClova) == 0
+    assert FakeClova.calls == 3  # 2 segments + whole file once
+    summary = {r["mode"]: r for r in _rows(work / "summary.csv")}
+    full = summary["clova_full"]
+    assert full["edits"] == "0" and full["clova_won"] == "10"  # 20 s = 2 units
+    nll = summary["nll_only"]  # 1 unit: fixes segment 2 -> all the gain for half the price
+    assert float(nll["recovery"]) == 1 and float(nll["cost_ratio"]) == 0.5
+    assert float(nll["efficiency"]) == 2 and float(nll["won_per_fixed_error"]) == 2.5
+    rand = summary["random"]  # picks either segment: on average about half the gain
+    assert 0.3 < float(rand["recovery"]) < 0.7 and float(rand["sent_units"]) == 1
+    # Cached: second run sends nothing.
+    assert main(args[:-4] + ["--budgets", "0.5"], clova_factory=lambda *a: pytest.fail()) == 0
+    assert (work / "metrics.csv").exists()
+
+
+def test_gemini_won_counts_thinking_as_output():
+    from stt_service.hybrid_eval import gemini_won
+
+    block = {"prompt_tokens": 1_000_000, "output_tokens": 500_000, "thoughts_tokens": 500_000}
+    assert gemini_won(block, 1000, 1.0, 2.0) == 3000  # (1 + 1 x 2) USD x 1000
+    assert gemini_won(None, 1000) == 0

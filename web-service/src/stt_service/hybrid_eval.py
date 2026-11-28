@@ -14,12 +14,22 @@ Accuracy = character error rate (CER) against the label's utterance "form" text,
 spaces and punctuation ignored. The answer text is split across segments by
 aligning it to the local text, so every combination is scored on the same split.
 Outputs (numbers only, no transcript text): work/summary.csv, work/per_file.csv,
-work/gemini_tokens.csv.
+work/gemini_tokens.csv, work/metrics.csv.
+
+Cost/quality metrics (11/28): with E = character errors and C = won,
+  recovery   = (E_local - E) / (E_local - E_clova_full)   share of the full-CLOVA gain
+  cost_ratio = C / C_clova_full
+  efficiency = recovery / cost_ratio                     > 1: more gain per won than full CLOVA
+  won_per_fixed_error = C / (E_local - E)
+C = CLOVA units x 5 won + Gemini tokens (thinking billed as output) x price x USD/KRW.
+--clova-full also sends each whole recording once (the real "CLOVA only" baseline);
+"random" rows pick segments at random under the same budget (mean of 50 draws).
 """
 
 import argparse
 import csv
 import json
+import random
 import shutil
 import sys
 import tempfile
@@ -36,6 +46,12 @@ from stt_service.domain.results import Segment
 from stt_service.domain.selection import SelectionConfig, billable_units, select_segments
 
 WON_PER_UNIT = 5
+# Vertex Gemini 3.8 Flash, non-global (Seoul) endpoint, intro price through 2026-12-31,
+# USD per 1M tokens (cloud.google.com/vertex-ai/generative-ai/pricing, checked 2026-11-28).
+GEMINI_IN_USD = 0.825
+GEMINI_OUT_USD = 4.125
+GEMINI_GLOBAL_USD = (0.75, 3.75)  # same model on the global endpoint (API-key mode)
+RANDOM_DRAWS = 50
 AUDIO_SUFFIXES = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".mp4"}
 
 
@@ -137,12 +153,94 @@ class Recording:
             for s in segments
         }
 
+    @property
+    def full_reference(self) -> str:
+        return "".join(self.references[s.segment_id] for s in self.segments)
+
     def clova_edits(self, clova: Mapping[str, str]) -> dict:
         return {
             sid: edit_distance(normalize(text), self.references[sid])
             for sid, text in clova.items()
             if text
         }
+
+
+def full_text_edits(text: str, ref: str, chunk: int = 400) -> int:
+    """Edits of one whole-file transcript: align 400-char pieces, then sum piece distances.
+
+    A full 14k x 14k edit distance is too slow in pure Python; the piecewise sum is
+    an upper bound that matches it closely because the alignment is global.
+    """
+    hyp = normalize(text)
+    if not hyp:
+        return len(ref)
+    pieces = [hyp[i : i + chunk] for i in range(0, len(hyp), chunk)]
+    parts = split_reference(ref, pieces)
+    return sum(edit_distance(a, b) for a, b in zip(pieces, parts, strict=True))
+
+
+def random_combination(rec: Recording, clova_edits, budget, draws=RANDOM_DRAWS) -> dict:
+    """Same budget, segments picked at random (mean over draws, fixed seeds)."""
+    units = mock_allowed_units(rec.duration_ms, budget)
+    total_edits = total_units = total_chosen = 0
+    for seed in range(draws):
+        order = list(rec.segments)
+        random.Random(seed).shuffle(order)
+        left, picked = units, set()
+        for s in order:
+            need = billable_units(s.end_ms - s.start_ms)
+            if need <= left:
+                picked.add(s.segment_id)
+                left -= need
+        total_edits += sum(
+            clova_edits.get(sid, e) if sid in picked else e for sid, e in rec.local_edits.items()
+        )
+        total_units += units - left
+        total_chosen += len(picked)
+    return {
+        "edits": round(total_edits / draws, 2),
+        "sent_units": round(total_units / draws, 2),
+        "chosen": round(total_chosen / draws, 2),
+    }
+
+
+def gemini_won(
+    block: Mapping | None, usd_krw: float, price_in=GEMINI_IN_USD, price_out=GEMINI_OUT_USD
+):
+    if not block:
+        return 0.0
+    out = (block.get("output_tokens") or 0) + (block.get("thoughts_tokens") or 0)
+    usd = ((block.get("prompt_tokens") or 0) * price_in + out * price_out) / 1_000_000
+    return round(usd * usd_krw, 2)
+
+
+def add_metrics(row: dict, local: float, full_edits: float, full_won: float) -> dict:
+    won = row["clova_won"] + row["gemini_won"]
+    fixed = local - row["edits"]
+    gain = local - full_edits
+    recovery = fixed / gain if gain > 0 else None
+    cost_ratio = won / full_won if full_won else None
+    return row | {
+        "cer": row["edits"] / row["ref_chars"] if row["ref_chars"] else 0.0,
+        "total_won": round(won, 2),
+        "recovery": None if recovery is None else round(recovery, 4),
+        "cost_ratio": None if cost_ratio is None else round(cost_ratio, 4),
+        "efficiency": (
+            round(recovery / cost_ratio, 3) if recovery is not None and cost_ratio else None
+        ),
+        "won_per_fixed_error": round(won / fixed, 3) if fixed > 0 else None,
+    }
+
+
+def ensure_clova_full(rec: Recording, wav: Path, client: ClovaClient, cache: Path) -> str:
+    if cache.exists():
+        return json.loads(cache.read_text(encoding="utf-8"))["text"]
+    print(f"  {rec.id} CLOVA 전체 파일 1회 전송 중...", flush=True)
+    result = client.transcribe(wav.read_bytes())
+    if result.error is not None:
+        raise SystemExit(f"{rec.id} CLOVA 전체 파일 실패: {result.error.code}")
+    _write(cache, {"text": result.text or ""})
+    return result.text or ""
 
 
 def combination(rec: Recording, clova_edits, assessments, scorer, weight, budget) -> dict:
@@ -306,7 +404,13 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
     p.add_argument("--gemini", type=Path, help="Vertex 설정 JSON. 없으면 LLM 없는 결과만")
     p.add_argument("--prompts", type=Path, help="프롬프트 버전 목록 JSON")
     p.add_argument("--lambdas", default="0,1,2,3,4,6")
-    p.add_argument("--budgets", default="0.1,0.2,0.3,0.5")
+    p.add_argument("--budgets", default="0.1,0.3,0.5,0.7")
+    p.add_argument(
+        "--clova-full", action="store_true", help="녹음 전체도 CLOVA에 1회 보내 기준선으로"
+    )
+    p.add_argument("--usd-krw", type=float, help="원/달러 환율. 없으면 ECB 기준 환율을 받아 옴")
+    p.add_argument("--gemini-in-usd", type=float, help="기본: 서울 0.825, global 0.75")
+    p.add_argument("--gemini-out-usd", type=float, help="기본: 서울 4.125, global 3.75")
     p.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
     p.add_argument("--work", type=Path, required=True, help="캐시·결과 폴더")
     p.add_argument("--yes", action="store_true", help="예상 비용 확인 후 실제 호출")
@@ -320,6 +424,16 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
         json.loads(args.prompts.read_text(encoding="utf-8")) if args.prompts else [{"name": "base"}]
     )
     lambdas, budgets = _floats(args.lambdas), _floats(args.budgets)
+    regional = (GEMINI_IN_USD, GEMINI_OUT_USD)
+    if args.gemini is not None:
+        settings = json.loads(args.gemini.read_text(encoding="utf-8"))
+        key_mode = "api_key" in settings or settings.get("auth_mode") == "api_key"
+        if key_mode or settings.get("location", "global") == "global":
+            regional = GEMINI_GLOBAL_USD
+    if args.gemini_in_usd is None:
+        args.gemini_in_usd = regional[0]
+    if args.gemini_out_usd is None:
+        args.gemini_out_usd = regional[1]
 
     with zipfile.ZipFile(args.zip) as archive:
         names = set(archive.namelist())
@@ -347,6 +461,12 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
             units += sum(
                 billable_units(s.end_ms - s.start_ms) for s in segments if s.segment_id not in done
             )
+        if args.clova and args.clova_full:
+            for rid in ids:
+                if not (args.work / rid / "clova_full.json").exists():
+                    segments, _ = load_v2(loaded[rid][0])
+                    last = max((s.end_ms for s in segments), default=0)
+                    units += billable_units(last)
         print("실제 호출 전 확인 (아직 아무것도 보내지 않았어요)")
         if args.clova:
             print(
@@ -356,12 +476,30 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
             print(f"  Gemini 프롬프트 {len(variants)}개 × 파일 {len(ids)}개 (토큰은 끝나고 표로)")
         print("진행하려면 같은 명령 끝에 --yes 를 붙여 다시 실행하세요.")
         return 0
-    client = None
+    rate = {"value": args.usd_krw}
+
+    def usd_krw() -> float:
+        """Fetched only when a Gemini cost is first needed."""
+        if rate["value"] is None:
+            try:
+                from stt_service.application.comparison import fetch_usd_krw_rate
+
+                quote = fetch_usd_krw_rate()
+                rate["value"] = float(quote.rate)
+                print(f"환율 {rate['value']:.2f}원/달러 ({quote.source}, {quote.as_of})")
+            except Exception:  # noqa: BLE001 - offline: ask for the rate explicitly
+                sys.exit("환율을 받아 오지 못했습니다. --usd-krw 1400 처럼 직접 넣어 주세요.")
+        return rate["value"]
+
+    client = full_client = None
     if args.clova:
         from stt_service.hybrid import _load_clova
 
         url, key = _load_clova(args.clova)
         client = (clova_factory or ClovaClient)(url, key)
+        if args.clova_full:
+            factory = clova_factory or ClovaClient
+            full_client = factory(url, key, timeout_seconds=1800) if not clova_factory else client
 
     per_file, token_rows = [], []
     with tempfile.TemporaryDirectory(prefix="hybrid-eval-") as tmp:
@@ -395,6 +533,12 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
                 clova = {}
             c_edits = rec.clova_edits(clova)
             complete = all(s.segment_id in clova for s in segments)
+            full_cache = folder / "clova_full.json"
+            full_text = None
+            if full_client is not None:
+                full_text = ensure_clova_full(rec, wav, full_client, full_cache)
+            elif full_cache.exists():
+                full_text = json.loads(full_cache.read_text(encoding="utf-8"))["text"]
 
             llm = {}
             for v in variants:
@@ -418,6 +562,10 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
                             "prompt_tokens": block.get("prompt_tokens"),
                             "output_tokens": block.get("output_tokens"),
                             "total_tokens": block.get("total_tokens"),
+                            "thoughts_tokens": block.get("thoughts_tokens"),
+                            "gemini_won": gemini_won(
+                                block, usd_krw(), args.gemini_in_usd, args.gemini_out_usd
+                            ),
                             "flagged_segments": sum(1 for a in block["assessments"] if a["spans"]),
                             "segments": len(block["assessments"]),
                         }
@@ -427,61 +575,61 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
             local = sum(rec.local_edits.values())
             cloud = sum(c_edits.get(sid, e) for sid, e in rec.local_edits.items())
             all_units = sum(billable_units(s.end_ms - s.start_ms) for s in segments)
-            per_file.append(
-                base
-                | {
-                    "variant": "-",
-                    "lambda": "-",
-                    "budget": 0,
-                    "mode": "local_only",
-                    "edits": local,
-                    "sent_units": 0,
-                    "chosen": 0,
-                }
-            )
-            per_file.append(
-                base
-                | {
-                    "variant": "-",
-                    "lambda": "-",
-                    "budget": 1,
-                    "mode": "clova_all",
-                    "edits": cloud,
-                    "sent_units": all_units,
-                    "chosen": len(segments),
-                }
-            )
+            rows = [
+                {"mode": "local_only", "variant": "-", "lambda": "-", "budget": 0}
+                | {"edits": local, "sent_units": 0, "chosen": 0, "gemini_won": 0.0},
+                {"mode": "clova_segments", "variant": "-", "lambda": "-", "budget": 1}
+                | {"edits": cloud, "sent_units": all_units, "chosen": len(segments)}
+                | {"gemini_won": 0.0},
+            ]
+            if full_text is not None:
+                full_units = billable_units(rec.duration_ms)
+                rows.append(
+                    {"mode": "clova_full", "variant": "-", "lambda": "-", "budget": 1}
+                    | {"edits": full_text_edits(full_text, rec.full_reference)}
+                    | {"sent_units": full_units, "chosen": 1, "gemini_won": 0.0}
+                )
             for budget in budgets:
-                row = combination(rec, c_edits, None, "nll_word", 0, budget)
-                per_file.append(
-                    base | {"variant": "-", "lambda": 0, "budget": budget, "mode": "nll_only"} | row
+                rows.append(
+                    {"mode": "random", "variant": "-", "lambda": "-", "budget": budget}
+                    | random_combination(rec, c_edits, budget)
+                    | {"gemini_won": 0.0}
+                )
+                rows.append(
+                    {"mode": "nll_only", "variant": "-", "lambda": 0, "budget": budget}
+                    | combination(rec, c_edits, None, "nll_word", 0, budget)
+                    | {"gemini_won": 0.0}
                 )
                 for name, block in llm.items():
+                    won = gemini_won(block, usd_krw(), args.gemini_in_usd, args.gemini_out_usd)
                     for weight in lambdas:
-                        row = combination(
-                            rec, c_edits, block["assessments"], "nll_word_llm", weight, budget
+                        rows.append(
+                            {"mode": "nll_llm", "variant": name, "lambda": weight}
+                            | {"budget": budget}
+                            | combination(
+                                rec, c_edits, block["assessments"], "nll_word_llm", weight, budget
+                            )
+                            | {"gemini_won": won}
                         )
-                        per_file.append(
-                            base
-                            | {
-                                "variant": name,
-                                "lambda": weight,
-                                "budget": budget,
-                                "mode": "nll_llm",
-                            }
-                            | row
-                        )
+            full = next((r for r in rows if r["mode"] == "clova_full"), rows[1])
+            full_won = full["sent_units"] * WON_PER_UNIT
+            for row in rows:
+                row = base | row | {"clova_won": row["sent_units"] * WON_PER_UNIT}
+                per_file.append(add_metrics(row, local, full["edits"], full_won))
 
     _save(args.work / "per_file.csv", per_file)
     _save(args.work / "gemini_tokens.csv", token_rows)
     summary = summarize(per_file)
     _save(args.work / "summary.csv", summary)
-    best = sorted((r for r in summary if r["mode"] != "clova_all"), key=lambda r: r["cer"])[:5]
+    _save(args.work / "metrics.csv", per_file)
+    best = sorted(
+        (r for r in summary if not r["mode"].startswith("clova")), key=lambda r: r["cer"]
+    )[:5]
     print(f"파일 {len(ids)}개 · 결과 {args.work / 'summary.csv'}")
     for r in best:
         print(
             f"  CER {r['cer']:.4f} · {r['mode']} λ={r['lambda']} 예산={r['budget']} "
-            f"프롬프트={r['variant']} · 추정 {r['estimated_won']}원"
+            f"프롬프트={r['variant']} · 약 {r['total_won']}원 · 효율 {r['efficiency']}"
         )
     if any(not r["clova_complete"] for r in per_file):
         print("주의: CLOVA 결과가 없는 구간이 있어 그 구간은 로컬 글자로 계산했어요.")
@@ -489,29 +637,27 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
 
 
 def summarize(rows: Sequence[Mapping]) -> list[dict]:
-    groups = defaultdict(lambda: {"edits": 0, "ref_chars": 0, "sent_units": 0, "files": 0})
+    """All files added up, with the same metrics as metrics.csv on the totals."""
+    fields = ("edits", "ref_chars", "sent_units", "clova_won", "gemini_won")
+    groups = defaultdict(lambda: dict.fromkeys(fields, 0) | {"files": 0})
     for r in rows:
-        key = (r["mode"], r["variant"], r["lambda"], r["budget"])
-        g = groups[key]
-        g["edits"] += r["edits"]
-        g["ref_chars"] += r["ref_chars"]
-        g["sent_units"] += r["sent_units"]
+        g = groups[(r["mode"], r["variant"], r["lambda"], r["budget"])]
+        for f in fields:
+            g[f] += r[f]
         g["files"] += 1
+    local = groups.get(("local_only", "-", "-", 0))
+    full = groups.get(("clova_full", "-", "-", 1)) or groups.get(("clova_segments", "-", "-", 1))
     out = []
     for (mode, variant, weight, budget), g in groups.items():
-        out.append(
-            {
-                "mode": mode,
-                "variant": variant,
-                "lambda": weight,
-                "budget": budget,
-                "files": g["files"],
-                "cer": g["edits"] / g["ref_chars"] if g["ref_chars"] else 0.0,
-                "sent_units": g["sent_units"],
-                "estimated_won": WON_PER_UNIT * g["sent_units"],
-            }
+        row = (
+            {"mode": mode, "variant": variant, "lambda": weight, "budget": budget}
+            | {f: round(g[f], 2) for f in fields}
+            | {"files": g["files"]}
         )
-    return sorted(out, key=lambda r: (str(r["budget"]), r["cer"]))
+        if local and full:
+            row = add_metrics(row, local["edits"], full["edits"], full["clova_won"])
+        out.append(row)
+    return sorted(out, key=lambda r: (str(r["budget"]), r.get("cer", 0)))
 
 
 def _save(path: Path, rows: Sequence[Mapping]) -> None:
