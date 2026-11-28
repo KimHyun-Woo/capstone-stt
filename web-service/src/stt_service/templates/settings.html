@@ -29,6 +29,55 @@
   <section class="panel note-panel"><h2>업로드 제한</h2><dl class="limits-list"><div><dt>지원 형식</dt><dd id="settings-formats">확인 중…</dd></div><div><dt>파일 크기</dt><dd id="settings-size">—</dd></div><div><dt>음성 길이</dt><dd id="settings-duration">—</dd></div></dl><p class="muted fine">서버에서 파일의 실제 형식과 길이를 다시 확인합니다.</p></section>
 </aside>
 </div>
+<form id="pricing-form" class="panel pricing-panel" aria-labelledby="pricing-heading">
+  <div class="panel-heading"><div><h2 id="pricing-heading">비용 비교 단가</h2><p class="muted small">완료 작업의 ‘비용·품질 비교’ 화면에서 사용할 서버 기본 단가입니다. 실제 청구액이나 크레딧 적용을 보장하지 않으며 작업 폴더에 <code>comparison-pricing.json</code>이 있으면 해당 파일이 우선합니다.</p></div><span id="pricing-state" class="badge">확인 중</span></div>
+  <p id="pricing-error" class="alert error inset" role="alert" hidden></p>
+  <p id="pricing-success" class="alert success inset" role="status" hidden></p>
+  <div class="form-fields">
+    <div class="pricing-helper">
+      <div class="pricing-links small">
+        <span class="muted">공식 요금표 확인:</span>
+        <a href="https://www.ncloud.com/product/aiService/clovaSpeech" target="_blank" rel="noopener noreferrer">CLOVA Speech 요금표 ↗</a>
+        <a href="https://cloud.google.com/vertex-ai/generative-ai/pricing" target="_blank" rel="noopener noreferrer">Vertex AI Gemini 요금표 ↗</a>
+      </div>
+      <div class="pricing-preset-row">
+        <div><label for="pricing-clova-preset">CLOVA 참고 프리셋</label><select id="pricing-clova-preset" disabled></select></div>
+        <div><label for="pricing-vertex-preset">Vertex 모델 참고 프리셋</label><select id="pricing-vertex-preset" disabled></select></div>
+        <button id="apply-pricing-preset" class="button secondary small" type="button" disabled>참고값 채우기</button>
+      </div>
+      <p id="pricing-preset-hint" class="muted small">공식 요금표 참고값(2026-11-28 확인 · VAT 별도)을 입력칸에 채웁니다. 자동 저장하지 않으므로 최신 요금표와 환율을 확인한 뒤 저장하세요.</p>
+    </div>
+    <div class="pricing-grid">
+      <div><label for="pricing-currency">표시·비교 통화</label><select id="pricing-currency" name="currency" disabled><option value="KRW">KRW · 원</option><option value="USD">USD · 달러</option></select></div>
+      <div><label for="pricing-date">단가 기준일</label><input id="pricing-date" name="effective_date" type="date" required disabled></div>
+    </div>
+    <label id="pricing-clova-label" for="pricing-clova-price">CLOVA Speech 15초당 단가</label>
+    <input id="pricing-clova-price" name="clova_unit_price" type="number" min="0" step="any" inputmode="decimal" placeholder="예: 5" aria-describedby="pricing-clova-help" required disabled>
+    <p id="pricing-clova-help" class="muted small">전체 CLOVA 기준액(원본 음성 길이 15초 단위 올림)과 선택 구간 CLOVA 예상액에 적용합니다. 현재 서비스는 기본 음성 인식만 사용합니다.</p>
+    <div class="field-divider"></div>
+    <div id="pricing-vertex-unit-wrap">
+      <label for="pricing-vertex-unit">Vertex 단가 입력 방식</label>
+      <select id="pricing-vertex-unit" disabled>
+        <option value="usd_fx">USD 입력 후 환율로 원화(KRW) 자동 환산 (권장)</option>
+        <option value="direct">원화(KRW) 직접 입력</option>
+      </select>
+    </div>
+    <div class="pricing-grid">
+      <div><label id="pricing-vertex-input-label" for="pricing-vertex-input">Vertex 입력 단가 (USD / 100만 토큰 · 선택)</label><input id="pricing-vertex-input" name="vertex_input_per_1m" type="number" min="0" step="any" inputmode="decimal" placeholder="예: 0.75 (미입력 시 미산정)" aria-describedby="pricing-vertex-help" disabled></div>
+      <div><label id="pricing-vertex-output-label" for="pricing-vertex-output">Vertex 출력·추론 단가 (USD / 100만 토큰 · 선택)</label><input id="pricing-vertex-output" name="vertex_output_per_1m" type="number" min="0" step="any" inputmode="decimal" placeholder="예: 3.75 (미입력 시 미산정)" aria-describedby="pricing-vertex-help" disabled></div>
+    </div>
+    <div id="pricing-fx-wrap">
+      <label for="pricing-fx-rate">적용 환율 (1 USD당 원화)</label>
+      <div class="pricing-fx-row">
+        <input id="pricing-fx-rate" name="usd_krw_rate" type="number" min="0.0001" step="any" inputmode="decimal" placeholder="예: 1400" aria-describedby="pricing-fx-preview" disabled>
+        <button id="fetch-fx-rate" class="button secondary small" type="button" disabled>현재 환율 불러오기</button>
+      </div>
+      <p id="pricing-fx-preview" class="muted small" role="status"></p>
+    </div>
+    <p id="pricing-vertex-help" class="muted small">Vertex Gemini를 사용한 작업에만 적용합니다. 추론(thinking) 토큰도 출력 단가로 합산하며 입력·출력 단가는 함께 입력합니다.</p>
+  </div>
+  <div class="form-actions"><button id="reset-pricing" class="button quiet" type="button" disabled>단가 초기화</button><button id="save-pricing" class="button primary" type="submit" disabled>단가 저장</button></div>
+</form>
 <section class="panel connections-panel" aria-labelledby="connections-heading">
   <div class="panel-heading"><div><h2 id="connections-heading">외부 서비스 연결</h2><p class="muted small">등록·설정 검사·실제 시험·신규 작업 적용을 구분합니다. 실제 시험은 전송·과금 확인 후에만 1회 요청합니다.</p></div><button id="reload-connections" type="button" class="button secondary small">연결 다시 불러오기</button></div>
   <p id="connections-error" class="alert error inset" role="alert" hidden></p>

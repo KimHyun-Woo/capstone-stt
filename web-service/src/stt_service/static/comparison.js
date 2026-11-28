@@ -1,6 +1,7 @@
 import { $, duration, json, timecode } from "./common.js";
 
 const number = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 2});
+const preciseNumber = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 4});
 const ratio = value => number.format(value * 100) + "%";
 
 function rows(id, entries) {
@@ -27,7 +28,12 @@ export function initComparison(path, jobNow) {
 
   function render(data, job) {
     const {cost, quality, changes} = data;
-    const money = value => value == null ? "미산정" : number.format(Number(value)) + (cost.currency === "KRW" ? "원" : " " + cost.currency);
+    const money = value => {
+      if (value == null) return "미산정";
+      const amount = Number(value);
+      const formatter = cost.currency !== "KRW" && amount !== 0 && Math.abs(amount) < 0.01 ? preciseNumber : number;
+      return formatter.format(amount) + (cost.currency === "KRW" ? "원" : " " + cost.currency);
+    };
     const saving = Number(cost.savings);
     $("comparison-cost").textContent = cost.savings == null ? cost.reason
       : (saving < 0 ? "예상 추가 비용 " : "예상 절감액 ") + money(Math.abs(saving));
@@ -35,6 +41,7 @@ export function initComparison(path, jobNow) {
       cost.savings_ratio == null ? (cost.savings != null ? cost.reason : "") :
         (saving < 0 ? "추가 비용률 " : "절감률 ") + ratio(Math.abs(cost.savings_ratio)),
       cost.effective_date ? "단가 기준 " + cost.effective_date : "",
+      cost.source === "server" && cost.currency ? "서버 설정 단가" : cost.source === "job" ? "작업별 단가" : "",
     ].filter(Boolean).join(" · ");
     const amounts = [["전체 CLOVA 예상액", money(cost.full)], ["하이브리드 예상액", money(cost.hybrid)],
       ["선택 구간 CLOVA", money(cost.clova)], ["유료 LLM", money(cost.llm)], ["원본 음성", duration(job.duration_ms)]];

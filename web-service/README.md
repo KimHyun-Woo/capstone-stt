@@ -297,6 +297,8 @@ Vertex의 추가 요청은 내부 접수에서도 명시적 확인을 요구하�
 | `POST /v1/jobs/{id}/resume` | 확인한 계획·필수 요청 키로 새 재개 작업 접수 |
 | `POST /v1/jobs/{id}/cancel`, `GET /v1/queue` | 대기 취소·접수 현황과 한도 |
 | `GET /v1/admin/settings`, `PATCH /v1/admin/settings` | 전역 설정 조회·변경. 변경 시 `expected_revision` 필요 |
+| `GET/PUT/DELETE /v1/admin/settings/pricing` | 비용 비교용 서버 기본 단가(`var/pricing.json`) 조회·저장·초기화 (USD→KRW 환율 환산 지원) |
+| `GET /v1/admin/settings/pricing/exchange-rate` | 사용자가 요청할 때만 공개 ECB 기준 환율(Frankfurter) 1회 조회 |
 | `/v1/admin/connections` | 연결 버전 등록/조회·로컬 검사·명시적 시험·신규 적용/중지·폐기. [관리 세션·CSRF와 상세 경로](../docs/web-provider-connection-plan.md) |
 | `GET /healthz` | API 상태·워커 연결. 모델 로딩 성공을 의미하지 않음 |
 | `/docs` | OpenAPI 시험 화면 |
@@ -361,7 +363,8 @@ uv sync --locked
 완료 작업의 **처리 기록 → 비용·품질 비교**는 저장 결과를 읽습니다. API는 `GET /v1/jobs/{id}/comparison`입니다. 작업별 선택 자료는 데이터 디렉터리의 `jobs/{id}/result.json`과 같은 폴더에 둡니다. 자료가 없는 작업도 변경 문장을 비교할 수 있습니다.
 
 - 같은 음성의 정답 전사문(시간표시 없는 UTF-8 TXT)이 있으면 웹 환경에서 `python -m stt_service.comparison_cer <result.json 경로> <정답.txt 경로>`를 실행합니다. 오프라인에서 정답을 소문자화하고 문자·숫자만 남긴 뒤 로컬 구간에 정렬합니다. 같은 분할을 사용해 두 오류 수를 계산하고 `comparison-cer.json`을 저장합니다.
-- `comparison-pricing.json`은 운영자가 확보한 단가와 사용량으로 작성합니다. 아래는 필드 형식 예시입니다. 실제 작업 UUID와 결과 파일의 SHA-256을 넣고, 금액은 지정 통화 기본 단위로 입력합니다. 전체 CLOVA 기준은 음성 길이를 `unit_ms`로 나누어 올림한 과금 단위 수에 `unit_price`를 곱합니다. 이 단가 구조가 해당 계약과 일치할 때 사용합니다.
+- **서버 기본 단가 (`var/pricing.json`)**: `/settings`의 **비용 비교 단가** 또는 `PUT /v1/admin/settings/pricing`으로 CLOVA Speech 15초당 단가와(선택) Vertex Gemini 100만 토큰당 입력·출력(추론 포함) 단가를 한 번 저장해 두면, 작업별 `comparison-pricing.json`이 없는 완료 로컬 작업의 계보 사용량(CLOVA 확정 시도 수·Vertex 토큰 합계)으로 예상 비용과 절감률을 자동 계산합니다. `/settings`에서는 공식 요금표 링크와 모델별 참고 프리셋을 채울 수 있으며, 원화(KRW) 비교 시 Vertex USD 단가와 적용 환율(수동 입력 또는 버튼 클릭 1회로 공개 ECB 기준 환율 조회)을 입력하면 원화로 자동 환산해 저장합니다. 실패·미확정 CLOVA 시도나 토큰 미확인 요청이 포함되면 추정값을 만들지 않고 사유를 표시하며, Mock 작업은 모의 작업 안내를 표시합니다.
+- **작업별 단가 파일 (`comparison-pricing.json`)**: 특정 작업에 대해 운영자가 확보한 단가와 사용량을 직접 고정하려면 작업 폴더에 작성합니다. 작업별 파일이 있으면 서버 기본 단가보다 우선합니다. 아래는 필드 형식 예시입니다. 실제 작업 UUID와 결과 파일의 SHA-256을 넣고, 금액은 지정 통화 기본 단위로 입력합니다. 전체 CLOVA 기준은 음성 길이를 `unit_ms`로 나누어 올림한 과금 단위 수에 `unit_price`를 곱합니다. 이 단가 구조가 해당 계약과 일치할 때 사용합니다.
 - `runs`에는 최초 작업부터 현재 작업까지 각 ID를 한 번씩 넣습니다. 각 행은 같은 단가 기준에서 해당 실행이 **새로** 시도해 과금 대상임이 확인된 CLOVA 단위 수와 유료 LLM 예상액입니다. 재사용한 호출은 원래 실행에서만 셉니다. 미사용이 확인되면 0, 사용량이나 과금 여부가 불분명하면 null입니다. 계보가 누락되면 합계를 산정하지 않습니다. Mock 작업은 모의 예시로 표시합니다.
 
 ```json

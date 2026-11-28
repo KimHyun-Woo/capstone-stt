@@ -1339,6 +1339,21 @@ footer {
   cursor: pointer
 }
 
+.pricing-panel { margin-top: 32px }
+.pricing-panel>.panel-heading { border-bottom: 1px solid var(--border) }
+.pricing-panel>.inset { margin: 16px 24px 0 }
+.pricing-helper { padding: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); display: grid; gap: 12px; margin-bottom: 8px }
+.pricing-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px }
+.pricing-preset-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; align-items: end; gap: 12px }
+.pricing-preset-row label { display: block; margin-top: 0; margin-bottom: 6px; font-size: 13px }
+.pricing-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px }
+.pricing-grid label { display: block; margin-top: 0; margin-bottom: 8px }
+.pricing-fx-row { display: grid; grid-template-columns: minmax(0,220px) auto; align-items: center; justify-content: start; gap: 12px; margin-top: 8px }
+#pricing-vertex-unit-wrap label, #pricing-fx-wrap>label { display: block; margin-top: 8px; margin-bottom: 6px }
+#pricing-fx-preview { margin-top: 8px }
+@media(max-width:780px) { .pricing-preset-row { grid-template-columns: 1fr } }
+@media(max-width:640px) { .pricing-grid, .pricing-fx-row { grid-template-columns: 1fr } }
+
 .connections-panel { margin-top: 32px }
 .connections-panel>.inset { margin: 0 24px 16px }
 .connection-tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px 12px }

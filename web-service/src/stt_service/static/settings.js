@@ -2,9 +2,310 @@ import { $, json, message, bytes, durationLimit, llmLabel, showMode, scaleBudget
 import { initConnections } from "./connections.js";
 import { initConnectionGuide } from "./connection-guide.js";
 
+const CLOVA_PRESETS = [
+  { id: "clova-basic", label: "CLOVA Speech 장문 인식 Basic · 음성 인식 (5원 / 15초 · 기본)", krw: "5" },
+  { id: "clova-basic-diarization", label: "CLOVA Speech Basic + 화자 인식 (7원 / 15초)", krw: "7" },
+];
+
+const VERTEX_PRESETS = [
+  { id: "gemini-3.8-flash-intro", model: "gemini-3.8-flash", label: "Gemini 3.8 Flash · 프로모션 (~2026-12-31, $0.75 / $3.75)", inUsd: "0.75", outUsd: "3.75" },
+  { id: "gemini-3.8-flash-std", model: "gemini-3.8-flash", label: "Gemini 3.8 Flash · 기본 요금 (2027-01-01~, $1.50 / $7.50)", inUsd: "1.50", outUsd: "7.50" },
+  { id: "gemini-2.5-flash", model: "gemini-2.5-flash", label: "Gemini 2.5 Flash ($0.30 / $2.50)", inUsd: "0.30", outUsd: "2.50" },
+  { id: "gemini-2.5-flash-lite", model: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite ($0.10 / $0.40)", inUsd: "0.10", outUsd: "0.40" },
+  { id: "gemini-2.5-pro", model: "gemini-2.5-pro", label: "Gemini 2.5 Pro · 200K 이하 ($1.25 / $10.00)", inUsd: "1.25", outUsd: "10.00" },
+  { id: "gemini-3.1-pro", model: "gemini-3.1-pro", label: "Gemini 3.1 Pro · 200K 이하 ($2.00 / $12.00)", inUsd: "2.00", outUsd: "12.00" },
+  { id: "none", model: "", label: "Vertex 미사용 (입력칸 비우기)", inUsd: "", outUsd: "" },
+];
+
+const krwNumber = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
+
+function todayDateValue() {
+  const now = new Date();
+  const offset = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
+}
+
+function initPricing() {
+  const form = $("pricing-form");
+  if (!form) return { syncActiveModel() {} };
+  const fieldIds = [
+    "pricing-clova-preset",
+    "pricing-vertex-preset",
+    "pricing-currency",
+    "pricing-date",
+    "pricing-clova-price",
+    "pricing-vertex-unit",
+    "pricing-vertex-input",
+    "pricing-vertex-output",
+    "pricing-fx-rate",
+  ];
+  let state = null, busy = false, fetchingFx = false, fxNote = "", recommendedModel = "";
+
+  function populatePresets() {
+    $("pricing-clova-preset").replaceChildren(
+      ...CLOVA_PRESETS.map(preset => {
+        const option = document.createElement("option");
+        option.value = preset.id;
+        option.textContent = preset.label;
+        return option;
+      })
+    );
+    $("pricing-vertex-preset").replaceChildren(
+      ...VERTEX_PRESETS.map(preset => {
+        const option = document.createElement("option");
+        option.value = preset.id;
+        option.textContent = preset.label;
+        return option;
+      })
+    );
+  }
+  populatePresets();
+
+  function useUsdFx() {
+    return $("pricing-currency").value === "KRW" && $("pricing-vertex-unit").value === "usd_fx";
+  }
+
+  function validationError() {
+    const hasIn = $("pricing-vertex-input").value.trim() !== "";
+    const hasOut = $("pricing-vertex-output").value.trim() !== "";
+    if (hasIn !== hasOut) {
+      return "Vertex 입력 단가와 출력·추론 단가는 함께 입력하거나 둘 다 비워 두세요.";
+    }
+    if (useUsdFx() && hasIn && hasOut) {
+      const fx = $("pricing-fx-rate").valueAsNumber;
+      if (!Number.isFinite(fx) || fx <= 0) {
+        return "Vertex USD 단가를 원화로 환산하려면 적용 환율(1 USD당 원화)을 입력하거나 ‘현재 환율 불러오기’를 눌러 주세요.";
+      }
+    }
+    return "";
+  }
+
+  function updateLabelsAndPreview() {
+    const currency = $("pricing-currency").value;
+    const isKrw = currency === "KRW";
+    const fxMode = useUsdFx();
+    $("pricing-vertex-unit-wrap").hidden = !isKrw;
+    $("pricing-fx-wrap").hidden = !fxMode;
+    $("pricing-clova-label").textContent = `CLOVA Speech 15초당 단가 (${isKrw ? "KRW · 원" : currency})`;
+    const unitLabel = fxMode ? "USD" : isKrw ? "KRW · 원" : currency;
+    $("pricing-vertex-input-label").textContent = `Vertex 입력 단가 (${unitLabel} / 100만 토큰 · 선택)`;
+    $("pricing-vertex-output-label").textContent = `Vertex 출력·추론 단가 (${unitLabel} / 100만 토큰 · 선택)`;
+    $("pricing-vertex-input").placeholder = fxMode ? "예: 0.75 (미입력 시 미산정)" : "미입력 시 Vertex 미산정";
+    $("pricing-vertex-output").placeholder = fxMode ? "예: 3.75 (미입력 시 미산정)" : "미입력 시 Vertex 미산정";
+
+    if (!fxMode) {
+      $("pricing-fx-preview").textContent = "";
+      return;
+    }
+    const inVal = $("pricing-vertex-input").valueAsNumber;
+    const outVal = $("pricing-vertex-output").valueAsNumber;
+    const fxVal = $("pricing-fx-rate").valueAsNumber;
+    const parts = [];
+    if (Number.isFinite(inVal) && Number.isFinite(outVal) && Number.isFinite(fxVal) && fxVal > 0) {
+      parts.push(
+        `환산 적용액(100만 토큰당): 입력 ${krwNumber.format(inVal * fxVal)}원 · 출력·추론 ${krwNumber.format(outVal * fxVal)}원`
+      );
+    } else if ($("pricing-vertex-input").value.trim() !== "" || $("pricing-vertex-output").value.trim() !== "") {
+      parts.push("환율을 입력하거나 ‘현재 환율 불러오기’를 누르면 원화 환산액이 표시됩니다.");
+    } else {
+      parts.push("Vertex 단가를 비워 두면 환율 없이 CLOVA 단가만 저장할 수 있습니다.");
+    }
+    if (fxNote) parts.push(fxNote);
+    $("pricing-fx-preview").textContent = parts.join(" · ");
+  }
+
+  function payload() {
+    const currency = $("pricing-currency").value;
+    const clova = $("pricing-clova-price").value.trim();
+    const vIn = $("pricing-vertex-input").value.trim();
+    const vOut = $("pricing-vertex-output").value.trim();
+    const fx = $("pricing-fx-rate").value.trim();
+    if (useUsdFx() && vIn !== "" && vOut !== "") {
+      return {
+        currency,
+        effective_date: $("pricing-date").value,
+        clova_unit_ms: 15000,
+        clova_unit_price: clova,
+        vertex_input_usd_per_1m: vIn,
+        vertex_output_usd_per_1m: vOut,
+        usd_krw_rate: fx,
+      };
+    }
+    return {
+      currency,
+      effective_date: $("pricing-date").value,
+      clova_unit_ms: 15000,
+      clova_unit_price: clova,
+      vertex_input_per_1m: vIn === "" ? null : vIn,
+      vertex_output_per_1m: vOut === "" ? null : vOut,
+    };
+  }
+
+  function controls() {
+    updateLabelsAndPreview();
+    for (const id of fieldIds) $(id).disabled = busy || !state;
+    const error = validationError();
+    $("pricing-vertex-output").setCustomValidity(
+      $("pricing-vertex-input").value.trim() !== "" !== ($("pricing-vertex-output").value.trim() !== "") ? error : ""
+    );
+    $("pricing-fx-rate").setCustomValidity(
+      useUsdFx() && $("pricing-vertex-input").value.trim() !== "" && $("pricing-vertex-output").value.trim() !== "" && error
+        ? error
+        : ""
+    );
+    $("apply-pricing-preset").disabled = busy || !state;
+    $("fetch-fx-rate").disabled = busy || fetchingFx || !state || !useUsdFx();
+    $("fetch-fx-rate").textContent = fetchingFx ? "환율 조회 중…" : "현재 환율 불러오기";
+    $("save-pricing").disabled = busy || fetchingFx || !state || Boolean(error) || !form.checkValidity();
+    $("reset-pricing").disabled = busy || fetchingFx || !state || (!state.configured && !state.error);
+  }
+
+  function render(data) {
+    state = data;
+    const badge = $("pricing-state");
+    badge.className = "badge" + (data.configured ? " success" : data.error ? " failure" : "");
+    badge.textContent = data.configured ? "설정됨" : data.error ? "형식 오류" : "미설정";
+    const p = data.pricing;
+    if (p?.currency && ![...$("pricing-currency").options].some(opt => opt.value === p.currency)) {
+      const opt = document.createElement("option");
+      opt.value = p.currency;
+      opt.textContent = p.currency;
+      $("pricing-currency").append(opt);
+    }
+    $("pricing-currency").value = p?.currency || "KRW";
+    $("pricing-date").value = p?.effective_date || todayDateValue();
+    $("pricing-clova-price").value = p?.clova_unit_price != null ? String(p.clova_unit_price) : "";
+    const hasUsdFx = p?.currency === "KRW" && p?.usd_krw_rate != null && p?.vertex_input_usd_per_1m != null && p?.vertex_output_usd_per_1m != null;
+    if (hasUsdFx) {
+      $("pricing-vertex-unit").value = "usd_fx";
+      $("pricing-vertex-input").value = String(p.vertex_input_usd_per_1m);
+      $("pricing-vertex-output").value = String(p.vertex_output_usd_per_1m);
+      $("pricing-fx-rate").value = String(p.usd_krw_rate);
+    } else if (p?.currency === "KRW" && p?.vertex_input_per_1m != null) {
+      $("pricing-vertex-unit").value = "direct";
+      $("pricing-vertex-input").value = String(p.vertex_input_per_1m);
+      $("pricing-vertex-output").value = String(p.vertex_output_per_1m);
+      $("pricing-fx-rate").value = "";
+    } else {
+      $("pricing-vertex-unit").value = "usd_fx";
+      $("pricing-vertex-input").value = p?.vertex_input_per_1m != null ? String(p.vertex_input_per_1m) : "";
+      $("pricing-vertex-output").value = p?.vertex_output_per_1m != null ? String(p.vertex_output_per_1m) : "";
+      $("pricing-fx-rate").value = "";
+    }
+    message("pricing-error", data.error || "");
+  }
+
+  async function load() {
+    if (busy) return;
+    busy = true; controls(); message("pricing-success");
+    try { render(await json("/v1/admin/settings/pricing")); }
+    catch (error) { message("pricing-error", error.message); }
+    finally { busy = false; controls(); }
+  }
+
+  $("apply-pricing-preset").addEventListener("click", () => {
+    if (busy || !state) return;
+    const clovaPreset = CLOVA_PRESETS.find(item => item.id === $("pricing-clova-preset").value);
+    const vertexPreset = VERTEX_PRESETS.find(item => item.id === $("pricing-vertex-preset").value);
+    const currency = $("pricing-currency").value;
+    if (currency === "KRW") {
+      if (clovaPreset) $("pricing-clova-price").value = clovaPreset.krw;
+      $("pricing-vertex-unit").value = "usd_fx";
+    }
+    if (vertexPreset) {
+      $("pricing-vertex-input").value = vertexPreset.inUsd;
+      $("pricing-vertex-output").value = vertexPreset.outUsd;
+    }
+    if (!$("pricing-date").value) $("pricing-date").value = todayDateValue();
+    const needsFx = useUsdFx() && $("pricing-vertex-input").value.trim() !== "" && !$("pricing-fx-rate").value.trim();
+    message("pricing-error", needsFx ? "" : validationError());
+    message(
+      "pricing-success",
+      needsFx
+        ? "공식 요금표 참고값을 채웠습니다. ‘현재 환율 불러오기’를 누르거나 적용 환율을 입력한 뒤 ‘단가 저장’을 눌러 주세요."
+        : currency === "KRW"
+          ? "공식 요금표 참고값을 입력칸에 채웠습니다. 환율과 공식 요금표를 확인한 뒤 ‘단가 저장’을 누르세요."
+          : "Vertex USD 참고값을 채웠습니다. CLOVA 단가는 현재 통화에 맞춰 입력한 뒤 ‘단가 저장’을 누르세요."
+    );
+    controls();
+    if (needsFx) $("pricing-fx-rate").focus();
+  });
+
+  $("fetch-fx-rate").addEventListener("click", async () => {
+    if (busy || fetchingFx || !state || !useUsdFx()) return;
+    fetchingFx = true; controls(); message("pricing-success"); message("pricing-error");
+    try {
+      const quote = await json("/v1/admin/settings/pricing/exchange-rate");
+      $("pricing-fx-rate").value = String(quote.rate);
+      fxNote = `${quote.source} (${quote.as_of} 기준)`;
+      message("pricing-error", validationError());
+      message("pricing-success", `기준 환율(1 USD = ${krwNumber.format(Number(quote.rate))}원 · ${quote.as_of})을 입력칸에 반영했습니다. ‘단가 저장’을 눌러 적용하세요.`);
+    } catch (error) {
+      message("pricing-error", error.message);
+    } finally {
+      fetchingFx = false;
+      controls();
+    }
+  });
+
+  form.addEventListener("input", (event) => {
+    if (event.target?.id === "pricing-fx-rate") fxNote = "";
+    message("pricing-success");
+    message("pricing-error", validationError());
+    controls();
+  });
+  form.addEventListener("change", () => {
+    message("pricing-error", validationError());
+    controls();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const error = validationError();
+    if (error) { message("pricing-error", error); controls(); return; }
+    if (busy || fetchingFx || !state || !form.reportValidity()) return;
+    busy = true; controls(); message("pricing-success");
+    try {
+      const data = await json("/v1/admin/settings/pricing", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload()),
+      });
+      render(data);
+      message("pricing-success", "서버 기본 단가를 저장했습니다. 완료 작업의 비용·품질 비교 화면에서 바로 확인할 수 있습니다.");
+    } catch (err) {
+      message("pricing-error", err.message);
+    } finally { busy = false; controls(); }
+  });
+  $("reset-pricing").addEventListener("click", async () => {
+    if (busy || fetchingFx || !state) return;
+    busy = true; controls(); message("pricing-success");
+    try {
+      fxNote = "";
+      const data = await json("/v1/admin/settings/pricing", { method: "DELETE" });
+      render(data);
+      message("pricing-success", "서버 기본 단가를 초기화했습니다.");
+    } catch (error) {
+      message("pricing-error", error.message);
+    } finally { busy = false; controls(); }
+  });
+  load();
+  return {
+    syncActiveModel(modelName) {
+      if (!modelName || modelName === recommendedModel) return;
+      recommendedModel = modelName;
+      const match = VERTEX_PRESETS.find(item => item.model && modelName.startsWith(item.model));
+      if (match) {
+        $("pricing-vertex-preset").value = match.id;
+        $("pricing-preset-hint").textContent =
+          `현재 연결된 Vertex 모델(${modelName})에 맞는 참고 프리셋을 선택했습니다. 버튼으로 채운 뒤 공식 요금표와 환율을 확인해 저장하세요. (2026-11-28 확인 · VAT 별도)`;
+      }
+    },
+  };
+}
+
 export function initSettings() {
   const providers = { local_stt_provider: "local-provider", llm_provider: "llm-provider", cloud_stt_provider: "cloud-provider" };
   let loaded, baselinePercent, busy = false, conflict = false;
+  const pricing = initPricing();
   function changes() {
     const patch = {};
     if (!loaded) return patch;
@@ -91,6 +392,7 @@ export function initSettings() {
     $("settings-formats").textContent = value.limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ");
     $("settings-size").textContent = `최대 ${bytes(value.limits.max_file_bytes)}`;
     $("settings-duration").textContent = `최대 ${durationLimit(value.limits.max_duration_ms)}`;
+    pricing.syncActiveModel(value.llm_models?.vertex_gemini || "");
   }
   async function load() {
     if (busy) return;
