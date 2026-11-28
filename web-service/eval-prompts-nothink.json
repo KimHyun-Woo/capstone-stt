@@ -1,9 +1,9 @@
 [
   {"name": "base"},
-  {"name": "nothink", "thinking_level": "minimal"},
+  {"name": "nothink", "thinking_level": "low"},
   {
     "name": "nothink_terse",
-    "thinking_level": "minimal",
+    "thinking_level": "low",
     "batch_size": 30,
     "context": false,
     "confidence": false,

@@ -35,7 +35,7 @@ from stt_service.domain.timing import timed
 from .llm import SYSTEM_PROMPT, _parse_json, _strict_object, build_batches
 
 # Experiment hook (hybrid_eval only): extra generationConfig keys such as
-# {"thinkingConfig": {"thinkingLevel": "minimal"}}. Empty for the web service.
+# {"thinkingConfig": {"thinkingLevel": "low"}}. Empty for the web service.
 EXTRA_GENERATION_CONFIG: dict = {}
 
 
