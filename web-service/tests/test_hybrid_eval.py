@@ -203,3 +203,31 @@ def test_thinking_level_variant_reaches_request_and_is_reset(tmp_path):
     assert config["thinkingConfig"] == {"thinkingLevel": "minimal"}
     assert config["responseMimeType"] == "application/json"
     assert vertex.EXTRA_GENERATION_CONFIG == {}
+
+
+class RunClova(FakeClova):
+    def transcribe(self, clip):
+        if len(clip) > 32000 * 12:  # both 9 s segments as one clip (0-19 s)
+            FakeClova.calls += 1
+            return ClipResult(text="좋은 아침 좋은 저녁", error=None, attempts=1, http_status=200)
+        return super().transcribe(clip)
+
+
+def test_merge_adjacent_picked_segments_into_one_clip(tmp_path, capsys):
+    archive, audio, clova, gemini = _setup(tmp_path)
+    work = tmp_path / "work"
+    args = ["--zip", str(archive), "--audio-dir", str(audio), "--work", str(work)]
+    args += ["--budgets", "1", "--clova", str(clova), "--merge-budgets", "1"]
+    args += ["--merge-gap-ms", "2000"]
+    FakeClova.calls = 0
+    assert main(args, clova_factory=lambda *a: pytest.fail("CLOVA called")) == 0
+    assert "약 20원" in capsys.readouterr().out  # 2 segments (2 units) + one 19 s run (2 units)
+    assert main(args + ["--yes"], clova_factory=RunClova) == 0
+    assert FakeClova.calls == 3  # 2 segments + 1 merged clip
+    rows = {r["mode"]: r for r in _rows(work / "metrics.csv")}
+    merged = rows["merged_nll"]
+    assert merged["chosen"] == "1" and merged["sent_units"] == "2" and merged["edits"] == "0"
+    # Cached: nothing sent again.
+    FakeClova.calls = 0
+    assert main(args + ["--yes"], clova_factory=RunClova) == 0
+    assert FakeClova.calls == 0

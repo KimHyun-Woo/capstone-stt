@@ -243,7 +243,7 @@ def ensure_clova_full(rec: Recording, wav: Path, client: ClovaClient, cache: Pat
     return result.text or ""
 
 
-def combination(rec: Recording, clova_edits, assessments, scorer, weight, budget) -> dict:
+def pick(rec: Recording, assessments, scorer, weight, budget) -> list:
     segments = rec.segments
     if assessments is not None:
         from stt_service import hybrid_llm
@@ -251,7 +251,86 @@ def combination(rec: Recording, clova_edits, assessments, scorer, weight, budget
         segments = hybrid_llm.attach(segments, assessments)
     units = mock_allowed_units(rec.duration_ms, budget)
     config = SelectionConfig(scorer=scorer, llm_weight=weight)
-    chosen = select_segments(segments, units, config, rec.words)
+    return select_segments(segments, units, config, rec.words)
+
+
+def merge_runs(rec: Recording, picked: set, gap_ms: int, max_ms: int) -> list[list]:
+    """Group picked segments that follow each other (gap <= gap_ms) into one clip each."""
+    runs: list[list] = []
+    for s in sorted(rec.segments, key=lambda x: x.start_ms):
+        if s.segment_id not in picked:
+            continue
+        last = runs[-1][-1] if runs else None
+        if (
+            last is not None
+            and s.start_ms - last.end_ms <= gap_ms
+            and s.end_ms - runs[-1][0].start_ms <= max_ms
+        ):
+            runs[-1].append(s)
+        else:
+            runs.append([s])
+    return runs
+
+
+def run_key(run: Sequence) -> str:
+    return f"{run[0].start_ms}-{run[-1].end_ms}"
+
+
+def merged_combination(rec: Recording, runs: Sequence, texts: Mapping[str, str]) -> dict:
+    """Each run goes to CLOVA as one clip; its text replaces the run's local text."""
+    in_run = {s.segment_id for run in runs for s in run}
+    edits = sum(e for sid, e in rec.local_edits.items() if sid not in in_run)
+    for run in runs:
+        ref = "".join(rec.references[s.segment_id] for s in run)
+        text = texts.get(run_key(run))
+        if text:
+            edits += (
+                edit_distance(normalize(text), ref)
+                if len(ref) < 1500
+                else full_text_edits(text, ref)
+            )
+        else:  # empty CLOVA answer: keep local text
+            edits += sum(rec.local_edits[s.segment_id] for s in run)
+    units = sum(billable_units(run[-1].end_ms - run[0].start_ms) for run in runs)
+    return {"edits": edits, "sent_units": units, "chosen": len(runs)}
+
+
+def merge_plan(rec, llm: Mapping, budgets, variants, weight, gap_ms, max_ms) -> dict:
+    """(mode, variant, budget) -> runs. NLL alone plus each named Gemini variant."""
+    plans = {}
+    for budget in budgets:
+        chosen = pick(rec, None, "nll_word", 0, budget)
+        plans[("merged_nll", "-", budget)] = merge_runs(
+            rec, {c.segment_id for c in chosen}, gap_ms, max_ms
+        )
+        for name in variants:
+            if name in llm:
+                chosen = pick(rec, llm[name]["assessments"], "nll_word_llm", weight, budget)
+                plans[("merged_llm", name, budget)] = merge_runs(
+                    rec, {c.segment_id for c in chosen}, gap_ms, max_ms
+                )
+    return plans
+
+
+def ensure_runs(rec: Recording, wav: Path, client: ClovaClient, cache: Path, runs) -> dict:
+    done = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+    todo = [run for run in runs if run_key(run) not in done]
+    for i, run in enumerate(todo, 1):
+        result = client.transcribe(cut_wav(wav, run[0].start_ms, run[-1].end_ms))
+        if result.error is not None and result.error.code != "PROVIDER_RESPONSE_INVALID":
+            raise SystemExit(
+                f"{rec.id} 묶음 {run_key(run)} CLOVA 실패: {result.error.code}. "
+                "저장된 묶음은 남아 있어요. 다시 실행하면 이어서 해요."
+            )
+        done[run_key(run)] = result.text or ""
+        _write(cache, done)
+        if i % 10 == 0 or i == len(todo):
+            print(f"  {rec.id} 묶음 CLOVA {i}/{len(todo)}", flush=True)
+    return done
+
+
+def combination(rec: Recording, clova_edits, assessments, scorer, weight, budget) -> dict:
+    chosen = pick(rec, assessments, scorer, weight, budget)
     picked = {c.segment_id for c in chosen}
     edits = sum(
         clova_edits.get(sid, rec.local_edits[sid]) if sid in picked else rec.local_edits[sid]
@@ -410,6 +489,14 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
     p.add_argument(
         "--clova-full", action="store_true", help="녹음 전체도 CLOVA에 1회 보내 기준선으로"
     )
+    p.add_argument(
+        "--merge-budgets",
+        help="붙어 있는 선택 구간을 묶어 한 번에 보내는 시험 예산 (예: 0.3,0.5). 추가 CLOVA 호출",
+    )
+    p.add_argument("--merge-variants", default="", help="묶음 시험할 Gemini 버전 (쉼표)")
+    p.add_argument("--merge-lambda", type=float, default=3.0)
+    p.add_argument("--merge-gap-ms", type=int, default=1000)
+    p.add_argument("--merge-max-ms", type=int, default=300_000)
     p.add_argument("--usd-krw", type=float, help="원/달러 환율. 없으면 ECB 기준 환율을 받아 옴")
     p.add_argument("--gemini-in-usd", type=float, help="기본: 서울 0.825, global 0.75")
     p.add_argument("--gemini-out-usd", type=float, help="기본: 서울 4.125, global 3.75")
@@ -426,6 +513,7 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
         json.loads(args.prompts.read_text(encoding="utf-8")) if args.prompts else [{"name": "base"}]
     )
     lambdas, budgets = _floats(args.lambdas), _floats(args.budgets)
+    merge_variants = [v.strip() for v in args.merge_variants.split(",") if v.strip()]
     regional = (GEMINI_IN_USD, GEMINI_OUT_USD)
     if args.gemini is not None:
         settings = json.loads(args.gemini.read_text(encoding="utf-8"))
@@ -469,6 +557,46 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
                     segments, _ = load_v2(loaded[rid][0])
                     last = max((s.end_ms for s in segments), default=0)
                     units += billable_units(last)
+        if args.clova and args.merge_budgets:
+            from types import SimpleNamespace
+
+            for rid in ids:
+                segments, words = load_v2(loaded[rid][0])
+                folder = args.work / rid
+                llm = {
+                    v["name"]: json.loads((folder / f"llm_{v['name']}.json").read_text("utf-8"))
+                    for v in variants
+                    if (folder / f"llm_{v['name']}.json").exists()
+                }
+                rec = SimpleNamespace(
+                    segments=segments,
+                    words=words,
+                    duration_ms=max((s.end_ms for s in segments), default=0),
+                )
+                cache = folder / "clova_runs.json"
+                done = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+                segment_cache = folder / "clova.json"
+                sent = (
+                    json.loads(segment_cache.read_text(encoding="utf-8"))
+                    if segment_cache.exists()
+                    else {}
+                )
+                seen = set()
+                for runs in merge_plan(
+                    rec,
+                    llm,
+                    _floats(args.merge_budgets),
+                    merge_variants,
+                    args.merge_lambda,
+                    args.merge_gap_ms,
+                    args.merge_max_ms,
+                ).values():
+                    for run in runs:
+                        if len(run) == 1 and run[0].segment_id in sent:
+                            continue
+                        if run_key(run) not in done and run_key(run) not in seen:
+                            seen.add(run_key(run))
+                            units += billable_units(run[-1].end_ms - run[0].start_ms)
         print("실제 호출 전 확인 (아직 아무것도 보내지 않았어요)")
         if args.clova:
             print(
@@ -613,6 +741,51 @@ def main(argv: Sequence[str] | None = None, *, gemini_transport=None, clova_fact
                             )
                             | {"gemini_won": won}
                         )
+            if args.merge_budgets:
+                plans = merge_plan(
+                    rec,
+                    llm,
+                    _floats(args.merge_budgets),
+                    merge_variants,
+                    args.merge_lambda,
+                    args.merge_gap_ms,
+                    args.merge_max_ms,
+                )
+                runs_cache = folder / "clova_runs.json"
+                # A run of one segment is the same clip as before: reuse its answer.
+                single = {
+                    run_key(r): clova[r[0].segment_id]
+                    for runs in plans.values()
+                    for r in runs
+                    if len(r) == 1 and r[0].segment_id in clova
+                }
+                if client is not None:
+                    unique = {
+                        run_key(r): r
+                        for runs in plans.values()
+                        for r in runs
+                        if run_key(r) not in single
+                    }
+                    texts = ensure_runs(rec, wav, client, runs_cache, list(unique.values()))
+                elif runs_cache.exists():
+                    texts = json.loads(runs_cache.read_text(encoding="utf-8"))
+                else:
+                    texts = {}
+                texts = texts | single
+                for (mode, name, budget), runs in plans.items():
+                    if not all(run_key(r) in texts for r in runs):
+                        continue  # not sent yet: no row rather than a wrong one
+                    won = 0.0
+                    if name != "-":
+                        won = gemini_won(
+                            llm[name], usd_krw(), args.gemini_in_usd, args.gemini_out_usd
+                        )
+                    rows.append(
+                        {"mode": mode, "variant": name}
+                        | {"lambda": args.merge_lambda if name != "-" else 0, "budget": budget}
+                        | merged_combination(rec, runs, texts)
+                        | {"gemini_won": won}
+                    )
             full = next((r for r in rows if r["mode"] == "clova_full"), rows[1])
             full_won = full["sent_units"] * WON_PER_UNIT
             for row in rows:
