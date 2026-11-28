@@ -101,7 +101,7 @@
       <label for="vertex-auth">인증 방식</label><select id="vertex-auth"><option value="adc">서버 ADC</option><option value="api_key">Google Cloud Express API 키</option></select>
       <p class="muted small">ADC는 서버 계정에서 <code>gcloud auth application-default login</code>으로 준비한 뒤 새 버전으로 등록하세요. 브라우저 로그인·인증 JSON 업로드를 대신하지 않습니다. Express 키는 프로젝트 없는 별도 경로를 사용하며 계정 적용 조건을 확인해야 합니다.</p>
       <label for="vertex-project">Google Cloud 프로젝트 ID (ADC)</label><input id="vertex-project" type="text" autocomplete="off" placeholder="프로젝트 ID">
-      <label for="vertex-location">지역 (ADC)</label><input id="vertex-location" type="text" value="global" autocomplete="off">
+      <label for="vertex-location">지역 (ADC)</label><input id="vertex-location" type="text" value="asia-northeast3" autocomplete="off"><p class="muted small">기본은 서울 리전(asia-northeast3)입니다. 고른 모델이 이 지역에서 지원되는지 시험 호출로 확인하세요. API 키 모드는 global 고정이라 서울 리전 처리가 아닙니다.</p>
       <label for="vertex-model">Gemini 모델 ID</label><input id="vertex-model" type="text" autocomplete="off" placeholder="Google Cloud 콘솔의 모델 ID">
       <label for="vertex-secret">새 API 키 (키 모드만)</label><input id="vertex-secret" type="password" autocomplete="new-password" spellcheck="false">
       <details class="connection-advanced"><summary>요청 수·출력 한도 — 처음에는 기본값을 사용하세요</summary><div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="12"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="16384"></div></div><p class="muted small">원본·재개 전체의 요청 한도와 요청별 출력 상한입니다. thinking 모델은 내부 추론 토큰도 출력 상한에 포함됩니다. 계정 전체 지출을 제한하는 기능은 아닙니다.</p></details>

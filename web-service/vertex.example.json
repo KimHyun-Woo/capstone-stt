@@ -1,6 +1,6 @@
 {
   "project_id": "replace-with-project-id",
-  "location": "global",
+  "location": "asia-northeast3",
   "model": "gemini-replace-with-enabled-model-id",
   "allow_text_export": false,
   "max_requests_per_job": 12,

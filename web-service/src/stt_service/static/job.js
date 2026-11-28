@@ -72,7 +72,10 @@ function qualityRows(metrics) {
     if (metric.status === "measured") {
       value.textContent = String(metric.value);
       if (metric.unit) value.textContent += metric.unit === "%" ? "%" : ` ${metric.unit}`;
-      if (metric.judgment) value.textContent += ` · ${metric.judgment}`;
+      if (metric.judgment) {
+        value.textContent += ` · ${metric.judgment}`;
+        row.dataset.judgment = { "경고": "warn", "실패": "fail", "발화 없음": "warn" }[metric.judgment] || "ok";
+      }
     } else {
       value.textContent = metric.status === "unavailable" ? "계산 불가" : "미측정";
       if (metric.reason) value.textContent += ` · ${metric.reason}`;
@@ -87,7 +90,9 @@ function renderQuality(report) {
   const hasSegmentMetrics = !!report?.segment_metrics?.length;
   $("job-quality").hidden = fileMetrics.length === 0 && !hasSegmentMetrics;
   const note = $("quality-note");
-  if (fileMetrics.length) note.textContent = "로컬 전사 기준";
+  if (fileMetrics.some(metric => metric.key === "transcribed_ratio")) {
+    note.textContent = "로컬 전사 기준 · 전사 비율 80% 이상 정상, 50~80% 경고, 50% 미만 실패 · 말소리가 5% 미만이면 발화 없음";
+  } else if (fileMetrics.length) note.textContent = "로컬 전사 기준";
   else if (hasSegmentMetrics) note.textContent = "파일 단위 미측정 · 구간 상세에서 확인";
   else note.textContent = "미측정";
   const values = $("quality-values");

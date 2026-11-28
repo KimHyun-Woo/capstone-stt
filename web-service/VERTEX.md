@@ -49,7 +49,7 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 | 값 | 의미 |
 | --- | --- |
 | `project_id` | 결제·크레딧을 확인한 Google Cloud 프로젝트 ID |
-| `location` | `global` 또는 선택 모델이 지원하는 지역 |
+| `location` | 기본 예제는 서울 리전 `asia-northeast3`(5조 데이터 규칙). 선택 모델이 이 지역을 지원하지 않으면 `global` 또는 지원 지역으로 바꾼다. API 키(Express) 모드는 `global` 고정 |
 | `model` | 해당 프로젝트·지역에서 사용할 실제 Gemini 모델 ID |
 | `allow_text_export` | 기본 `false`. 크레딧·요금·전송 범위 확인 후 사용자가 `true`로 변경 |
 | `max_requests_per_job` | 작업별 외부 모델 요청 수 한도. 예제 12회는 기본 배치(8구간) 기준 약 10~15분 음성을 고려한 초기값이며 제품의 음성 길이 정책이 아님 |

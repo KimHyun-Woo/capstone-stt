@@ -196,6 +196,11 @@ def test_web_upload_save_reload_and_raw_data_endpoint(tmp_path):
             collection = api.get(path + "/segments").json()
             assert collection["segments"][0]["review"] is None
             assert collection["v2_summary"] == {"vad_region_count": 1, "word_count": 2}
+            quality = {m["key"]: m for m in collection["quality"]["file_metrics"]}
+            assert quality["speech_ratio"]["value"] == 90.0
+            assert quality["speech_ratio"]["judgment"] == "정상"
+            assert quality["transcribed_ratio"]["value"] == 88.9
+            assert quality["transcribed_ratio"]["judgment"] == "정상"
             store = Store(config.data_dir)
             checkpoints = store.checkpoints(path.rsplit("/", 1)[-1])
             raw = next(c for c in checkpoints if c.stage == "v2_output")
@@ -317,6 +322,15 @@ def test_web_empty_transcription_retains_vad_distinction(tmp_path, mode):
         data = api.get(path + "/transcription-v2").json()["transcription"]
         assert not data["segments"]
         assert bool(data["vad_regions"]) == (mode == "vad_only")
+        quality = {
+            m["key"]: m for m in api.get(path + "/segments").json()["quality"]["file_metrics"]
+        }
+        if mode == "silence":
+            assert quality["speech_ratio"]["judgment"] == "발화 없음"
+            assert quality["transcribed_ratio"]["status"] == "unavailable"
+        else:
+            assert quality["transcribed_ratio"]["value"] == 0
+            assert quality["transcribed_ratio"]["judgment"] == "실패"
 
 
 def test_persisted_v2_projection_cannot_be_changed(tmp_path):
