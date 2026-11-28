@@ -416,6 +416,44 @@ def test_browser_upload_progress_preserves_other_rows_and_focus(web):
     expect(page.locator('.upload-item[data-status="accepted"]')).to_have_count(2)
 
 
+@pytest.mark.parametrize("model", ["gemini-2.5-flash-lite", "gemini-2.5-flash-lite-001"])
+def test_browser_pricing_recommends_flash_lite(web, model):
+    page, api, _ = web
+    settings = api.get("/v1/admin/settings").json()
+    settings["llm_models"]["vertex_gemini"] = model
+    page.route("**/v1/admin/settings", lambda route: route.fulfill(json=settings))
+    page.goto(str(api.base_url) + "/settings")
+    expect(page.locator("#pricing-vertex-preset")).to_have_value("gemini-2.5-flash-lite")
+    page.locator("#apply-pricing-preset").click()
+    expect(page.locator("#pricing-vertex-input")).to_have_value("0.10")
+    expect(page.locator("#pricing-vertex-output")).to_have_value("0.40")
+
+
+def test_browser_pricing_unit_changes_require_new_amounts(web):
+    page, api, _ = web
+    page.goto(str(api.base_url) + "/settings")
+    page.locator("#apply-pricing-preset").click()
+    page.locator("#pricing-fx-rate").fill("1400")
+    page.locator("#pricing-vertex-unit").select_option("direct")
+    expect(page.locator("#pricing-clova-price")).to_have_value("5")
+    expect(page.locator("#pricing-vertex-input")).to_be_empty()
+    expect(page.locator("#pricing-vertex-output")).to_be_empty()
+    expect(page.locator("#pricing-fx-rate")).to_be_empty()
+    page.locator("#pricing-vertex-input").fill("150")
+    page.locator("#pricing-vertex-output").fill("600")
+    page.locator("#pricing-currency").select_option("USD")
+    expect(page.locator("#pricing-clova-price")).to_be_empty()
+    expect(page.locator("#pricing-vertex-input")).to_be_empty()
+    expect(page.locator("#pricing-vertex-output")).to_be_empty()
+    expect(page.locator("#save-pricing")).to_be_disabled()
+    page.locator("#pricing-clova-price").fill("0.004")
+    page.locator("#save-pricing").click()
+    expect(page.locator("#pricing-state")).to_have_text("설정됨")
+    pricing = api.get("/v1/admin/settings/pricing").json()["pricing"]
+    assert pricing["currency"] == "USD" and pricing["clova_unit_price"] == "0.004"
+    assert pricing["vertex_input_per_1m"] is None
+
+
 def test_browser_settings_conflict_and_new_job_only(web):
     page, api, _ = web
     before = api.post("/v1/jobs", files={"file": ("before.wav", wave_bytes())}).json()["job_id"]

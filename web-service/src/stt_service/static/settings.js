@@ -153,7 +153,7 @@ function initPricing() {
         ? error
         : ""
     );
-    $("apply-pricing-preset").disabled = busy || !state;
+    $("apply-pricing-preset").disabled = busy || !state || !["KRW", "USD"].includes($("pricing-currency").value);
     $("fetch-fx-rate").disabled = busy || fetchingFx || !state || !useUsdFx();
     $("fetch-fx-rate").textContent = fetchingFx ? "환율 조회 중…" : "현재 환율 불러오기";
     $("save-pricing").disabled = busy || fetchingFx || !state || Boolean(error) || !form.checkValidity();
@@ -254,7 +254,18 @@ function initPricing() {
     message("pricing-error", validationError());
     controls();
   });
-  form.addEventListener("change", () => {
+  form.addEventListener("change", (event) => {
+    const currencyChanged = event.target.id === "pricing-currency";
+    if (currencyChanged || event.target.id === "pricing-vertex-unit") {
+      if (currencyChanged) $("pricing-clova-price").value = "";
+      $("pricing-vertex-input").value = "";
+      $("pricing-vertex-output").value = "";
+      $("pricing-fx-rate").value = "";
+      fxNote = "";
+      message("pricing-success", currencyChanged
+        ? "비교 통화를 변경했습니다. 새 통화 기준으로 단가를 입력해 주세요."
+        : "Vertex 입력 단위를 변경했습니다. 새 단위 기준으로 Vertex 단가를 입력해 주세요.");
+    }
     message("pricing-error", validationError());
     controls();
   });
@@ -292,7 +303,9 @@ function initPricing() {
     syncActiveModel(modelName) {
       if (!modelName || modelName === recommendedModel) return;
       recommendedModel = modelName;
-      const match = VERTEX_PRESETS.find(item => item.model && modelName.startsWith(item.model));
+      const match = VERTEX_PRESETS
+        .filter(item => item.model && (modelName === item.model || modelName.startsWith(item.model + "-")))
+        .sort((a, b) => b.model.length - a.model.length)[0];
       if (match) {
         $("pricing-vertex-preset").value = match.id;
         $("pricing-preset-hint").textContent =
