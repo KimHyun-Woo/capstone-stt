@@ -5,9 +5,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .models import ErrorInfo
+from .models import CURRENT_CLOVA_SELECTION, LEGACY_CLOVA_SELECTION, ClovaSelectionPolicy, ErrorInfo
 
 CLOVA_UNIT_MS = 15_000
+CLOVA_MAX_CLIP_MS = 300_000
 CLOVA_RAW_DURATION_TOLERANCE_SEC = 1e-6
 ClovaWindowState = Literal[
     "replaced", "empty", "failed", "mapping_failed", "not_sent", "unconfirmed"
@@ -23,13 +24,24 @@ def clova_target_range(
     end_ms: int,
     raw_start_sec: float | None = None,
     raw_end_sec: float | None = None,
+    *,
+    policy: ClovaSelectionPolicy = LEGACY_CLOVA_SELECTION,
 ) -> tuple[int, int] | None:
-    """Return the single-unit (<=15s) CLOVA clip bounds for a segment, or None if too long.
+    """Use one common ms grid for word boundaries under the duration-based policy.
+
+    Legacy jobs admit only single-unit clips (up to 15 seconds).
 
     V2 outward-rounds sample-precise word timestamps (floor start, ceil end), which turns
     an exact 15.0s window with sub-millisecond offset into 15,001ms. Trim that 1ms rounding
     overshoot back inside [start_ms, end_ms] so the sent clip stays within one 15s unit.
     """
+    if policy == CURRENT_CLOVA_SELECTION:
+        if raw_start_sec is not None and raw_end_sec is not None:
+            # The same raw boundary must produce the same integer on both sides.
+            start_ms = max(start_ms, round(raw_start_sec * 1000))
+            end_ms = min(end_ms, round(raw_end_sec * 1000))
+        return (start_ms, end_ms) if 0 < end_ms - start_ms <= CLOVA_MAX_CLIP_MS else None
+
     if 0 < end_ms - start_ms <= CLOVA_UNIT_MS:
         return start_ms, end_ms
     if (
@@ -60,7 +72,7 @@ class ClovaTarget(BaseModel):
 
     @model_validator(mode="after")
     def valid_range(self):
-        if not 0 < self.duration_ms <= CLOVA_UNIT_MS:
+        if not 0 < self.duration_ms <= CLOVA_MAX_CLIP_MS:
             raise ValueError("Invalid single-segment CLOVA window")
         return self
 
@@ -114,7 +126,7 @@ class ClovaWindow(BaseModel):
 class ClovaRun(BaseModel):
     model_config = ConfigDict(extra="forbid")
     connection_version: UUID
-    selection_policy: Literal["clova-word-nll-single-v1"] = "clova-word-nll-single-v1"
+    selection_policy: ClovaSelectionPolicy = LEGACY_CLOVA_SELECTION
     budget_policy: Literal["clova-estimated-15s-v1"] = "clova-estimated-15s-v1"
     allowed_units: int = Field(ge=0, strict=True)
     previous_attempts: int = Field(default=0, ge=0, strict=True)
@@ -147,7 +159,8 @@ class ClovaRun(BaseModel):
     @model_validator(mode="after")
     def validate_windows(self):
         if (
-            len(self.windows) > self.allowed_units
+            sum(estimated_clova_units(w.target.duration_ms) for w in self.windows)
+            > self.allowed_units
             or self.prior_units + self.new_units > self.allowed_units
             or self.previous_attempts > self.prior_units
         ):

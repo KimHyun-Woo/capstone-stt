@@ -436,6 +436,7 @@ class PipelineResult(BaseModel):
                     segment.end_ms,
                     raw.words[0].start_sec if raw and raw.words else None,
                     raw.words[-1].end_sec if raw and raw.words else None,
+                    policy=cloud.selection_policy,
                 )
                 if (
                     expected_bounds is None
@@ -532,6 +533,7 @@ class PipelineResult(BaseModel):
             if context.settings.cloud_stt_provider == "clova" and not self.warnings:
                 if (
                     self.clova is None
+                    or self.clova.selection_policy != context.settings.clova_selection_policy
                     or self.clova.transfer_mode != context.settings.clova_transfer_mode
                     or str(self.clova.connection_version)
                     != context.settings.clova_connection_version

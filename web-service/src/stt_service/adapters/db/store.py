@@ -202,7 +202,7 @@ class Store:
             if settings is None:
                 raise RuntimeError("설정이 초기화되지 않았습니다.")
             job.settings_revision = settings.revision
-            execution = ExecutionSettings.model_validate_json(settings.settings_json)
+            execution = ExecutionSettings.model_validate_json(settings.settings_json).for_new_jobs()
             if execution_resolver is not None:
                 execution = execution_resolver(session, execution)
             if execution.cloud_stt_provider == "clova":

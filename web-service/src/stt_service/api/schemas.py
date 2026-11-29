@@ -296,7 +296,7 @@ class Settings(ExecutionSettings):
                 )
             )
         return cls(
-            **value.model_dump(),
+            **value.for_new_jobs().model_dump(),
             revision=revision,
             supported_providers={
                 "local_stt": ["mock", engine_provider(config.local_engine)]

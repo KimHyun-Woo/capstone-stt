@@ -104,6 +104,18 @@ def main():
                     word.update(start_sec=a, end_sec=b)
                 payload["segments"].append(segment)
                 payload["vad_regions"].append({"start_sec": start, "end_sec": start + seconds})
+        if mode == "long_adjacent":
+            # Deliberately sub-ms shared boundary: outward web projection overlaps by 1 ms.
+            limits = [0.0004375, 15.3904375, 31.6364375]
+            first = payload["segments"][0]
+            payload = {"segments": [], "vad_regions": []}
+            for index, (start, end) in enumerate(zip(limits, limits[1:]), 1):
+                segment = copy.deepcopy(first)
+                segment["segment_id"] = index
+                segment["words"][0].update(start_sec=start, end_sec=start + 1)
+                segment["words"][1].update(start_sec=start + 1, end_sec=end)
+                payload["segments"].append(segment)
+                payload["vad_regions"].append({"start_sec": start, "end_sec": end})
         if mode in {"silence", "vad_only"}:
             payload["segments"] = []
             if mode == "silence":

@@ -33,9 +33,11 @@ class ClovaStage:
             units = estimated_budget_units(
                 baseline.duration_ms, context.settings.budget_ratio, CLOVA_UNIT_MS
             )
-            targets = choose_targets(baseline, units)
+            policy = context.settings.clova_selection_policy
+            targets = choose_targets(baseline, units, policy)
             mode = context.settings.clova_transfer_mode
             plan = ClovaPlan(
+                selection_policy=policy,
                 transfer_mode=mode,
                 clips=plan_clips(mode, [s.segment_id for s in baseline.segments], targets, ()),
                 baseline=baseline,
@@ -113,6 +115,7 @@ class ClovaStage:
             allowed_units=plan.allowed_units,
             previous_attempts=previous,
             previous_units=prior_units,
+            selection_policy=plan.selection_policy,
             transfer_mode=plan.transfer_mode,
             windows=[windows[target.window_id] for target in plan.targets],
         )

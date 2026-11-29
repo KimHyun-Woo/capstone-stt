@@ -4,7 +4,7 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .clova import CLOVA_UNIT_MS, ClovaTarget, estimated_clova_units
+from .clova import CLOVA_MAX_CLIP_MS, CLOVA_UNIT_MS, ClovaTarget, estimated_clova_units
 from .transcript_v2 import V2Region
 
 MODES = ("individual", "continuous", "concatenated")
@@ -52,12 +52,14 @@ def plan_clips(
     vad_regions: Sequence[V2Region],
     *,
     max_gap_ms: int = 1000,
-    max_clip_ms: int = 300_000,
+    max_clip_ms: int = CLOVA_MAX_CLIP_MS,
 ) -> list[BatchClip]:
     if mode not in MODES:
         raise ValueError("지원하지 않는 전송 방식입니다.")
     if max_gap_ms < 0 or max_clip_ms < CLOVA_UNIT_MS:
         raise ValueError("묶음 간격은 0 이상, 묶음 길이 상한은 15초 이상이어야 합니다.")
+    if any(t.duration_ms > max_clip_ms for t in targets):
+        raise ValueError("선택한 단일 구간이 요청 길이 상한을 초과합니다.")
     selected = {t.segment_id: t for t in targets}
     if len(selected) != len(targets) or len(set(segment_ids)) != len(segment_ids):
         raise ValueError("구간 ID가 중복됐습니다.")

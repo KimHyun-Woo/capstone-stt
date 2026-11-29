@@ -10,6 +10,11 @@ Outcome = Literal["success", "partial_success", "failure"]
 JobListStatus = Literal[JobStatus, Outcome]
 
 
+ClovaSelectionPolicy = Literal["clova-word-nll-single-v1", "clova-word-nll-duration-v2"]
+LEGACY_CLOVA_SELECTION = "clova-word-nll-single-v1"
+CURRENT_CLOVA_SELECTION = "clova-word-nll-duration-v2"
+
+
 def utc_timestamp(moment: datetime) -> str:
     if moment.utcoffset() is None:
         raise ValueError("시각에는 시간대가 필요합니다.")
@@ -42,6 +47,7 @@ class ExecutionSettings(BaseModel):
     vertex_connection_version: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     cloud_stt_provider: Literal["mock", "none", "clova"] = "mock"
     clova_connection_version: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
+    clova_selection_policy: ClovaSelectionPolicy = LEGACY_CLOVA_SELECTION
     clova_transfer_mode: Literal["individual", "concatenated"] = "individual"
     clova_audio_confirmed: bool = Field(default=False, strict=True)
     budget_ratio: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
@@ -50,6 +56,11 @@ class ExecutionSettings(BaseModel):
         "mock-15s-v1", "no-external-v1", "vertex-llm-v1", "clova-estimated-15s-v1"
     ] = "mock-15s-v1"
     local_engine_revision: str | None = None
+
+    def for_new_jobs(self):
+        if self.cloud_stt_provider == "clova":
+            return self.model_copy(update={"clova_selection_policy": CURRENT_CLOVA_SELECTION})
+        return self
 
     @model_validator(mode="after")
     def consistent_mode(self):

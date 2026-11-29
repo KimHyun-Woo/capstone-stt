@@ -69,6 +69,13 @@ def test_intervening_unselected_segment_overlap_and_duration_limit():
     assert all(p.requests == 2 for p in plans.values())
 
 
+def test_long_target_respects_custom_request_limit():
+    selected = [target(1, 0, 16246)]
+    with pytest.raises(ValueError, match="요청 길이 상한"):
+        compare_targets(["1"], selected, [], max_clip_ms=15000)
+    assert compare_targets(["1"], selected, [])["individual"].units == 2
+
+
 def test_saved_local_result_cli(tmp_path, capsys):
     path = tmp_path / "result.json"
     path.write_text(_local_hybrid_result(uuid4()).model_dump_json(), encoding="utf-8")

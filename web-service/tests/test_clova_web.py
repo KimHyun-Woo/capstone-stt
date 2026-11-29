@@ -101,7 +101,9 @@ def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(
         from stt_service.adapters.engines import clova_web
         from stt_service.domain.clova_plan import ClovaPlan
         from stt_service.domain.clova_receipt import ClovaReceipt
+        from stt_service.domain.models import ExecutionSettings
 
+        monkeypatch.setattr(ExecutionSettings, "for_new_jobs", lambda settings: settings)
         write = clova_web.checkpoint
         groups = {}
 
@@ -116,7 +118,7 @@ def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(
                 value = {
                     key: entry
                     for key, entry in value.items()
-                    if key not in {"clips", "transfer_mode"}
+                    if key not in {"clips", "transfer_mode", "selection_policy"}
                 }
             if stage == "clova_result":
                 receipt = ClovaReceipt.model_validate(value)
@@ -350,6 +352,77 @@ def test_concatenated_request_rounding_and_recovery(
             assert all(s["local_text"] == s["text"] for s in result["segments"])
         else:
             assert [s["text"] for s in result["segments"]] == [f"교체 {i}" for i in range(count)]
+
+
+@pytest.mark.parametrize(
+    ("budget", "sent_ms", "billed"), [(0.25, [], 0), (0.5, [15390], 2), (1, [31636], 3)]
+)
+def test_long_v2_segments_share_true_word_boundary(tmp_path, budget, sent_ms, billed):
+    from stt_service.domain.models import CURRENT_CLOVA_SELECTION
+
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=v2_profile(tmp_path, "long_adjacent"),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    calls = []
+
+    def provider(request):
+        with wave.open(io.BytesIO(request.content[request.content.index(b"RIFF") :]), "rb") as clip:
+            calls.append(clip.getnframes() // 16)
+        chunks = [{"start": 0, "end": 15390, "text": "첫 구간"}]
+        if calls[-1] > 15390:
+            chunks.append({"start": 15390, "end": 31636, "text": "둘째 구간"})
+        return httpx.Response(200, json={"result": "COMPLETED", "segments": chunks})
+
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        enable(api, budget=budget, local_provider="v2")
+        settings = api.get("/v1/admin/settings").json()
+        assert settings["clova_selection_policy"] == CURRENT_CLOVA_SELECTION
+        api.patch(
+            "/v1/admin/settings",
+            json={"expected_revision": settings["revision"], "clova_transfer_mode": "concatenated"},
+        ).raise_for_status()
+        path = submit(api, seconds=60).headers["location"]
+        with worker(config, provider) as service:
+            service.run_once()
+        job = api.get(path).json()
+        assert job["outcome"] == "success", job
+        assert calls == sent_ms
+        assert job["cost"]["estimated_billable_seconds"] == billed * 15
+        collection = api.get(path + "/segments").json()
+        a, b = collection["segments"]
+        assert a["end_ms"] - b["start_ms"] == 1
+        windows = collection["clova"]["windows"]
+        if budget == 1:
+            assert [a["text"], b["text"]] == ["첫 구간", "둘째 구간"]
+            assert windows[0]["target"]["end_ms"] == windows[1]["target"]["start_ms"] == 15390
+        assert len(windows) == {0.25: 0, 0.5: 1, 1: 2}[budget]
+
+
+def test_offline_plan_from_local_only_v2_result_with_long_segments(tmp_path, capsys):
+    from test_local_v2 import select_v2
+
+    from stt_service.clova_batch_compare import main
+
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=v2_profile(tmp_path, "long_adjacent"),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        select_v2(api)
+        path = submit(api, seconds=60, consent=False).headers["location"]
+        with Worker(config) as service:
+            service.run_once()
+        assert api.get(path).json()["outcome"] == "success"
+    result = config.data_dir / "jobs" / path.rsplit("/", 1)[1] / "result.json"
+    assert main([str(result), "--budget", "1", "--unit-price-krw", "5"]) == 0
+    report = capsys.readouterr().out
+    assert "개별 전송\t2\t31.636\t4\t20" in report
+    assert "선택 구간 연결\t1\t31.636\t3\t15" in report
 
 
 @pytest.mark.parametrize("quota_left", [False, True])
