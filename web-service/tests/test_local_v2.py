@@ -454,6 +454,28 @@ def test_timeout_kills_worker_descendants(tmp_path):
         handle.Close()
 
 
+def test_fifteen_seconds_cost_one_unit_at_every_sample_offset():
+    from math import ceil, floor
+
+    from stt_service.domain.clova import clova_target_range, estimated_clova_units
+    from stt_service.domain.models import CURRENT_CLOVA_SELECTION, DURATION_CLOVA_SELECTION
+
+    for frame in range(8016, 8048):
+        a, b, c = (frame + 240000 * i for i in range(3))
+
+        def bounds(first, last, policy=CURRENT_CLOVA_SELECTION):
+            return clova_target_range(
+                floor(first / 16), ceil(last / 16), first / 16000, last / 16000, policy=policy
+            )
+
+        start, end = bounds(a, b)
+        assert end - start == 15000 and estimated_clova_units(end - start) == 1
+        assert bounds(b, c)[0] == end
+        if a == 8024:
+            assert (start, end) == (502, 15502)
+            assert bounds(a, b, DURATION_CLOVA_SELECTION) == (501, 15502)
+
+
 def test_clova_target_range_trims_v2_15s_outward_rounding_only():
     from stt_service.domain.clova import clova_target_range
 
@@ -561,7 +583,9 @@ def test_v2_exact_15s_segments_are_eligible_for_clova_selection_and_validation()
         segments=segments,
         windows=[],
         metrics=Metrics(retranscription_ratio=0, successful_retranscription_ratio=0),
-        cost=Cost(kind="unavailable", estimated_billable_seconds=0, actual_external_request_count=0),
+        cost=Cost(
+            kind="unavailable", estimated_billable_seconds=0, actual_external_request_count=0
+        ),
         local_engine=LocalProvenance(
             request_id=uuid4(),
             model_version="whisper-v2-test",

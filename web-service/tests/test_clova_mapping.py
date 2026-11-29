@@ -76,12 +76,6 @@ def test_insufficient_word_evidence_keeps_locals(words):
         {"text": "시각 없는 발화", "segments": [{"start": 0, "end": 10, "text": ""}]},
         {"segments": [{"start": True, "end": 10, "text": "하나"}]},
         {"segments": [{"start": 0, "end": 36, "text": "하나"}]},
-        {
-            "segments": [
-                {"start": 3, "end": 8, "text": "하나"},
-                {"start": 0, "end": 4, "text": "둘"},
-            ]
-        },
         {"text": "하나 더", "segments": [{"start": 0, "end": 10, "text": "하나"}]},
     ],
 )
@@ -89,6 +83,53 @@ def test_unreliable_alignment_falls_back_for_batch(body):
     rec = parse_recognition({"result": "COMPLETED", **body})
     assert all(v.state == "mapping_failed" for v in assign_response(CLIP, rec).values())
     assert assign_response(BatchClip(CLIP.pieces[:1]), rec)["a"].replacement == rec.text
+
+
+@pytest.mark.parametrize("end", [10, None])
+def test_single_target_retains_full_text_when_segments_omit_words(end):
+    rec = parse_recognition(
+        {
+            "result": "COMPLETED",
+            "text": "alpha beta",
+            "segments": [{"start": 0, "end": end, "text": "alpha"}],
+        }
+    )
+    assert assign_response(BatchClip(CLIP.pieces[:1]), rec)["a"].replacement == "alpha beta"
+    assert all(v.state == "mapping_failed" for v in assign_response(CLIP, rec).values())
+
+
+def test_out_of_range_tail_preserves_independent_assignment():
+    clip = BatchClip((ClipPiece("a", 0, 1000, 0), ClipPiece("b", 1400, 2400, 1000)))
+    rec = parse_recognition(
+        {
+            "result": "COMPLETED",
+            "segments": [
+                {"start": 0, "end": 1000, "text": "첫째"},
+                {"start": 1000, "end": 2001, "text": "둘째"},
+            ],
+        }
+    )
+    rows = assign_response(clip, rec)
+    assert rows["a"].replacement == "첫째"
+    assert rows["b"].state == "mapping_failed"
+
+
+def test_unordered_fragments_in_one_segment_leave_other_segments_empty():
+    rows = assigned([{"start": 3, "end": 8, "text": "하나"}, {"start": 0, "end": 4, "text": "둘"}])
+    assert rows["a"].state == "mapping_failed"
+    assert rows["b"].state == rows["c"].state == "empty"
+
+
+def test_overlapping_responses_invalidate_shared_evidence_only():
+    rows = assigned(
+        [
+            {"start": 0, "end": 10, "text": "첫째"},
+            {"start": 9, "end": 20, "text": "둘째"},
+            {"start": 25, "end": 35, "text": "셋째"},
+        ]
+    )
+    assert rows["a"].state == rows["b"].state == "mapping_failed"
+    assert rows["c"].replacement == "셋째"
 
 
 def test_real_adapter_entrypoint_retains_times():

@@ -5,7 +5,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .models import CURRENT_CLOVA_SELECTION, LEGACY_CLOVA_SELECTION, ClovaSelectionPolicy, ErrorInfo
+from .models import (
+    CURRENT_CLOVA_SELECTION,
+    DURATION_CLOVA_SELECTION,
+    LEGACY_CLOVA_SELECTION,
+    ClovaSelectionPolicy,
+    ErrorInfo,
+)
 
 CLOVA_UNIT_MS = 15_000
 CLOVA_MAX_CLIP_MS = 300_000
@@ -19,6 +25,12 @@ def estimated_clova_units(duration_ms: int) -> int:
     return (duration_ms + CLOVA_UNIT_MS - 1) // CLOVA_UNIT_MS
 
 
+def _sample_boundary_ms(seconds: float) -> int:
+    # A normalized 16 kHz WAV has 16 frames/ms. Use a consistent tie rule
+    # at frame 8, including on boundaries 240,000 frames (15 s) apart.
+    return (round(seconds * 16_000) + 8) // 16
+
+
 def clova_target_range(
     start_ms: int,
     end_ms: int,
@@ -26,6 +38,7 @@ def clova_target_range(
     raw_end_sec: float | None = None,
     *,
     policy: ClovaSelectionPolicy = LEGACY_CLOVA_SELECTION,
+    duration_ms: int | None = None,
 ) -> tuple[int, int] | None:
     """Use one common ms grid for word boundaries under the duration-based policy.
 
@@ -36,6 +49,14 @@ def clova_target_range(
     overshoot back inside [start_ms, end_ms] so the sent clip stays within one 15s unit.
     """
     if policy == CURRENT_CLOVA_SELECTION:
+        if raw_start_sec is not None and raw_end_sec is not None:
+            start_ms = _sample_boundary_ms(raw_start_sec)
+            end_ms = _sample_boundary_ms(raw_end_sec)
+        if duration_ms is not None:
+            end_ms = min(end_ms, duration_ms)
+        return (start_ms, end_ms) if 0 < end_ms - start_ms <= CLOVA_MAX_CLIP_MS else None
+
+    if policy == DURATION_CLOVA_SELECTION:
         if raw_start_sec is not None and raw_end_sec is not None:
             # The same raw boundary must produce the same integer on both sides.
             start_ms = max(start_ms, round(raw_start_sec * 1000))

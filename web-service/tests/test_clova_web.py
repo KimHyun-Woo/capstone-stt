@@ -374,7 +374,10 @@ def test_long_v2_segments_share_true_word_boundary(tmp_path, budget, sent_ms, bi
         chunks = [{"start": 0, "end": 15390, "text": "첫 구간"}]
         if calls[-1] > 15390:
             chunks.append({"start": 15390, "end": 31636, "text": "둘째 구간"})
-        return httpx.Response(200, json={"result": "COMPLETED", "segments": chunks})
+        body = {"result": "COMPLETED", "segments": chunks}
+        if len(chunks) == 1:
+            body["text"] = "첫 구간 전체"
+        return httpx.Response(200, json=body)
 
     with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
         enable(api, budget=budget, local_provider="v2")
@@ -395,10 +398,81 @@ def test_long_v2_segments_share_true_word_boundary(tmp_path, budget, sent_ms, bi
         a, b = collection["segments"]
         assert a["end_ms"] - b["start_ms"] == 1
         windows = collection["clova"]["windows"]
+        if budget == 0.5:
+            assert a["text"] == "첫 구간 전체"
         if budget == 1:
             assert [a["text"], b["text"]] == ["첫 구간", "둘째 구간"]
             assert windows[0]["target"]["end_ms"] == windows[1]["target"]["start_ms"] == 15390
         assert len(windows) == {0.25: 0, 0.5: 1, 1: 2}[budget]
+
+
+def test_resume_uses_duration_v2_boundaries_after_sample_policy_upgrade(tmp_path, monkeypatch):
+    from stt_service.domain.clova_receipt import ClovaReceipt
+    from stt_service.domain.models import DURATION_CLOVA_SELECTION, ExecutionSettings
+
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=v2_profile(tmp_path, "sample_ties"),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+
+    def fail_projection(*args):
+        raise SystemExit("interrupted after response")
+
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        enable(api, local_provider="v2")
+        revision = api.get("/v1/admin/settings").json()["revision"]
+        api.patch(
+            "/v1/admin/settings",
+            json={"expected_revision": revision, "clova_transfer_mode": "concatenated"},
+        ).raise_for_status()
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                ExecutionSettings,
+                "for_new_jobs",
+                lambda s: s.model_copy(update={"clova_selection_policy": DURATION_CLOVA_SELECTION}),
+            )
+            path = submit(api, seconds=60).headers["location"]
+        with monkeypatch.context() as patch:
+            patch.setattr(ClovaReceipt, "project", fail_projection)
+            with (
+                worker(
+                    config,
+                    lambda _: httpx.Response(
+                        200,
+                        json={
+                            "result": "COMPLETED",
+                            "segments": [
+                                {"start": 0, "end": 15001, "text": "첫째"},
+                                {"start": 15001, "end": 30001, "text": "둘째"},
+                            ],
+                        },
+                    ),
+                ) as service,
+                pytest.raises(SystemExit),
+            ):
+                service.run_once()
+
+        def offline(_):
+            pytest.fail("resume must not upload")
+
+        with worker(config, offline):
+            pass
+        plan = api.get(path + "/resume-plan").json()
+        assert plan["available"] and not plan["external_requests_required"]
+        child = api.post(
+            path + "/resume",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"expected_plan_revision": plan["plan_revision"]},
+        )
+        child.raise_for_status()
+        with worker(config, offline) as service:
+            service.run_once()
+        collection = api.get(child.headers["location"] + "/segments").json()
+        a, b = collection["clova"]["windows"]
+        assert (a["target"]["start_ms"], a["target"]["end_ms"]) == (501, 15502)
+        assert a["reused"] and b["reused"] and a["state"] == "replaced"
 
 
 def test_offline_plan_from_local_only_v2_result_with_long_segments(tmp_path, capsys):

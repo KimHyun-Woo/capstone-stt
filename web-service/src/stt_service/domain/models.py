@@ -10,9 +10,12 @@ Outcome = Literal["success", "partial_success", "failure"]
 JobListStatus = Literal[JobStatus, Outcome]
 
 
-ClovaSelectionPolicy = Literal["clova-word-nll-single-v1", "clova-word-nll-duration-v2"]
+ClovaSelectionPolicy = Literal[
+    "clova-word-nll-single-v1", "clova-word-nll-duration-v2", "clova-word-nll-sample-v3"
+]
 LEGACY_CLOVA_SELECTION = "clova-word-nll-single-v1"
-CURRENT_CLOVA_SELECTION = "clova-word-nll-duration-v2"
+DURATION_CLOVA_SELECTION = "clova-word-nll-duration-v2"
+CURRENT_CLOVA_SELECTION = "clova-word-nll-sample-v3"
 
 
 def utc_timestamp(moment: datetime) -> str:

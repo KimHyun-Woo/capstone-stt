@@ -39,12 +39,12 @@ def _clip_text(body: dict) -> str:
     pieces = body.get("segments") or []
     if not isinstance(pieces, list):
         raise ValueError("CLOVA segments가 목록이 아닙니다.")
-    text = " ".join(
+    full_text = body.get("text")
+    if isinstance(full_text, str) and full_text.strip():
+        return full_text.strip()
+    return " ".join(
         p["text"].strip() for p in pieces if isinstance(p, dict) and isinstance(p.get("text"), str)
     ).strip()
-    if not text and isinstance(body.get("text"), str):
-        text = body["text"].strip()
-    return text
 
 
 def parse_recognition(body: dict, *, strict_text: bool = True) -> Recognition:
@@ -64,7 +64,7 @@ def parse_recognition(body: dict, *, strict_text: bool = True) -> Recognition:
         if not isinstance(item, dict) or not isinstance(item.get("text"), str):
             return Recognition(text)
         start, end = item.get("start"), item.get("end")
-        if type(start) is not int or type(end) is not int or not 0 <= start < end:
+        if type(start) is not int or type(end) is not int or start >= end:
             return Recognition(text)
         words = item.get("words")
         timed_words = []
@@ -135,6 +135,10 @@ def _cut_ranges(path: Path, ranges: Iterable[tuple[int, int]], *, strict_bounds:
         total = source.getnframes()
         for start_ms, end_ms in ranges:
             first, last = start_ms * SAMPLE_RATE // 1000, end_ms * SAMPLE_RATE // 1000
+            # Normalization stores round(frame_count / 16) milliseconds. Its
+            # published EOF may exceed the physical end by at most half a ms.
+            if last > total and end_ms == round(total * 1000 / SAMPLE_RATE):
+                last = total
             if strict_bounds and not 0 <= first < last <= total:
                 raise ServiceError(
                     "CLOVA_MAPPING_FAILED", "전송 구간이 원본 음성 범위를 벗어났습니다."

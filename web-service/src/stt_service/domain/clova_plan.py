@@ -85,7 +85,12 @@ def choose_targets(
         raw_start = raw.words[0].start_sec if raw and raw.words else None
         raw_end = raw.words[-1].end_sec if raw and raw.words else None
         bounds = clova_target_range(
-            segment.start_ms, segment.end_ms, raw_start, raw_end, policy=selection_policy
+            segment.start_ms,
+            segment.end_ms,
+            raw_start,
+            raw_end,
+            policy=selection_policy,
+            duration_ms=baseline.duration_ms,
         )
         if bounds is not None:
             eligible.append(segment.model_copy(update={"start_ms": bounds[0], "end_ms": bounds[1]}))

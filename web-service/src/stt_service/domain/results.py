@@ -405,10 +405,11 @@ class PipelineResult(BaseModel):
         )
         if self.metrics != expected_metrics:
             raise ValueError("Local-only metrics mismatch")
+        transcript = self.transcription_v2
+        if isinstance(self.local_engine, ResidentProvenance):
+            transcript = self.local_engine.transcript
         raw_by_id = (
-            {str(item.segment_id): item for item in self.transcription_v2.segments}
-            if self.transcription_v2 is not None
-            else {}
+            {str(item.segment_id): item for item in transcript.segments} if transcript else {}
         )
         seen, previous_start = set(), -1
         for segment in self.segments:
@@ -437,6 +438,7 @@ class PipelineResult(BaseModel):
                     raw.words[0].start_sec if raw and raw.words else None,
                     raw.words[-1].end_sec if raw and raw.words else None,
                     policy=cloud.selection_policy,
+                    duration_ms=self.duration_ms,
                 )
                 if (
                     expected_bounds is None

@@ -53,10 +53,20 @@ def assign_response(clip: BatchClip, response: Recognition) -> dict[str, Assignm
 
     parts: dict[str, list[str]] = {sid: [] for sid in ids}
     ambiguous: set[str] = set()
+    invalid_times: set[str] = set()
     previous_end = 0
     for seg in response.segments:
-        if not previous_end <= seg.start_ms < seg.end_ms <= clip.duration_ms:
+        if seg.start_ms >= seg.end_ms:
             return dict.fromkeys(ids, fallback)
+        if seg.start_ms < previous_end or seg.end_ms > clip.duration_ms:
+            # Keep assignments outside the disputed span. An unordered fragment
+            # can also invalidate a preceding assignment in that span.
+            disputed_end = max(seg.end_ms, previous_end)
+            if seg.start_ms >= clip.duration_ms or disputed_end <= 0:
+                return dict.fromkeys(ids, fallback)
+            invalid_times.update(_overlapping_ids(clip, seg.start_ms, disputed_end))
+            previous_end = disputed_end
+            continue
         previous_end = seg.end_ms
         if not seg.text.strip():
             continue
@@ -86,7 +96,9 @@ def assign_response(clip: BatchClip, response: Recognition) -> dict[str, Assignm
 
     assigned = {}
     for sid in ids:
-        if sid in ambiguous:
+        if sid in invalid_times:
+            assigned[sid] = fallback
+        elif sid in ambiguous:
             assigned[sid] = Assignment("mapping_failed", reason="crosses_boundary")
         elif parts[sid]:
             assigned[sid] = Assignment("replaced", " ".join(parts[sid]))

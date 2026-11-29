@@ -142,6 +142,19 @@ def test_pcm_and_time_map_are_from_the_same_plan(tmp_path, mode, expected_ms):
         clip.source_range(expected_ms, expected_ms + 1)
 
 
+def test_rounding_at_wav_eof_uses_only_available_samples(tmp_path):
+    path = tmp_path / "tail.wav"
+    pcm = b"\x02\x01" * 15998
+    write_pcm(path, pcm)
+    targets = [target(1, 0, 400), target(2, 500, 1000)]
+    (clip,) = plan_clips("concatenated", ["1", "2"], targets, [])
+    with wave.open(io.BytesIO(render_batch_wav(path, clip))) as wav:
+        assert wav.readframes(wav.getnframes()) == pcm[: 400 * 32] + pcm[500 * 32 :]
+    (too_long,) = plan_clips("individual", ["1"], [target(1, 0, 1001)], [])
+    with pytest.raises(ServiceError):
+        render_batch_wav(path, too_long)
+
+
 def test_failed_export_leaves_no_partial_clips(tmp_path):
     audio = tmp_path / "short.wav"
     write_pcm(audio, bytes(32 * 3))
