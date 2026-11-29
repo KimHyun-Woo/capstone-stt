@@ -1,0 +1,103 @@
+"""Assign timed recognition text to original segments using a saved clip timeline."""
+
+from dataclasses import dataclass
+
+from .clova_batch import BatchClip
+
+
+@dataclass(frozen=True)
+class TimedText:
+    start_ms: int
+    end_ms: int
+    text: str
+    words: tuple["TimedText", ...] = ()
+
+
+@dataclass(frozen=True)
+class Recognition:
+    text: str
+    segments: tuple[TimedText, ...] = ()
+
+
+@dataclass(frozen=True)
+class Assignment:
+    state: str
+    replacement: str | None = None
+    reason: str | None = None
+
+
+def _aligned_words(segment: TimedText) -> bool:
+    """Use word times only when they account for the whole segment text in order."""
+    cursor = 0
+    previous_end = segment.start_ms
+    for word in segment.words:
+        if not previous_end <= word.start_ms < word.end_ms <= segment.end_ms:
+            return False
+        pos = segment.text.find(word.text, cursor)
+        if pos < 0 or segment.text[cursor:pos].strip():
+            return False
+        cursor = pos + len(word.text)
+        previous_end = word.end_ms
+    return bool(segment.words) and not segment.text[cursor:].strip()
+
+
+def assign_response(clip: BatchClip, response: Recognition) -> dict[str, Assignment]:
+    ids = [p.segment_id for p in clip.pieces if p.segment_id is not None]
+    if not response.text.strip():
+        return {sid: Assignment("empty", reason="empty_response") for sid in ids}
+    if len(ids) == 1:
+        return {ids[0]: Assignment("replaced", response.text)}
+    fallback = Assignment("mapping_failed", reason="unusable_timestamps")
+    if not response.segments:
+        return dict.fromkeys(ids, fallback)
+
+    parts: dict[str, list[str]] = {sid: [] for sid in ids}
+    ambiguous: set[str] = set()
+    previous_end = 0
+    for seg in response.segments:
+        if not previous_end <= seg.start_ms < seg.end_ms <= clip.duration_ms:
+            return dict.fromkeys(ids, fallback)
+        previous_end = seg.end_ms
+        if not seg.text.strip():
+            continue
+        span = clip.source_range(seg.start_ms, seg.end_ms)
+        if span is not None:
+            parts[span[0]].append(seg.text)
+            continue
+        if _aligned_words(seg):
+            cursor = 0
+            last_id = None
+            for word in seg.words:
+                pos = seg.text.index(word.text, cursor)
+                mapped = clip.source_range(word.start_ms, word.end_ms)
+                if mapped is not None:
+                    sid = mapped[0]
+                    if sid == last_id:
+                        parts[sid][-1] += seg.text[cursor:pos] + word.text
+                    else:
+                        parts[sid].append(word.text)
+                    last_id = sid
+                else:
+                    ambiguous.update(_overlapping_ids(clip, word.start_ms, word.end_ms))
+                    last_id = None
+                cursor = pos + len(word.text)
+        else:
+            ambiguous.update(_overlapping_ids(clip, seg.start_ms, seg.end_ms))
+
+    assigned = {}
+    for sid in ids:
+        if sid in ambiguous:
+            assigned[sid] = Assignment("mapping_failed", reason="crosses_boundary")
+        elif parts[sid]:
+            assigned[sid] = Assignment("replaced", " ".join(parts[sid]))
+        else:
+            assigned[sid] = Assignment("empty", reason="no_assigned_text")
+    return assigned
+
+
+def _overlapping_ids(clip: BatchClip, start_ms: int, end_ms: int):
+    return (
+        p.segment_id
+        for p in clip.pieces
+        if p.segment_id is not None and p.clip_start_ms < end_ms and start_ms < p.clip_end_ms
+    )

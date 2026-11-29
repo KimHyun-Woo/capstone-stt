@@ -1,9 +1,11 @@
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .clova import CLOVA_UNIT_MS, ClovaTarget, ClovaWindow, clova_target_range
-from .models import ErrorInfo, estimated_budget_units
+from .clova import CLOVA_UNIT_MS, ClovaTarget, clova_target_range
+from .clova_batch import BatchClip, plan_clips
+from .models import estimated_budget_units
 from .results import PipelineResult, ResidentProvenance
 from .selection import SelectionConfig, WordScore, select_segments
 
@@ -14,16 +16,35 @@ class ClovaPlan(BaseModel):
     connection_version: UUID
     allowed_units: int = Field(ge=0, strict=True)
     targets: list[ClovaTarget]
+    transfer_mode: Literal["individual", "concatenated"] = "individual"
+    # Stored in the selection checkpoint before the first upload.
+    clips: list[BatchClip] | None = None
+
+    def requests(self):
+        clips = self.clips if self.clips is not None else self.expected_clips()
+        by_id = {target.segment_id: target for target in self.targets}
+        for clip in clips:
+            members = [by_id[p.segment_id] for p in clip.pieces]
+            yield members[0].window_id, clip, members
+
+    def expected_clips(self):
+        return plan_clips(
+            self.transfer_mode, [s.segment_id for s in self.baseline.segments], self.targets, ()
+        )
 
     @model_validator(mode="after")
     def validate_selection(self):
         if self.targets != choose_targets(self.baseline, self.allowed_units):
             raise ValueError("CLOVA targets differ from the saved baseline")
+        if self.clips is not None or self.transfer_mode != "individual":
+            if self.clips != self.expected_clips():
+                raise ValueError("CLOVA clip timeline differs from selection")
         return self
 
     def validate_settings(self, settings):
         if (
-            not settings.clova_connection_version
+            settings.clova_transfer_mode != self.transfer_mode
+            or not settings.clova_connection_version
             or str(self.connection_version) != settings.clova_connection_version
             or self.allowed_units
             != estimated_budget_units(
@@ -54,9 +75,7 @@ def choose_targets(baseline: PipelineResult, units: int) -> list[ClovaTarget]:
         raw_end = raw.words[-1].end_sec if raw and raw.words else None
         bounds = clova_target_range(segment.start_ms, segment.end_ms, raw_start, raw_end)
         if bounds is not None:
-            eligible.append(
-                segment.model_copy(update={"start_ms": bounds[0], "end_ms": bounds[1]})
-            )
+            eligible.append(segment.model_copy(update={"start_ms": bounds[0], "end_ms": bounds[1]}))
     policy = SelectionConfig(scorer="nll_word_llm" if baseline.llm else "nll_word")
     return [
         ClovaTarget(
@@ -67,16 +86,3 @@ def choose_targets(baseline: PipelineResult, units: int) -> list[ClovaTarget]:
         )
         for index, item in enumerate(select_segments(eligible, units, policy, words), 1)
     ]
-
-
-def unconfirmed_window(attempt):
-    return ClovaWindow(
-        target=attempt.target,
-        state="unconfirmed",
-        attempt=attempt,
-        error=ErrorInfo(
-            code="CLOVA_UNCONFIRMED",
-            message="CLOVA 응답을 확인하지 못했습니다. 같은 구간은 다시 전송하지 않습니다.",
-            retryable=False,
-        ),
-    )

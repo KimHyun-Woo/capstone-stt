@@ -4,13 +4,16 @@ import hashlib
 import wave
 
 from stt_service.domain.checkpoints import checkpoint, checkpoint_active, saved_audio
-from stt_service.domain.clova import CLOVA_UNIT_MS, ClovaAttempt, ClovaRun, ClovaWindow
-from stt_service.domain.clova_plan import ClovaPlan, choose_targets, unconfirmed_window
+from stt_service.domain.clova import CLOVA_UNIT_MS, ClovaAttempt, ClovaRun
+from stt_service.domain.clova_batch import plan_clips
+from stt_service.domain.clova_mapping import Recognition
+from stt_service.domain.clova_plan import ClovaPlan, choose_targets
+from stt_service.domain.clova_receipt import ClovaReceipt
 from stt_service.domain.models import ErrorInfo, ServiceError, estimated_budget_units
 from stt_service.domain.results import V2_RESULT_VERSION, PipelineResult, clova_metrics
-from stt_service.domain.timing import timed
+from stt_service.domain.timing import measure_clova, timed
 
-from .clova import cut_wav
+from .clova import render_batch_wav
 
 
 class ClovaStage:
@@ -30,14 +33,18 @@ class ClovaStage:
             units = estimated_budget_units(
                 baseline.duration_ms, context.settings.budget_ratio, CLOVA_UNIT_MS
             )
+            targets = choose_targets(baseline, units)
+            mode = context.settings.clova_transfer_mode
             plan = ClovaPlan(
+                transfer_mode=mode,
+                clips=plan_clips(mode, [s.segment_id for s in baseline.segments], targets, ()),
                 baseline=baseline,
                 connection_version=context.settings.clova_connection_version,
                 allowed_units=units,
-                targets=choose_targets(baseline, units),
+                targets=targets,
             )
             windows = {}
-            retry = {target.window_id for target in plan.targets}
+            retry = {unit for unit, _, _ in plan.requests()}
             previous = 0
         plan.validate_settings(context.settings)
         if (
@@ -56,7 +63,12 @@ class ClovaStage:
             raise ServiceError(
                 "STORAGE_ERROR", "CLOVA 전송에 필요한 정규화 음성과 단계 저장소가 없습니다."
             )
-        if previous + len(retry) > plan.allowed_units:
+        prior_units = runtime.plan.clova_previous_units if runtime else None
+        prior_units = previous if prior_units is None else prior_units
+        retry_units = sum(
+            clip.estimated_units for unit, clip, _ in plan.requests() if unit in retry
+        )
+        if prior_units + retry_units > plan.allowed_units:
             raise ServiceError("RESUME_NOT_AVAILABLE", "CLOVA 재전사 예산을 초과합니다.")
         if not (runtime and runtime.clova_plan):
             checkpoint("clova_plan", "selection", plan.model_dump(mode="json"))
@@ -67,53 +79,51 @@ class ClovaStage:
                 client = self.connections.clova_client(str(plan.connection_version))
             except ServiceError as exc:
                 stop = exc.info
-        for target in plan.targets:
-            unit = target.window_id
-            if unit not in retry:
-                if unit in windows:
-                    stage = (
-                        "clova_result"
-                        if ("clova_result", unit) in runtime.refs
-                        else "clova_attempt"
-                    )
-                    runtime.notice(stage, unit, "clova_retranscription")
-                else:
-                    windows[unit] = ClovaWindow(
-                        target=target,
-                        state="not_sent",
-                        error=ErrorInfo(
-                            code="CLOVA_NOT_SENT",
-                            message="남은 예산으로 구간을 전송하지 못했습니다.",
-                            retryable=False,
-                        ),
-                    )
+        for unit, clip, targets in plan.requests():
+            if unit not in retry and unit in windows:
+                stage = (
+                    "clova_result" if ("clova_result", unit) in runtime.refs else "clova_attempt"
+                )
+                runtime.notice(stage, unit, "clova_retranscription")
                 continue
-            if stop is not None:
-                result = ClovaWindow(target=target, state="not_sent", error=stop)
+            if unit not in retry:
+                receipt = ClovaReceipt(
+                    state="not_sent",
+                    error=ErrorInfo(
+                        code="CLOVA_NOT_SENT",
+                        message="남은 예산으로 구간을 전송하지 못했습니다.",
+                        retryable=False,
+                    ),
+                )
+            elif stop is not None:
+                receipt = ClovaReceipt(state="not_sent", error=stop)
             else:
-                result = self._send(client, audio, target)
-                if result.error and result.error.code in {
+                receipt = self._send(client, audio, targets[0], clip)
+                if receipt.error and receipt.error.code in {
                     "PROVIDER_AUTH_FAILED",
                     "PROVIDER_QUOTA_EXCEEDED",
                 }:
-                    stop = result.error
-            checkpoint("clova_result", unit, result.model_dump(mode="json"))
-            windows[unit] = result
+                    stop = receipt.error
+            if unit in retry:
+                checkpoint("clova_result", unit, receipt.model_dump(mode="json"))
+            for window in receipt.project(clip, targets):
+                windows[window.target.window_id] = window
         run = ClovaRun(
             connection_version=plan.connection_version,
             allowed_units=plan.allowed_units,
             previous_attempts=previous,
+            previous_units=prior_units,
+            transfer_mode=plan.transfer_mode,
             windows=[windows[target.window_id] for target in plan.targets],
         )
         return self._merge(baseline, run)
 
     @staticmethod
-    def _send(client, audio, target):
+    def _send(client, audio, target, planned_clip):
         try:
-            clip = cut_wav(audio, target.start_ms, target.end_ms, strict_bounds=True)
+            clip = measure_clova("render_wav", render_batch_wav, audio, planned_clip)
         except (ServiceError, ValueError, OSError, EOFError, wave.Error):
-            return ClovaWindow(
-                target=target,
+            return ClovaReceipt(
                 state="mapping_failed",
                 error=ErrorInfo(
                     code="CLOVA_MAPPING_FAILED",
@@ -123,26 +133,23 @@ class ClovaStage:
             )
         attempt = ClovaAttempt(target=target, audio_sha256=hashlib.sha256(clip).hexdigest())
         checkpoint("clova_attempt", target.window_id, attempt.model_dump(mode="json"))
-        response = client.transcribe_once(clip)
+        response = measure_clova("provider_call", client.transcribe_once, clip)
         if response.http_status is None or (
             response.error and response.error.code in {"PROVIDER_TIMEOUT", "PROVIDER_NETWORK"}
         ):
-            return unconfirmed_window(attempt)
+            return ClovaReceipt.unconfirmed(attempt)
         if response.error:
-            return ClovaWindow(
-                target=target,
+            return ClovaReceipt(
                 state="failed",
                 attempt=attempt,
                 http_status=response.http_status,
                 error=response.error,
             )
-        text = (response.text or "").strip()
-        return ClovaWindow(
-            target=target,
-            state="replaced" if text else "empty",
+        return ClovaReceipt(
+            state="received",
             attempt=attempt,
             http_status=response.http_status,
-            retranscribed_text=text or None,
+            recognition=Recognition((response.text or "").strip(), response.segments),
         )
 
     @staticmethod

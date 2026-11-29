@@ -90,6 +90,20 @@ def main():
                     word["end_sec"] += shift
                 payload["segments"].append(segment)
                 payload["vad_regions"].append({"start_sec": shift + 0.05, "end_sec": shift + 0.95})
+        if mode in {"two_six", "four_ten"}:
+            count_segments, seconds = (2, 6) if mode == "two_six" else (4, 10)
+            first = payload["segments"][0]
+            payload = {"segments": [], "vad_regions": []}
+            for index in range(count_segments):
+                segment = copy.deepcopy(first)
+                start = index * (seconds + 0.5)
+                segment["segment_id"] = index + 1
+                for word, a, b in zip(
+                    segment["words"], [start, start + 1], [start + 1, start + seconds]
+                ):
+                    word.update(start_sec=a, end_sec=b)
+                payload["segments"].append(segment)
+                payload["vad_regions"].append({"start_sec": start, "end_sec": start + seconds})
         if mode in {"silence", "vad_only"}:
             payload["segments"] = []
             if mode == "silence":

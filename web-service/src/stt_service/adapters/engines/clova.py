@@ -10,11 +10,14 @@ import io
 import json
 import time
 import wave
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 
+from stt_service.domain.clova_batch import BatchClip
+from stt_service.domain.clova_mapping import Recognition, TimedText
 from stt_service.domain.models import ErrorInfo, ServiceError
 
 SAMPLE_RATE = 16_000
@@ -44,6 +47,50 @@ def _clip_text(body: dict) -> str:
     return text
 
 
+def parse_recognition(body: dict, *, strict_text: bool = True) -> Recognition:
+    if strict_text and (
+        ("text" not in body and "segments" not in body)
+        or ("text" in body and not isinstance(body["text"], str))
+        or ("segments" in body and not isinstance(body["segments"], list))
+        or any(
+            not isinstance(item, dict) or not isinstance(item.get("text"), str)
+            for item in body.get("segments", [])
+        )
+    ):
+        raise ValueError("Invalid CLOVA text fields")
+    text = _clip_text(body)
+    segments = []
+    for item in body.get("segments") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            return Recognition(text)
+        start, end = item.get("start"), item.get("end")
+        if type(start) is not int or type(end) is not int or not 0 <= start < end:
+            return Recognition(text)
+        words = item.get("words")
+        timed_words = []
+        if isinstance(words, list):
+            for w in words:
+                if not (
+                    isinstance(w, list)
+                    and len(w) == 3
+                    and type(w[0]) is int
+                    and type(w[1]) is int
+                    and isinstance(w[2], str)
+                    and w[2].strip()
+                ):
+                    timed_words.clear()
+                    break
+                timed_words.append(TimedText(w[0], w[1], w[2].strip()))
+        segments.append(TimedText(start, end, item["text"].strip(), tuple(timed_words)))
+    full_text = body.get("text")
+    if isinstance(full_text, str) and full_text.strip():
+        timed_text = "".join("".join(seg.text.split()) for seg in segments)
+        if timed_text != "".join(full_text.split()):
+            # Text-only recognition remains usable for the legacy single-segment request.
+            return Recognition(text)
+    return Recognition(text, tuple(segments))
+
+
 class ClovaStopped(Exception):
     """Credential problem: do not send any more clips."""
 
@@ -59,11 +106,24 @@ class ClipResult:
     error: ErrorInfo | None
     attempts: int
     http_status: int | None
+    segments: tuple[TimedText, ...] = ()
 
 
 def cut_wav(path: Path, start_ms: int, end_ms: int, *, strict_bounds=False) -> bytes:
     """Cut [start_ms, end_ms) from a 16 kHz mono 16-bit WAV and return a new WAV file."""
-    with wave.open(str(path), "rb") as source:
+    return _cut_ranges(path, [(start_ms, end_ms)], strict_bounds=strict_bounds)
+
+
+def render_batch_wav(path: Path, clip: BatchClip) -> bytes:
+    return _cut_ranges(path, ((p.start_ms, p.end_ms) for p in clip.pieces), strict_bounds=True)
+
+
+def _cut_ranges(path: Path, ranges: Iterable[tuple[int, int]], *, strict_bounds: bool) -> bytes:
+    output = io.BytesIO()
+    with wave.open(str(path), "rb") as source, wave.open(output, "wb") as clip:
+        clip.setnchannels(1)
+        clip.setsampwidth(2)
+        clip.setframerate(SAMPLE_RATE)
         if (source.getframerate(), source.getnchannels(), source.getsampwidth()) != (
             SAMPLE_RATE,
             1,
@@ -73,22 +133,22 @@ def cut_wav(path: Path, start_ms: int, end_ms: int, *, strict_bounds=False) -> b
                 "AUDIO_NORMALIZATION_FAILED", "구간 자르기는 16kHz·mono·16bit WAV만 지원합니다."
             )
         total = source.getnframes()
-        if strict_bounds and not 0 <= start_ms * 16 < end_ms * 16 <= total:
-            raise ServiceError("CLOVA_MAPPING_FAILED", "전송 구간이 원본 음성 범위를 벗어났습니다.")
-        first = min(total, start_ms * SAMPLE_RATE // 1000)
-        last = min(total, end_ms * SAMPLE_RATE // 1000)
-        if last <= first:
-            raise ServiceError("SELECTION_FAILED", "자를 구간이 비어 있습니다.")
-        source.setpos(first)
-        frames = source.readframes(last - first)
-        if strict_bounds and len(frames) != (last - first) * 2:
-            raise ServiceError("CLOVA_MAPPING_FAILED", "전송 구간의 음성을 모두 읽지 못했습니다.")
-    output = io.BytesIO()
-    with wave.open(output, "wb") as clip:
-        clip.setnchannels(1)
-        clip.setsampwidth(2)
-        clip.setframerate(SAMPLE_RATE)
-        clip.writeframes(frames)
+        for start_ms, end_ms in ranges:
+            first, last = start_ms * SAMPLE_RATE // 1000, end_ms * SAMPLE_RATE // 1000
+            if strict_bounds and not 0 <= first < last <= total:
+                raise ServiceError(
+                    "CLOVA_MAPPING_FAILED", "전송 구간이 원본 음성 범위를 벗어났습니다."
+                )
+            first, last = min(total, first), min(total, last)
+            if last <= first:
+                raise ServiceError("SELECTION_FAILED", "자를 구간이 비어 있습니다.")
+            source.setpos(first)
+            frames = source.readframes(last - first)
+            if strict_bounds and len(frames) != (last - first) * 2:
+                raise ServiceError(
+                    "CLOVA_MAPPING_FAILED", "전송 구간의 음성을 모두 읽지 못했습니다."
+                )
+            clip.writeframesraw(frames)
     return output.getvalue()
 
 
@@ -114,7 +174,7 @@ class ClovaClient:
 
     def _once(
         self, client: httpx.Client, clip: bytes, *, strict_text=False
-    ) -> tuple[str | None, ErrorInfo | None, int | None]:
+    ) -> tuple[Recognition | None, ErrorInfo | None, int | None]:
         """One request. Returns (text, error, status). Raises ClovaStopped on auth errors."""
         params = {
             "language": self.language,
@@ -188,17 +248,7 @@ class ClovaClient:
                 status,
             )
         try:
-            if strict_text and (
-                ("text" not in body and "segments" not in body)
-                or ("text" in body and not isinstance(body["text"], str))
-                or ("segments" in body and not isinstance(body["segments"], list))
-                or any(
-                    not isinstance(item, dict) or not isinstance(item.get("text"), str)
-                    for item in body.get("segments", [])
-                )
-            ):
-                raise ValueError("Invalid CLOVA text fields")
-            return _clip_text(body), None, status
+            return parse_recognition(body, strict_text=strict_text), None, status
         except ValueError as reason:
             return None, _error("PROVIDER_RESPONSE_INVALID", str(reason), False), status
 
@@ -208,12 +258,18 @@ class ClovaClient:
             trust_env=False, follow_redirects=False, transport=self.transport, timeout=self.timeout
         ) as client:
             try:
-                text, error, status = self._once(client, clip, strict_text=True)
+                recognized, error, status = self._once(client, clip, strict_text=True)
             except ClovaStopped as stop:
                 return ClipResult(None, stop.error, 1, stop.http_status)
             if error and error.code == "PROVIDER_RESPONSE_INVALID":
                 error = _error(error.code, "CLOVA 인식 결과를 확인할 수 없습니다.", False)
-            return ClipResult(text, error, 1, status)
+            return ClipResult(
+                recognized.text if recognized else None,
+                error,
+                1,
+                status,
+                recognized.segments if recognized else (),
+            )
 
     def transcribe(self, clip: bytes) -> ClipResult:
         """Send one clip; retry once on a temporary error."""
@@ -223,7 +279,13 @@ class ClovaClient:
             attempts = 0
             while True:
                 attempts += 1
-                text, error, status = self._once(client, clip)
+                recognized, error, status = self._once(client, clip)
                 if error is None or not error.retryable or attempts >= 2:
-                    return ClipResult(text, error, attempts, status)
+                    return ClipResult(
+                        recognized.text if recognized else None,
+                        error,
+                        attempts,
+                        status,
+                        recognized.segments if recognized else (),
+                    )
                 time.sleep(self.retry_delay)

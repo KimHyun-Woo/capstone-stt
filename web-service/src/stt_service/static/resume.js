@@ -4,7 +4,7 @@ export function initResume(id) {
   const path = `/v1/jobs/${id}`, storage = `capstone.stt.resume.v1.${id}`;
   const validId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || "");
   const names = { normalized_audio: "정규화 음성", local_baseline: "로컬 기준선", llm_batch: "성공한 LLM 배치", final_candidate: "검증된 최종 후보", local_transcription: "로컬 전사", llm_risk: "LLM 위험도 판별", result_save: "결과 검증·저장" };
-  Object.assign(names, {clova_selection: "CLOVA 구간 선택", clova_plan: "CLOVA 구간 계획", clova_attempt: "CLOVA 전송 기록", clova_result: "저장된 CLOVA 결과", clova_retranscription: "CLOVA 구간 재전사"});
+  Object.assign(names, {clova_selection: "CLOVA 구간 선택", clova_plan: "CLOVA 구간 계획", clova_mapping: "저장한 CLOVA 응답을 원본 구간에 배정", clova_attempt: "CLOVA 전송 기록", clova_result: "저장된 CLOVA 결과", clova_retranscription: "CLOVA 구간 재전사"});
   let plan = null, pending = null, busy = false;
   try {
     const saved = JSON.parse(sessionStorage.getItem(storage));

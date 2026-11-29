@@ -152,6 +152,7 @@ class Transcript(BaseModel):
 
 
 class ClovaWindowView(BaseModel):
+    request_id: str
     target: ClovaTarget
     state: ClovaWindowState
     attempted: bool
@@ -160,6 +161,10 @@ class ClovaWindowView(BaseModel):
 
 
 class ClovaRunView(BaseModel):
+    transfer_mode: str
+    new_audio_ms: int
+    new_estimated_units: int
+    previous_estimated_units: int
     allowed_units: int
     previous_attempts: int
     new_attempts: int
@@ -168,11 +173,16 @@ class ClovaRunView(BaseModel):
     @classmethod
     def from_run(cls, run: ClovaRun) -> "ClovaRunView":
         return cls(
+            transfer_mode=run.transfer_mode,
+            new_audio_ms=sum(run.request_durations(reused=False).values()),
+            new_estimated_units=run.new_units,
+            previous_estimated_units=run.prior_units,
             allowed_units=run.allowed_units,
             previous_attempts=run.previous_attempts,
             new_attempts=run.new_attempts,
             windows=[
                 ClovaWindowView(
+                    request_id=w.request_id or w.target.window_id,
                     target=w.target,
                     state=w.state,
                     attempted=w.attempt is not None,

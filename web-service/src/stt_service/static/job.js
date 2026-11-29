@@ -132,6 +132,12 @@ export function initJob() {
     $("timing-worker").textContent = elapsed(report?.worker_elapsed_ms);
     $("timing-total").textContent = elapsed(report?.total_elapsed_ms);
     $("timings-note").textContent = !report ? "이전 작업에는 단계별 시간 기록이 없습니다." : report.interrupted ? "워커 중단 이전의 기록입니다. 측정을 끝내지 못한 시간은 미확인으로 표시합니다." : report.stages.length ? "실행한 단계만 기록합니다. 워커 처리에는 단계 사이의 검사·기록 시간도 포함됩니다." : job.status === "queued" ? "대기 중입니다. 워커가 시작하면 처리 시간을 기록합니다." : "실행된 워커 처리 단계가 없습니다.";
+    const operations = report?.clova_operations || {};
+    const labels = { render_wav: "WAV 생성", provider_call: "CLOVA 요청", assign_response: "응답 배정" };
+    const breakdown = Object.entries(labels).filter(([key]) => operations[key]).map(([key, label]) =>
+      `${label} ${operations[key].calls}회 · ${elapsed(operations[key].elapsed_ms)}`);
+    if (report?.max_clova_wav_bytes != null) breakdown.push(`최대 WAV ${(report.max_clova_wav_bytes / 1_000_000).toFixed(2)} MB`);
+    message("clova-operation-timings", breakdown.join(" / "));
     const states = { running: "진행 중", completed: "완료", failed: "실패", interrupted: "중단", unavailable: "기록 미완료" };
     const fragment = document.createDocumentFragment();
     for (const stage of report?.stages || []) {

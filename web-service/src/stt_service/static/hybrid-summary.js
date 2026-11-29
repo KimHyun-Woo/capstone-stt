@@ -99,10 +99,12 @@ export function initHybridSummary() {
     meter.hidden = coverage == null;
     if (coverage != null) meter.value = coverage;
     const newAttempts = $("hybrid-new-attempts");
-    newAttempts.hidden = !job.parent_job_id;
+    newAttempts.hidden = !job.parent_job_id && clova?.transfer_mode !== "concatenated";
     if (!newAttempts.hidden) {
       const count = Number.isInteger(clova?.new_attempts) ? `${clova.new_attempts}회` : cloudStatus;
-      newAttempts.textContent = `이번 실행의 신규 CLOVA 시도 · ${count}`;
+      newAttempts.textContent = clova?.transfer_mode === "concatenated"
+        ? `선택 구간 연결 · 원본 ${windows.length}구간 · 이번 실행 요청 ${count} · 예상 ${clova.new_estimated_units}단위`
+        : `이번 실행의 신규 CLOVA 시도 · ${count}`;
     }
     filter(groups[active]?.size ? active : "local", false);
     panel.hidden = false;

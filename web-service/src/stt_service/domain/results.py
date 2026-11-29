@@ -49,7 +49,7 @@ class Cost(BaseModel):
                 requests += run.new_attempts
         return self.model_copy(
             update={
-                "estimated_billable_seconds": run.new_attempts * (CLOVA_UNIT_MS // 1000),
+                "estimated_billable_seconds": run.new_units * (CLOVA_UNIT_MS // 1000),
                 "actual_external_request_count": requests,
             }
         )
@@ -532,6 +532,7 @@ class PipelineResult(BaseModel):
             if context.settings.cloud_stt_provider == "clova" and not self.warnings:
                 if (
                     self.clova is None
+                    or self.clova.transfer_mode != context.settings.clova_transfer_mode
                     or str(self.clova.connection_version)
                     != context.settings.clova_connection_version
                     or self.clova.allowed_units

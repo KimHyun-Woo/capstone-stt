@@ -42,6 +42,7 @@ class ExecutionSettings(BaseModel):
     vertex_connection_version: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     cloud_stt_provider: Literal["mock", "none", "clova"] = "mock"
     clova_connection_version: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
+    clova_transfer_mode: Literal["individual", "concatenated"] = "individual"
     clova_audio_confirmed: bool = Field(default=False, strict=True)
     budget_ratio: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
     budget_basis: Literal["cloud_stt_cost_ratio"] = "cloud_stt_cost_ratio"
@@ -83,6 +84,7 @@ class ExecutionSettings(BaseModel):
 
 class SettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    clova_transfer_mode: Literal["individual", "concatenated"] | None = None
     expected_revision: int = Field(ge=1, strict=True)
     budget_ratio: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, strict=True)
     local_stt_provider: Literal["mock", "v1", "resident", "v2"] | None = None

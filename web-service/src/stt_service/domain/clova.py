@@ -1,4 +1,4 @@
-"""Single selected segment per CLOVA request, with auditable budget estimates."""
+"""Per-segment CLOVA outcomes and per-request budget estimates."""
 
 from typing import Literal
 from uuid import UUID
@@ -12,6 +12,10 @@ CLOVA_RAW_DURATION_TOLERANCE_SEC = 1e-6
 ClovaWindowState = Literal[
     "replaced", "empty", "failed", "mapping_failed", "not_sent", "unconfirmed"
 ]
+
+
+def estimated_clova_units(duration_ms: int) -> int:
+    return (duration_ms + CLOVA_UNIT_MS - 1) // CLOVA_UNIT_MS
 
 
 def clova_target_range(
@@ -32,7 +36,9 @@ def clova_target_range(
         end_ms - start_ms == CLOVA_UNIT_MS + 1
         and raw_start_sec is not None
         and raw_end_sec is not None
-        and 0 < raw_end_sec - raw_start_sec <= CLOVA_UNIT_MS / 1000 + CLOVA_RAW_DURATION_TOLERANCE_SEC
+        and 0
+        < raw_end_sec - raw_start_sec
+        <= CLOVA_UNIT_MS / 1000 + CLOVA_RAW_DURATION_TOLERANCE_SEC
     ):
         start = max(start_ms, min(round(raw_start_sec * 1000), end_ms - 1))
         end = min(end_ms, start + CLOVA_UNIT_MS)
@@ -73,14 +79,19 @@ class ClovaWindow(BaseModel):
     http_status: int | None = Field(default=None, ge=100, le=599, strict=True)
     retranscribed_text: str | None = None
     error: ErrorInfo | None = None
+    request_id: str | None = Field(default=None, pattern=r"^w[0-9]{4}$")
     reused: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def consistent_result(self):
         sent = self.state in {"replaced", "empty", "failed", "unconfirmed"}
+        if self.state == "mapping_failed" and self.attempt is not None:
+            sent = True
         if sent != (self.attempt is not None):
             raise ValueError("CLOVA attempt does not match result")
-        if self.attempt and self.attempt.target != self.target:
+        if self.attempt and self.attempt.target.window_id != (
+            self.request_id or self.target.window_id
+        ):
             raise ValueError("CLOVA attempt targets a different window")
         if (self.http_status is not None) != (sent and self.state != "unconfirmed"):
             raise ValueError("Missing or unexpected CLOVA HTTP status")
@@ -107,24 +118,59 @@ class ClovaRun(BaseModel):
     budget_policy: Literal["clova-estimated-15s-v1"] = "clova-estimated-15s-v1"
     allowed_units: int = Field(ge=0, strict=True)
     previous_attempts: int = Field(default=0, ge=0, strict=True)
+    transfer_mode: Literal["individual", "concatenated"] = "individual"
+    previous_units: int | None = Field(default=None, ge=0, strict=True)
     windows: list[ClovaWindow]
 
     @property
+    def prior_units(self) -> int:
+        return self.previous_attempts if self.previous_units is None else self.previous_units
+
+    def request_durations(self, *, reused: bool) -> dict[str, int]:
+        durations = {}
+        for w in self.windows:
+            if w.attempt and w.reused == reused:
+                key = w.request_id or w.target.window_id
+                durations[key] = durations.get(key, 0) + w.target.duration_ms
+        return durations
+
+    @property
+    def new_units(self) -> int:
+        return sum(
+            estimated_clova_units(ms) for ms in self.request_durations(reused=False).values()
+        )
+
+    @property
     def new_attempts(self) -> int:
-        return sum(window.attempt is not None and not window.reused for window in self.windows)
+        return len(self.request_durations(reused=False))
 
     @model_validator(mode="after")
     def validate_windows(self):
         if (
             len(self.windows) > self.allowed_units
-            or self.previous_attempts + self.new_attempts > self.allowed_units
+            or self.prior_units + self.new_units > self.allowed_units
+            or self.previous_attempts > self.prior_units
         ):
             raise ValueError("CLOVA estimate exceeds budget")
         if len({w.target.segment_id for w in self.windows}) != len(self.windows):
             raise ValueError("Duplicate CLOVA segment")
-        for i, window in enumerate(self.windows, 1):
-            if window.target.window_id != f"w{i:04d}":
+        leader = None
+        for i, w in enumerate(self.windows, 1):
+            if w.target.window_id != f"w{i:04d}":
                 raise ValueError("Invalid CLOVA window order")
-        if sum(w.reused and w.attempt is not None for w in self.windows) > self.previous_attempts:
+            key = w.request_id or w.target.window_id
+            if key == w.target.window_id:
+                leader = w
+            if (
+                leader is None
+                or leader.target.window_id != key
+                or (self.transfer_mode == "individual" and key != w.target.window_id)
+                or w.attempt != leader.attempt
+                or w.reused != leader.reused
+                or w.http_status != leader.http_status
+                or (w.attempt and w.attempt.target != leader.target)
+            ):
+                raise ValueError("Inconsistent CLOVA request group")
+        if len(self.request_durations(reused=True)) > self.previous_attempts:
             raise ValueError("Invalid reused CLOVA attempt count")
         return self

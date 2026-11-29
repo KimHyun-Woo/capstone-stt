@@ -37,8 +37,18 @@ class ReusedUnit(BaseModel):
     source_job_id: str
 
 
+ClovaOperation = Literal["render_wav", "provider_call", "assign_response"]
+
+
+class OperationTiming(BaseModel):
+    calls: int = Field(default=0, ge=0)
+    elapsed_ms: float = Field(default=0, ge=0, allow_inf_nan=False)
+
+
 class JobTimings(BaseModel):
     version: Literal[1] = 1
+    clova_operations: dict[ClovaOperation, OperationTiming] = Field(default_factory=dict)
+    max_clova_wav_bytes: int | None = Field(default=None, ge=0)
     stages: list[StageTiming] = Field(default_factory=list)
     reused_units: list[ReusedUnit] = Field(default_factory=list)
     worker_started_at: str | None = None
@@ -95,6 +105,28 @@ def public_timings(
 
 
 _active: ContextVar["TimingRecorder | None"] = ContextVar("job_timing_recorder", default=None)
+
+
+def measure_clova(operation: ClovaOperation, function, *args):
+    """Accumulate worker-local measurements; persist with the existing stage flush."""
+    recorder = _active.get()
+    if recorder is None:
+        return function(*args)
+    totals = recorder.report.clova_operations
+    if operation not in totals:
+        totals[operation] = OperationTiming()
+    metric = totals[operation]
+    started = time.perf_counter_ns()
+    try:
+        result = function(*args)
+    finally:
+        metric.elapsed_ms += (time.perf_counter_ns() - started) / 1_000_000
+        metric.calls += 1
+    if operation == "render_wav":
+        recorder.report.max_clova_wav_bytes = max(
+            recorder.report.max_clova_wav_bytes or 0, len(result)
+        )
+    return result
 
 
 def record_reuse(stage: StageName, unit_id: str, source_job_id: str):

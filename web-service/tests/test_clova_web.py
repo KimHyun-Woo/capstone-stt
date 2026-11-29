@@ -4,6 +4,7 @@ import os
 import socket
 import wave
 from dataclasses import replace
+from decimal import Decimal
 from uuid import uuid4
 
 import httpx
@@ -37,7 +38,10 @@ def test_time_range_validation_keeps_original_window_without_a_call(tmp_path):
     wav = tmp_path / "short.wav"
     wav.write_bytes(wave_bytes(1))
     target = ClovaTarget(window_id="w0001", segment_id="s1", start_ms=500, end_ms=1100)
-    result = ClovaStage._send(None, wav, target)
+    from stt_service.domain.clova_batch import plan_clips
+
+    (clip,) = plan_clips("individual", ["s1"], [target], ())
+    result = ClovaStage._send(None, wav, target, clip)
     assert result.state == "mapping_failed" and result.attempt is None
     assert result.error.code == "CLOVA_MAPPING_FAILED"
 
@@ -86,8 +90,41 @@ def worker(config, transport):
     return result
 
 
-@pytest.mark.parametrize("local_provider", ["resident", "v2"])
-def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(tmp_path, local_provider):
+@pytest.mark.parametrize(
+    ("local_provider", "legacy"), [("resident", False), ("v2", False), ("v2", True)]
+)
+def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(
+    tmp_path, local_provider, legacy, monkeypatch
+):
+    if legacy:
+        # Persist the original selection and per-window result formats.
+        from stt_service.adapters.engines import clova_web
+        from stt_service.domain.clova_plan import ClovaPlan
+        from stt_service.domain.clova_receipt import ClovaReceipt
+
+        write = clova_web.checkpoint
+        groups = {}
+
+        def old_writer(stage, unit, value):
+            if stage == "clova_plan":
+                groups.update(
+                    {
+                        key: (clip, members)
+                        for key, clip, members in ClovaPlan.model_validate(value).requests()
+                    }
+                )
+                value = {
+                    key: entry
+                    for key, entry in value.items()
+                    if key not in {"clips", "transfer_mode"}
+                }
+            if stage == "clova_result":
+                receipt = ClovaReceipt.model_validate(value)
+                (window,) = receipt.project(*groups[unit])
+                value = window.model_dump(mode="json", exclude={"request_id"})
+            return write(stage, unit, value)
+
+        monkeypatch.setattr(clova_web, "checkpoint", old_writer)
     engine_profile = v2_profile if local_provider == "v2" else profile
     config = RuntimeConfig(
         data_dir=tmp_path / "data",
@@ -188,6 +225,188 @@ def test_clova_confirm_pin_replace_empty_unknown_and_on_budget_resume(tmp_path, 
         assert api.get(parent + "/segments").json() == result
     with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
         assert api.get(child + "/transcript?format=txt").text.splitlines()[2] == "CLOVA 교체"
+
+
+@pytest.mark.parametrize(
+    ("fixture", "seconds", "units", "count", "interrupt"),
+    [
+        ("two_six", 6, 1, 2, None),
+        ("four_ten", 10, 3, 4, "after_receipt"),
+        ("four_ten", 10, 3, 4, "before_receipt"),
+    ],
+)
+def test_concatenated_request_rounding_and_recovery(
+    tmp_path, monkeypatch, fixture, seconds, units, count, interrupt
+):
+    from stt_service.domain.clova_receipt import ClovaReceipt
+
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=v2_profile(tmp_path, fixture),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    calls = []
+
+    def provider(request):
+        calls.append(1)
+        with wave.open(io.BytesIO(request.content[request.content.index(b"RIFF") :]), "rb") as clip:
+            assert clip.getnframes() == seconds * count * 16000
+        if interrupt == "before_receipt":
+            raise SystemExit("lost response")
+        return httpx.Response(
+            200,
+            json={
+                "result": "COMPLETED",
+                "segments": [
+                    {
+                        "start": index * seconds * 1000,
+                        "end": (index + 1) * seconds * 1000,
+                        "text": f"교체 {index}",
+                    }
+                    for index in range(count)
+                ],
+            },
+        )
+
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        enable(api, local_provider="v2")
+
+        def mode(value):
+            revision = api.get("/v1/admin/settings").json()["revision"]
+            assert (
+                api.patch(
+                    "/v1/admin/settings",
+                    json={"expected_revision": revision, "clova_transfer_mode": value},
+                ).status_code
+                == 200
+            )
+
+        mode("concatenated")
+        path = submit(api, seconds=60).headers["location"]
+        mode("individual")
+        if interrupt:
+
+            def stop(*args):
+                raise SystemExit("after receipt but before mapping")
+
+            with monkeypatch.context() as patch:
+                if interrupt == "after_receipt":
+                    patch.setattr(ClovaReceipt, "project", stop)
+                with worker(config, provider) as service, pytest.raises(SystemExit):
+                    service.run_once()
+            with worker(config, lambda _: pytest.fail("unexpected upload")):
+                pass
+            plan = api.get(path + "/resume-plan").json()
+            assert plan["available"] and not plan["external_requests_required"], plan
+            stages = [unit["stage"] for unit in plan["execute_units"]]
+            assert ("clova_mapping" in stages) == (interrupt == "after_receipt")
+            assert plan["external_audio_ms"] == 0 and plan["external_history_count"] == 1
+            child = api.post(
+                path + "/resume",
+                headers={"Idempotency-Key": str(uuid4())},
+                json={"expected_plan_revision": plan["plan_revision"]},
+            )
+            assert child.status_code == 202, child.text
+            path = child.headers["location"]
+        with worker(config, provider) as service:
+            assert service.run_once()
+        assert calls == [1]
+        assert len((tmp_path / "calls.txt").read_text().splitlines()) == 1
+        result = api.get(path + "/segments").json()
+        run = result["clova"]
+        assert run["transfer_mode"] == "concatenated"
+        assert run["new_attempts"] == (0 if interrupt else 1)
+        assert run["previous_estimated_units"] + run["new_estimated_units"] == units
+        assert api.get(path).json()["cost"]["estimated_billable_seconds"] == (
+            0 if interrupt else units * 15
+        )
+        timing = api.get(path).json()["timings"]
+        operations = timing["clova_operations"]
+        if interrupt:
+            assert "provider_call" not in operations and "render_wav" not in operations
+            assert timing["max_clova_wav_bytes"] is None
+        else:
+            assert operations["provider_call"]["calls"] == operations["render_wav"]["calls"] == 1
+            assert timing["max_clova_wav_bytes"] == 44 + seconds * count * 32000
+        if interrupt != "before_receipt":
+            assert operations["assign_response"]["calls"] == 1
+        else:
+            assert not operations
+        assert all(item["elapsed_ms"] >= 0 for item in operations.values())
+        pricing = api.put(
+            "/v1/admin/settings/pricing",
+            json={"currency": "KRW", "effective_date": "2026-11-28", "clova_unit_price": "20"},
+        )
+        assert pricing.status_code == 200
+        estimate = api.get(path + "/comparison").json()["cost"]["clova"]
+        if interrupt == "before_receipt":
+            assert estimate is None
+        else:
+            assert Decimal(estimate) == units * 20
+        assert {w["request_id"] for w in run["windows"]} == {"w0001"}
+        if interrupt == "before_receipt":
+            assert all(w["state"] == "unconfirmed" for w in run["windows"])
+            assert all(s["local_text"] == s["text"] for s in result["segments"])
+        else:
+            assert [s["text"] for s in result["segments"]] == [f"교체 {i}" for i in range(count)]
+
+
+@pytest.mark.parametrize("quota_left", [False, True])
+def test_batch_retry_uses_rounded_budget_and_lists_all_members(tmp_path, quota_left):
+    fixture = "two_six" if quota_left else "four_ten"
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=v2_profile(tmp_path, fixture),
+        ffmpeg=FFMPEG,
+        ffprobe=FFPROBE,
+    )
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        enable(api, local_provider="v2")
+        revision = api.get("/v1/admin/settings").json()["revision"]
+        assert (
+            api.patch(
+                "/v1/admin/settings",
+                json={"expected_revision": revision, "clova_transfer_mode": "concatenated"},
+            ).status_code
+            == 200
+        )
+        path = submit(api, seconds=60).headers["location"]
+        with worker(config, lambda _: httpx.Response(503)) as service:
+            service.run_once()
+        plan = api.get(path + "/resume-plan").json()
+        assert plan["available"] == quota_left
+        if quota_left:
+            assert plan["external_segment_ids"] == ["1", "2"]
+            assert plan["external_audio_ms"] == 12000 and plan["max_external_requests"] == 1
+            confirmed = api.post(
+                path + "/resume",
+                headers={"Idempotency-Key": str(uuid4())},
+                json={
+                    "expected_plan_revision": plan["plan_revision"],
+                    "confirm_external_requests": True,
+                },
+            )
+            path = confirmed.headers["location"]
+            with worker(
+                config,
+                lambda _: httpx.Response(200, json={"result": "COMPLETED", "text": "시각 없음"}),
+            ) as service:
+                service.run_once()
+            windows = api.get(path + "/segments").json()["clova"]["windows"]
+            assert all(w["state"] == "mapping_failed" and w["attempted"] for w in windows)
+            remap = api.get(path + "/resume-plan").json()
+            assert remap["available"] and not remap["external_requests_required"]
+            child = api.post(
+                path + "/resume",
+                headers={"Idempotency-Key": str(uuid4())},
+                json={"expected_plan_revision": remap["plan_revision"]},
+            )
+            with worker(config, lambda _: pytest.fail("remap must be offline")) as service:
+                service.run_once()
+            run = api.get(child.headers["location"] + "/segments").json()["clova"]
+            assert run["previous_attempts"] == 2 and run["new_attempts"] == 0
+            assert all(w["reused"] and w["state"] == "mapping_failed" for w in run["windows"])
 
 
 def test_v2_clova_quota_stops_remaining_uploads_and_keeps_whisper(tmp_path):
@@ -371,6 +590,7 @@ def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
                     json={
                         "expected_revision": settings["revision"],
                         "llm_provider": "vertex_gemini",
+                        "clova_transfer_mode": "concatenated",
                     },
                 )
                 assert response.status_code == 200, response.text
@@ -441,12 +661,19 @@ def test_browser_requires_upload_confirmation_and_compares_clova_with_local(
             if gemini:
                 expect(page.get_by_text("LLM 유효 위치 1곳 · 잘못된 위치 1곳 제외")).to_be_visible()
                 expect(page.locator(".segment-comparison mark")).to_have_text("오")
+                page.locator("#timings-heading").click()
+                expect(page.locator("#clova-operation-timings")).to_contain_text("CLOVA 요청 1회")
+                expect(page.locator("#hybrid-new-attempts")).to_have_text(
+                    "선택 구간 연결 · 원본 1구간 · 이번 실행 요청 1회 · 예상 1단위"
+                )
             with page.expect_download() as pending:
                 page.locator("#download-txt").click()
             assert pending.value.path().read_text(encoding="utf-8") == expected_text
             page.goto(str(api.base_url))
             expect(mode).not_to_contain_text("CLOVA Speech")
-            listing = page.get_by_role("row").filter(has=page.locator(f'a[href="/jobs/{job_id}"]'))
+            listing = page.get_by_role("row").filter(
+                has=page.locator(f'a[href^="/jobs/{job_id}?"]')
+            )
             badges = ["로컬 STT · v2", "CLOVA Speech"]
             if gemini:
                 badges.insert(1, "외부 LLM · Vertex Gemini")

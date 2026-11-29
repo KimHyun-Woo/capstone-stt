@@ -323,16 +323,14 @@ def server_cost_comparison(
             else:
                 result.clova = Decimal(0)
     else:
-        reused_attempts = sum(
-            window.reused and window.attempt is not None for window in saved.clova.windows
-        )
+        reused_attempts = len(saved.clova.request_durations(reused=True))
         has_uncertain_window = any(
             window.state in {"failed", "unconfirmed"} for window in saved.clova.windows
         )
         if has_uncertain_window or saved.clova.previous_attempts != reused_attempts:
             clova_reason = "CLOVA 실패·미확정 시도 포함 · 과금 사용량 미확인"
         else:
-            clova_units = saved.clova.previous_attempts + saved.clova.new_attempts
+            clova_units = saved.clova.prior_units + saved.clova.new_units
             result.clova = clova_units * pricing.clova_unit_price
 
     llm_reason: str | None = None

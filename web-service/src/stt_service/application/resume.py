@@ -11,6 +11,7 @@ from stt_service.adapters.admission import AdmissionControl
 from stt_service.application.connections import ProviderConnections
 from stt_service.domain.clova import CLOVA_UNIT_MS, ClovaAttempt, ClovaWindow
 from stt_service.domain.clova_plan import ClovaPlan
+from stt_service.domain.clova_receipt import ClovaReceipt, read_clova_result
 from stt_service.domain.llm import build_batches
 from stt_service.domain.models import ExecutionSettings, ServiceError, estimated_budget_units
 from stt_service.domain.results import Cost, PipelineResult
@@ -138,7 +139,7 @@ class ResumeService:
     def preview(self, job_id, principal="local") -> ResumePlan:
         return self._prepare(job_id, principal)[0]
 
-    def _clova_prepare(self, state, settings, candidates, include, selection, normalized):
+    def _clova_prepare(self, state, settings, candidates, include, selection, normalized, remap):
         if not normalized:
             self.unavailable("재전사에 재사용할 정규화 음성이 없습니다.")
         plan = ClovaPlan.model_validate(include(selection))
@@ -146,7 +147,11 @@ class ResumeService:
             self.unavailable("저장한 CLOVA 구간과 전사 작업이 일치하지 않습니다.")
         plan.validate_settings(settings)
         include(normalized)
-        targets = {t.window_id: t for t in plan.targets}
+        groups = {unit: (clip, members) for unit, clip, members in plan.requests()}
+
+        def units(unit):
+            return groups[unit][0].estimated_units
+
         attempts, latest = {}, {}
         for row in candidates:
             if row.stage not in {"clova_attempt", "clova_result"}:
@@ -157,43 +162,56 @@ class ResumeService:
                 entry = ClovaAttempt.model_validate(value)
                 attempts[(ref.job_id, ref.unit_id)] = entry
             else:
-                entry = ClovaWindow.model_validate(value)
-                if entry.reused or entry.attempt != attempts.get((ref.job_id, ref.unit_id)):
+                entry = read_clova_result(value)
+                if (
+                    isinstance(entry, ClovaWindow) and entry.reused
+                ) or entry.attempt != attempts.get((ref.job_id, ref.unit_id)):
                     self.unavailable("CLOVA 응답과 전송 기록이 일치하지 않습니다.")
-            if entry.target != targets.get(ref.unit_id):
+            group = groups.get(ref.unit_id)
+            target = (
+                (entry.attempt.target if entry.attempt else None)
+                if isinstance(entry, ClovaReceipt)
+                else entry.target
+            )
+            if (
+                group is None
+                or (target is not None and target != group[1][0])
+                or (isinstance(entry, ClovaWindow) and len(group[1]) != 1)
+            ):
                 self.unavailable("CLOVA 전송 창과 원본 구간이 일치하지 않습니다.")
             # Candidates start at the parent and go toward the root. For a single
             # job, its confirmed result supersedes its prepared attempt.
             existing = latest.get(ref.unit_id)
             if existing is None or existing[0].job_id == ref.job_id:
-                latest[ref.unit_id] = (ref, entry)
-        remaining = plan.allowed_units - len(attempts)
+                latest[ref.unit_id] = (ref, entry, value)
+        prior_units = sum(units(unit) for _, unit in attempts)
+        remaining = plan.allowed_units - prior_units
         if remaining < 0:
             self.unavailable("CLOVA 계보의 과금 예약이 예산을 넘었습니다.")
         retry = []
-        for target in plan.targets:
-            saved = latest.get(target.window_id)
+        for unit in groups:
+            saved = latest.get(unit)
             eligible = saved is None
             if saved:
-                ref, entry = saved
-                eligible = isinstance(entry, ClovaWindow) and (
+                ref, entry, value = saved
+                eligible = isinstance(entry, (ClovaWindow, ClovaReceipt)) and (
                     entry.state == "not_sent" or (entry.state == "failed" and entry.error.retryable)
                 )
-                if not eligible or remaining <= 0:
-                    include(ref)
-            if eligible and remaining > 0:
-                retry.append(target.window_id)
-                remaining -= 1
-        if any(t.window_id not in latest and t.window_id not in retry for t in plan.targets):
+                if not eligible or remaining < units(unit):
+                    include(ref, value)
+            if eligible and remaining >= units(unit):
+                retry.append(unit)
+                remaining -= units(unit)
+        if any(unit not in latest and unit not in retry for unit in groups):
             # A crashed job can have unstarted windows after consuming the budget.
             # Reconstruct them as not sent when assembling the new result.
             if state["chain"][0].outcome != "failure":
                 self.unavailable("저장된 CLOVA 처리 결과가 누락됐습니다.")
-        if not retry and state["chain"][0].outcome != "failure":
+        if not retry and not remap and state["chain"][0].outcome != "failure":
             self.unavailable("남은 예산에서 다시 전송할 수 있는 CLOVA 구간이 없습니다.")
         if retry:
             self.connections.clova_client(settings.clova_connection_version)
-        return plan.baseline.local_engine.source_duration_ms, retry, len(attempts)
+        return plan.baseline.local_engine.source_duration_ms, retry, len(attempts), prior_units
 
     def _prepare(self, job_id, principal="local", *, exclude_job_id=None):
         try:
@@ -201,6 +219,7 @@ class ResumeService:
             parent = state["chain"][0]
             if parent.status != "completed" or parent.outcome not in {"failure", "partial_success"}:
                 self.unavailable("실패로 종료된 작업만 재개할 수 있습니다.")
+            remap = False
             if (
                 parent.outcome == "partial_success"
                 and parent.pipeline_mode == "local"
@@ -208,6 +227,11 @@ class ResumeService:
             ):
                 saved = self.store.file(parent.job_id, "result_json")
                 result = PipelineResult.model_validate_json(self.files.read_verified(saved))
+                if result.clova:
+                    remap = any(
+                        w.state == "mapping_failed" and w.attempt is not None
+                        for w in result.clova.windows
+                    )
                 if result.clova is None and result.llm and result.llm.position_filter:
                     self.unavailable("잘못된 Gemini 위치만 제외한 작업에는 재개할 단계가 없습니다.")
             active = next(
@@ -245,8 +269,10 @@ class ResumeService:
                 )
             chosen, payloads = [], {}
 
-            def include(ref):
-                payloads[(ref.stage, ref.unit_id)] = self._payload(ref, state)
+            def include(ref, verified=None):
+                payloads[(ref.stage, ref.unit_id)] = (
+                    self._payload(ref, state) if verified is None else verified
+                )
                 chosen.append(ref)
                 return payloads[(ref.stage, ref.unit_id)]
 
@@ -257,6 +283,7 @@ class ResumeService:
             missing = 0
             history = self._history(state, exclude_job_id)
             retry, clova_history, clova_after = None, None, None
+            prior_units = None
             inherited_final = False
             if final and parent.resume_plan_json:
                 previous_plan = ResumePlan.model_validate_json(parent.resume_plan_json)
@@ -278,8 +305,8 @@ class ResumeService:
             elif settings.cloud_stt_provider == "clova" and (
                 selection := latest.get(("clova_plan", "selection"))
             ):
-                duration, retry, clova_history = self._clova_prepare(
-                    state, settings, candidates, include, selection, normalized
+                duration, retry, clova_history, prior_units = self._clova_prepare(
+                    state, settings, candidates, include, selection, normalized, remap
                 )
                 missing = len(retry)
                 history = clova_history
@@ -360,6 +387,7 @@ class ResumeService:
                 max_external_requests=missing if external else 0,
                 clova_retry_units=retry,
                 clova_previous_attempts=clova_history,
+                clova_previous_units=prior_units if prior_units != clova_history else None,
                 clova_after_requests=clova_after,
             )
             return plan, payloads
@@ -421,11 +449,20 @@ class ResumeService:
                         )
         elif plan.from_stage == "clova_retranscription":
             selection = ClovaPlan.model_validate(payloads[("clova_plan", "selection")])
-            targets = [t for t in selection.targets if t.window_id in plan.clova_retry_units]
-            audio_ms = sum(t.duration_ms for t in targets)
-            for target in targets:
-                execute.append(dict(stage="clova_retranscription", unit_id=target.window_id))
-                segments.add(target.segment_id)
+            retry = set(plan.clova_retry_units)
+            audio_ms = 0
+            for unit, clip, targets in selection.requests():
+                if unit in retry:
+                    execute.append(dict(stage="clova_retranscription", unit_id=unit))
+                    segments.update(t.segment_id for t in targets)
+                    audio_ms += clip.duration_ms
+                else:
+                    receipt = payloads.get(("clova_result", unit), {})
+                    if (
+                        receipt.get("version") == "clova-receipt-v1"
+                        and receipt.get("state") == "received"
+                    ):
+                        execute.append(dict(stage="clova_mapping", unit_id=unit))
         if plan.clova_after_requests:
             execute.append(dict(stage="clova_retranscription", unit_id="after_selection"))
             audio_ms = plan.clova_after_requests * CLOVA_UNIT_MS

@@ -61,7 +61,8 @@ def test_local_file_segment_playback(web):
     expect(page.locator("#audio-play-status")).to_contain_text("일시정지")
     button.press("Enter")
     page.locator("#job-review > summary").click()
-    assert audio.evaluate("a => a.paused")
+    expect(page.locator("#job-review")).to_have_js_property("open", False)
+    expect(audio).to_have_js_property("paused", True)
     page.locator("#open-review").click()
     picker.set_input_files(
         {"name": "bad.wav", "mimeType": "audio/wav", "buffer": b"bad"}

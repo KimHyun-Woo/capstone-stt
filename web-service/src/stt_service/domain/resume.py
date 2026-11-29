@@ -13,7 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .checkpoints import CheckpointStage
 from .clova import ClovaAttempt, ClovaRun, ClovaWindow
-from .clova_plan import ClovaPlan, unconfirmed_window
+from .clova_plan import ClovaPlan
+from .clova_receipt import ClovaReceipt, read_clova_result
 from .llm import ExternalLlmUsage, PositionFilter, RiskResponse
 from .models import ServiceError
 from .results import Cost, PipelineContext, PipelineResult
@@ -93,6 +94,9 @@ class ResumePlan(BaseModel):
     clova_previous_attempts: int | None = Field(
         default=None, ge=0, strict=True, exclude_if=lambda value: value is None
     )
+    clova_previous_units: int | None = Field(
+        default=None, ge=0, strict=True, exclude_if=lambda value: value is None
+    )
     clova_after_requests: int | None = Field(
         default=None, ge=0, strict=True, exclude_if=lambda value: value is None
     )
@@ -113,6 +117,7 @@ class ResumeRuntime:
         self.clova_plan: ClovaPlan | None = None
         self.clova_windows: dict[str, ClovaWindow] = {}
         self.refs = {}
+        groups = {}
         for ref in plan.checkpoints:
             value = payloads[(ref.stage, ref.unit_id)]
             self.refs[(ref.stage, ref.unit_id)] = ref
@@ -126,13 +131,24 @@ class ResumeRuntime:
                 self.candidate = PipelineResult.model_validate(value)
             elif ref.stage == "clova_plan":
                 self.clova_plan = ClovaPlan.model_validate(value)
+                groups = {
+                    unit: (clip, members) for unit, clip, members in self.clova_plan.requests()
+                }
             elif ref.stage in {"clova_result", "clova_attempt"}:
-                window = (
-                    ClovaWindow.model_validate(value)
-                    if ref.stage == "clova_result"
-                    else unconfirmed_window(ClovaAttempt.model_validate(value))
+                if ref.stage == "clova_result":
+                    entry = read_clova_result(value)
+                else:
+                    attempt = ClovaAttempt.model_validate(value)
+                    entry = ClovaReceipt.unconfirmed(attempt)
+                windows = (
+                    entry.project(*groups[ref.unit_id])
+                    if isinstance(entry, ClovaReceipt)
+                    else [entry]
                 )
-                self.clova_windows[ref.unit_id] = window.model_copy(update={"reused": True})
+                for window in windows:
+                    self.clova_windows[window.target.window_id] = window.model_copy(
+                        update={"reused": True}
+                    )
             else:
                 self.batches[ref.unit_id] = value
 
@@ -166,6 +182,7 @@ class ResumeRuntime:
                     | {
                         "previous_attempts": value.clova.previous_attempts
                         + value.clova.new_attempts,
+                        "previous_units": value.clova.prior_units + value.clova.new_units,
                         "windows": [
                             w.model_dump(mode="json") | {"reused": True}
                             for w in value.clova.windows
