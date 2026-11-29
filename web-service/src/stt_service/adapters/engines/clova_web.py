@@ -136,7 +136,10 @@ class ClovaStage:
             )
         attempt = ClovaAttempt(target=target, audio_sha256=hashlib.sha256(clip).hexdigest())
         checkpoint("clova_attempt", target.window_id, attempt.model_dump(mode="json"))
-        response = measure_clova("provider_call", client.transcribe_once, clip)
+        word_alignment = sum(p.segment_id is not None for p in planned_clip.pieces) > 1
+        response = measure_clova(
+            "provider_call", client.transcribe_once, clip, word_alignment=word_alignment
+        )
         if response.http_status is None or (
             response.error and response.error.code in {"PROVIDER_TIMEOUT", "PROVIDER_NETWORK"}
         ):

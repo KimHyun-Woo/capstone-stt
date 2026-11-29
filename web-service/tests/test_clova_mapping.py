@@ -133,13 +133,86 @@ def test_overlapping_responses_invalidate_shared_evidence_only():
 
 
 def test_real_adapter_entrypoint_retains_times():
-    body = {"result": "COMPLETED", "segments": [{"start": 0, "end": 10, "text": "하나"}]}
-    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=body))
-    result = ClovaClient("https://example.test", "example", transport=transport).transcribe_once(
-        b"audio"
-    )
+    seen = []
+
+    def handler(req):
+        seen.append(req.content.decode("utf-8", errors="ignore"))
+        return httpx.Response(
+            200, json={"result": "COMPLETED", "segments": [{"start": 0, "end": 10, "text": "하나"}]}
+        )
+
+    transport = httpx.MockTransport(handler)
+    client = ClovaClient("https://example.test", "example", transport=transport)
+    result = client.transcribe_once(b"audio")
     assert result.error is None and result.text == "하나"
-    assert result.segments == parse_recognition(body).segments
+    assert result.segments == parse_recognition(
+        {"result": "COMPLETED", "segments": [{"start": 0, "end": 10, "text": "하나"}]}
+    ).segments
+    assert '"wordAlignment": false' in seen[0]
+
+    client.transcribe_once(b"audio", word_alignment=True)
+    assert '"wordAlignment": true' in seen[1]
+
+
+def test_crossing_word_resolves_adjacent_overlap_and_rejects_gap_or_multi_span():
+    # Majority overlap across a zero-gap splice assigns each word without discarding segments.
+    rows = assigned(
+        [
+            {
+                "start": 0,
+                "end": 19,
+                "text": "가나다, 라",
+                "words": [[0, 4, "가"], [4, 11, "나다,"], [11, 19, "라"]],
+            }
+        ]
+    )
+    assert rows["a"].replacement == "가나다,"
+    assert rows["b"].replacement == "라"
+
+    # Majority inside piece b beats minor spillover into the adjacent silence gap.
+    rows_gap_minor = assigned(
+        [{"start": 10, "end": 21, "text": "하나 둘", "words": [[10, 15, "하나"], [15, 21, "둘"]]}]
+    )
+    assert rows_gap_minor["b"].replacement == "하나 둘"
+
+    # Majority inside the silence gap stays mapping_failed.
+    rows_gap_major = assigned(
+        [{"start": 10, "end": 24, "text": "하나 둘", "words": [[10, 19, "하나"], [19, 24, "둘"]]}]
+    )
+    assert rows_gap_major["b"].state == "mapping_failed"
+
+    # A single word spanning 3+ pieces stays mapping_failed.
+    rows_wide = assigned(
+        [{"start": 0, "end": 30, "text": "긴단어", "words": [[5, 27, "긴단어"]]}]
+    )
+    assert rows_wide["a"].state == rows_wide["b"].state == rows_wide["c"].state == "mapping_failed"
+
+
+def test_clova_stage_enables_word_alignment_only_for_multi_segment_clips(tmp_path):
+    from conftest import wave_bytes
+
+    from stt_service.adapters.engines.clova_web import ClovaStage
+    from stt_service.domain.clova import ClovaTarget
+    from stt_service.domain.clova_batch import plan_clips
+
+    wav = tmp_path / "sample.wav"
+    wav.write_bytes(wave_bytes(5))
+    seen = []
+
+    def handler(req):
+        seen.append(req.content.decode("utf-8", errors="ignore"))
+        return httpx.Response(200, json={"result": "COMPLETED", "text": "확인"})
+
+    client = ClovaClient("https://example.test", "example", transport=httpx.MockTransport(handler))
+    t1 = ClovaTarget(window_id="w0001", segment_id="s1", start_ms=0, end_ms=1000)
+    t2 = ClovaTarget(window_id="w0002", segment_id="s2", start_ms=1000, end_ms=2000)
+    (single_clip,) = plan_clips("individual", ["s1"], [t1], ())
+    (multi_clip,) = plan_clips("concatenated", ["s1", "s2"], [t1, t2], ())
+
+    ClovaStage._send(client, wav, t1, single_clip)
+    ClovaStage._send(client, wav, t1, multi_clip)
+    assert '"wordAlignment": false' in seen[0]
+    assert '"wordAlignment": true' in seen[1]
 
 
 def test_saved_multi_clip_replay_keeps_uncertain_local_and_rejects_wrong_job(tmp_path):

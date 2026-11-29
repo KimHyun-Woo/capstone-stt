@@ -684,3 +684,115 @@ def test_exchange_rate_fetch_and_endpoint(client, monkeypatch):
     err_resp = client.get("/v1/admin/settings/pricing/exchange-rate")
     assert err_resp.status_code == 503
     assert err_resp.json()["error"]["code"] == "EXCHANGE_RATE_UNAVAILABLE"
+
+
+def test_whole_transcript_cer_avoids_boundary_drift_and_keeps_v1_compat(tmp_path):
+    from stt_service.application.comparison import CerEvidence
+    from stt_service.comparison_cer import exact_edit_distance
+    from stt_service.hybrid_eval import edit_distance
+
+    for a, b in (
+        ("", ""),
+        ("abc", ""),
+        ("", "한글"),
+        ("kitten", "sitting"),
+        ("해방견교과서", "해방전교과서"),
+        ("가나다라마바사" * 15, "가다라마바아자" * 14),
+    ):
+        assert exact_edit_distance(a, b) == edit_distance(a, b)
+
+    from stt_service.domain.results import TimelinePiece, Window
+
+    drifted = PipelineResult(
+        schema_version="web-result-0.1",
+        job_id=uuid4(),
+        pipeline_mode="mock",
+        settings_revision=1,
+        duration_ms=30_000,
+        outcome="success",
+        segments=[
+            Segment(
+                segment_id="1",
+                start_ms=0,
+                end_ms=15_000,
+                original_text="안녕",
+                local_text="안녕",
+                retranscribed_text="안녕하세요",
+                text="안녕하세요",
+                source="retranscribed",
+                confidence=Confidence(kind="mock_score", value=0.5, higher_is_better=True),
+                error=None,
+                review=Review(required=False, reasons=[]),
+            ),
+            Segment(
+                segment_id="2",
+                start_ms=15_000,
+                end_ms=30_000,
+                original_text="하세요 참외로",
+                local_text="하세요 참외로",
+                retranscribed_text="참회록",
+                text="참회록",
+                source="retranscribed",
+                confidence=Confidence(kind="mock_score", value=0.5, higher_is_better=True),
+                error=None,
+                review=Review(required=False, reasons=[]),
+            ),
+        ],
+        windows=[
+            Window(
+                window_id="w1",
+                target_segment_ids=["1"],
+                clip_duration_ms=15_000,
+                timeline=[
+                    TimelinePiece(
+                        segment_id="1",
+                        clip_start_ms=0,
+                        clip_end_ms=15_000,
+                        source_start_ms=0,
+                        source_end_ms=15_000,
+                    )
+                ],
+                status="success",
+                error=None,
+            ),
+            Window(
+                window_id="w2",
+                target_segment_ids=["2"],
+                clip_duration_ms=15_000,
+                timeline=[
+                    TimelinePiece(
+                        segment_id="2",
+                        clip_start_ms=0,
+                        clip_end_ms=15_000,
+                        source_start_ms=15_000,
+                        source_end_ms=30_000,
+                    )
+                ],
+                status="success",
+                error=None,
+            ),
+        ],
+        metrics=Metrics(
+            attempted_window_count=2,
+            failed_window_count=0,
+            retranscription_ratio=1.0,
+            successful_retranscription_ratio=1.0,
+        ),
+        cost=Cost(kind="mock", estimated_billable_seconds=30),
+    )
+    result_path = tmp_path / "result.json"
+    result_path.write_text(drifted.model_dump_json(), encoding="utf-8")
+    ref_path = tmp_path / "ref.txt"
+    ref_path.write_text("안녕하세요 참회록", encoding="utf-8")
+
+    report = build_report(result_path, ref_path)
+    assert report.rule == "alnum-lower-whole-transcript-v2"
+    assert report.reference_chars == 8
+    assert report.local_errors == 2  # 참외로 -> 참회록
+    assert report.final_errors == 0  # Boundary shift restored with zero false penalty!
+
+    # Legacy v1 CER evidence files remain readable.
+    legacy = CerEvidence.model_validate(
+        report.model_dump() | {"rule": "alnum-lower-local-alignment-v1"}
+    )
+    assert legacy.rule == "alnum-lower-local-alignment-v1"

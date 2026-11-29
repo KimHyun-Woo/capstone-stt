@@ -177,14 +177,14 @@ class ClovaClient:
         self.transport = transport
 
     def _once(
-        self, client: httpx.Client, clip: bytes, *, strict_text=False
+        self, client: httpx.Client, clip: bytes, *, strict_text=False, word_alignment=False
     ) -> tuple[Recognition | None, ErrorInfo | None, int | None]:
         """One request. Returns (text, error, status). Raises ClovaStopped on auth errors."""
         params = {
             "language": self.language,
             "completion": "sync",
             "fullText": True,
-            "wordAlignment": False,
+            "wordAlignment": word_alignment,
             "diarization": {"enable": False},
         }
         status = None
@@ -256,13 +256,15 @@ class ClovaClient:
         except ValueError as reason:
             return None, _error("PROVIDER_RESPONSE_INVALID", str(reason), False), status
 
-    def transcribe_once(self, clip: bytes) -> ClipResult:
+    def transcribe_once(self, clip: bytes, *, word_alignment: bool = False) -> ClipResult:
         """The web worker records the attempt before making one request."""
         with httpx.Client(
             trust_env=False, follow_redirects=False, transport=self.transport, timeout=self.timeout
         ) as client:
             try:
-                recognized, error, status = self._once(client, clip, strict_text=True)
+                recognized, error, status = self._once(
+                    client, clip, strict_text=True, word_alignment=word_alignment
+                )
             except ClovaStopped as stop:
                 return ClipResult(None, stop.error, 1, stop.http_status)
             if error and error.code == "PROVIDER_RESPONSE_INVALID":
@@ -275,7 +277,7 @@ class ClovaClient:
                 recognized.segments if recognized else (),
             )
 
-    def transcribe(self, clip: bytes) -> ClipResult:
+    def transcribe(self, clip: bytes, *, word_alignment: bool = False) -> ClipResult:
         """Send one clip; retry once on a temporary error."""
         with httpx.Client(
             trust_env=False, follow_redirects=False, transport=self.transport, timeout=self.timeout
@@ -283,7 +285,7 @@ class ClovaClient:
             attempts = 0
             while True:
                 attempts += 1
-                recognized, error, status = self._once(client, clip)
+                recognized, error, status = self._once(client, clip, word_alignment=word_alignment)
                 if error is None or not error.retryable or attempts >= 2:
                     return ClipResult(
                         recognized.text if recognized else None,

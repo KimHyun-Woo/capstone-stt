@@ -80,8 +80,12 @@ def assign_response(clip: BatchClip, response: Recognition) -> dict[str, Assignm
             for word in seg.words:
                 pos = seg.text.index(word.text, cursor)
                 mapped = clip.source_range(word.start_ms, word.end_ms)
-                if mapped is not None:
-                    sid = mapped[0]
+                sid = (
+                    mapped[0]
+                    if mapped is not None
+                    else _assign_crossing_word(clip, word.start_ms, word.end_ms)
+                )
+                if sid is not None:
                     if sid == last_id:
                         parts[sid][-1] += seg.text[cursor:pos] + word.text
                     else:
@@ -105,6 +109,25 @@ def assign_response(clip: BatchClip, response: Recognition) -> dict[str, Assignm
         else:
             assigned[sid] = Assignment("empty", reason="no_assigned_text")
     return assigned
+
+
+def _assign_crossing_word(clip: BatchClip, start_ms: int, end_ms: int) -> str | None:
+    """Assign a single word that straddles one adjacent piece boundary by overlap."""
+    overlaps = [
+        (p.segment_id, min(p.clip_end_ms, end_ms) - max(p.clip_start_ms, start_ms))
+        for p in clip.pieces
+        if p.clip_start_ms < end_ms and start_ms < p.clip_end_ms
+    ]
+    if len(overlaps) != 2:
+        return None
+    (first_id, first_ms), (second_id, second_ms) = overlaps
+    if first_id is None and second_id is None:
+        return None
+    if first_id is None:
+        return second_id if second_ms > first_ms else None
+    if second_id is None:
+        return first_id if first_ms > second_ms else None
+    return first_id if first_ms >= second_ms else second_id
 
 
 def _overlapping_ids(clip: BatchClip, start_ms: int, end_ms: int):

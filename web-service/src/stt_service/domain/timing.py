@@ -107,18 +107,18 @@ def public_timings(
 _active: ContextVar["TimingRecorder | None"] = ContextVar("job_timing_recorder", default=None)
 
 
-def measure_clova(operation: ClovaOperation, function, *args):
+def measure_clova(operation: ClovaOperation, function, *args, **kwargs):
     """Accumulate worker-local measurements; persist with the existing stage flush."""
     recorder = _active.get()
     if recorder is None:
-        return function(*args)
+        return function(*args, **kwargs)
     totals = recorder.report.clova_operations
     if operation not in totals:
         totals[operation] = OperationTiming()
     metric = totals[operation]
     started = time.perf_counter_ns()
     try:
-        result = function(*args)
+        result = function(*args, **kwargs)
     finally:
         metric.elapsed_ms += (time.perf_counter_ns() - started) / 1_000_000
         metric.calls += 1

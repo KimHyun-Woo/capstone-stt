@@ -105,7 +105,7 @@ class ExchangeRateQuote(BaseModel):
 
 class CerEvidence(Evidence):
     reference_sha256: Digest
-    rule: Literal["alnum-lower-local-alignment-v1"]
+    rule: Literal["alnum-lower-local-alignment-v1", "alnum-lower-whole-transcript-v2"]
     reference_chars: Count
     local_errors: Count
     final_errors: Count
