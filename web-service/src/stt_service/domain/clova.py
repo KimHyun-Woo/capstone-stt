@@ -9,6 +9,7 @@ from .models import (
     CURRENT_CLOVA_SELECTION,
     DURATION_CLOVA_SELECTION,
     LEGACY_CLOVA_SELECTION,
+    SAMPLE_CLOVA_SELECTION,
     ClovaSelectionPolicy,
     ErrorInfo,
 )
@@ -48,7 +49,7 @@ def clova_target_range(
     an exact 15.0s window with sub-millisecond offset into 15,001ms. Trim that 1ms rounding
     overshoot back inside [start_ms, end_ms] so the sent clip stays within one 15s unit.
     """
-    if policy == CURRENT_CLOVA_SELECTION:
+    if policy in {SAMPLE_CLOVA_SELECTION, CURRENT_CLOVA_SELECTION}:
         if raw_start_sec is not None and raw_end_sec is not None:
             start_ms = _sample_boundary_ms(raw_start_sec)
             end_ms = _sample_boundary_ms(raw_end_sec)

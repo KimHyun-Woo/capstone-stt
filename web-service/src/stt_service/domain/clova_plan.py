@@ -1,3 +1,5 @@
+import statistics
+from collections.abc import Mapping, Sequence
 from typing import Literal
 from uuid import UUID
 
@@ -11,8 +13,16 @@ from .models import (
     ClovaSelectionPolicy,
     estimated_budget_units,
 )
-from .results import PipelineResult, ResidentProvenance
-from .selection import SelectionConfig, WordScore, select_segments
+from .results import PipelineResult, ResidentProvenance, Segment
+from .selection import SCORERS, ScoredSegment, SelectionConfig, WordScore, select_segments
+from .transcript_v2 import V2Region
+
+MIN_DENSITY_SPEECH_SEC = 3.0
+MIN_DENSITY_SEGMENTS = 3
+LOW_DENSITY_RATIO = 0.85
+LOW_DENSITY_WEIGHT = 0.50
+UNTRANSCRIBED_GAP_VAD_SEC = 2.0
+GAP_ADJACENCY_BONUS = 20.0
 
 
 class ClovaPlan(BaseModel):
@@ -62,6 +72,99 @@ class ClovaPlan(BaseModel):
             raise ValueError("CLOVA selection differs from the accepted job")
 
 
+def _speech_overlap_sec(
+    vad_regions: Sequence[V2Region], start_ms: int, end_ms: int
+) -> float:
+    if end_ms <= start_ms or not vad_regions:
+        return 0.0
+    start_sec, end_sec = start_ms / 1000.0, end_ms / 1000.0
+    total = 0.0
+    for region in vad_regions:
+        if region.end_sec > start_sec and region.start_sec < end_sec:
+            total += min(region.end_sec, end_sec) - max(region.start_sec, start_sec)
+    return total
+
+
+def _select_density_targets(
+    segments: Sequence[Segment],
+    budget_units: int,
+    config: SelectionConfig,
+    words: Mapping[str, Sequence[WordScore]],
+    vad_regions: Sequence[V2Region],
+    duration_ms: int,
+) -> list[ScoredSegment]:
+    if budget_units <= 0 or not segments:
+        return []
+    scorer = SCORERS[config.scorer]
+    scored = [scorer(segment, config, words.get(segment.segment_id)) for segment in segments]
+
+    density_bonus: dict[str, float] = {}
+    gap_touched: set[str] = set()
+    if vad_regions:
+        speech_stats = [
+            (
+                segment.segment_id,
+                _speech_overlap_sec(vad_regions, segment.start_ms, segment.end_ms),
+                sum(1 for ch in segment.local_text if ch.isalnum()),
+            )
+            for segment in segments
+        ]
+        densities = [
+            chars / vad_sec
+            for _, vad_sec, chars in speech_stats
+            if vad_sec >= MIN_DENSITY_SPEECH_SEC
+        ]
+        if len(densities) >= MIN_DENSITY_SEGMENTS:
+            median_density = statistics.median(densities)
+            if median_density > 0:
+                for segment_id, vad_sec, chars in speech_stats:
+                    if (
+                        vad_sec >= MIN_DENSITY_SPEECH_SEC
+                        and (chars / vad_sec) < LOW_DENSITY_RATIO * median_density
+                    ):
+                        deficit = max(0.0, median_density * vad_sec - chars)
+                        density_bonus[segment_id] = LOW_DENSITY_WEIGHT * deficit
+
+        previous_end = 0
+        previous_id: str | None = None
+        for segment in segments:
+            if segment.start_ms > previous_end and (
+                _speech_overlap_sec(vad_regions, previous_end, segment.start_ms)
+                >= UNTRANSCRIBED_GAP_VAD_SEC
+            ):
+                gap_touched.add(segment.segment_id)
+                if previous_id is not None:
+                    gap_touched.add(previous_id)
+            if segment.end_ms >= previous_end:
+                previous_end = segment.end_ms
+                previous_id = segment.segment_id
+        if (
+            previous_id is not None
+            and duration_ms > previous_end
+            and _speech_overlap_sec(vad_regions, previous_end, duration_ms)
+            >= UNTRANSCRIBED_GAP_VAD_SEC
+        ):
+            gap_touched.add(previous_id)
+
+    ranked = []
+    for item in scored:
+        total_risk = item.score + density_bonus.get(item.segment_id, 0.0)
+        priority = (total_risk / item.units) + (
+            GAP_ADJACENCY_BONUS if item.segment_id in gap_touched else 0.0
+        )
+        ranked.append((priority, item))
+
+    chosen: list[ScoredSegment] = []
+    used = 0
+    for priority, item in sorted(ranked, key=lambda pair: (-pair[0], pair[1].start_ms)):
+        if priority <= 0:
+            break
+        if used + item.units <= budget_units:
+            chosen.append(item)
+            used += item.units
+    return sorted(chosen, key=lambda item: item.start_ms)
+
+
 def choose_targets(
     baseline: PipelineResult,
     units: int,
@@ -95,6 +198,13 @@ def choose_targets(
         if bounds is not None:
             eligible.append(segment.model_copy(update={"start_ms": bounds[0], "end_ms": bounds[1]}))
     policy = SelectionConfig(scorer="nll_word_llm" if baseline.llm else "nll_word")
+    if selection_policy == CURRENT_CLOVA_SELECTION:
+        vad_regions = baseline.transcription_v2.vad_regions if baseline.transcription_v2 else ()
+        selected = _select_density_targets(
+            eligible, units, policy, words, vad_regions, baseline.duration_ms
+        )
+    else:
+        selected = select_segments(eligible, units, policy, words)
     return [
         ClovaTarget(
             window_id=f"w{index:04d}",
@@ -102,5 +212,5 @@ def choose_targets(
             start_ms=item.start_ms,
             end_ms=item.end_ms,
         )
-        for index, item in enumerate(select_segments(eligible, units, policy, words), 1)
+        for index, item in enumerate(selected, 1)
     ]
