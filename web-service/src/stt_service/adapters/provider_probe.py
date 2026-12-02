@@ -46,6 +46,9 @@ def probe(provider, profile, secret, headers_factory=None, transport=None):
     if provider == "vertex_gemini":
         endpoint = profile.endpoint
         headers = headers_factory(endpoint, profile.project_id)
+        generation_config = {"temperature": 0, "maxOutputTokens": 32}
+        if profile.thinking_budget is not None:
+            generation_config["thinkingConfig"] = {"thinkingBudget": profile.thinking_budget}
         arguments = {
             "json": {
                 "contents": [
@@ -54,7 +57,7 @@ def probe(provider, profile, secret, headers_factory=None, transport=None):
                         "parts": [{"text": "연결 확인용 합성 문장입니다. OK만 반환하세요."}],
                     }
                 ],
-                "generationConfig": {"temperature": 0, "maxOutputTokens": 32},
+                "generationConfig": generation_config,
             }
         }
     else:

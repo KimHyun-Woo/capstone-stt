@@ -100,7 +100,7 @@ def test_resume_only_missing_batches_uses_original_context_and_keeps_fifo_and_re
         assert collection["llm"]["request_count"] == 2
         assert collection["llm"]["reused_batch_count"] == 1
         payloads = [json.loads(call["messages"][1]["content"]) for call in calls]
-        assert [p["segments"][0]["segment_id"] for p in payloads] == ["s0", "s1", "s1", "s2"]
+        assert [p["segments"][0]["id"] for p in payloads] == ["s0", "s1", "s1", "s2"]
         assert {p["transcript_id"] for p in payloads} == {parent_id}
         assert api.get(path).json() == before
         resumer.store.close()

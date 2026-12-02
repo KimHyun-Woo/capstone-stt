@@ -18,11 +18,14 @@ LLM은 전사 원문을 교정하거나 음성 구간을 선택하지 않습니�
   "total_timeout_seconds": 1800,
   "batch_size": 8,
   "max_input_chars": 24000,
-  "max_response_bytes": 262144
+  "max_response_bytes": 262144,
+  "think": false,
+  "keep_alive": "30s",
+  "unload_after_job": true
 }
 ```
 
-이 값들은 LLM 요청의 시간·배치·입출력 크기 한도이며 음성 길이 제한과 다릅니다. 잘라서 버리지 않고 요청을 배치로 나누며, 한 구간과 문맥조차 요청 한도를 넘으면 명시적으로 실패합니다. 한도는 실제 모델의 문맥 크기·처리 속도에 맞춰 설정합니다.
+이 값들은 LLM 요청의 시간·배치·입출력 크기 한도이며 음성 길이 제한과 다릅니다. `think=false`는 reasoning 모델의 숨은 추론 토큰 폭증을 막고, `keep_alive="30s"` + `unload_after_job=true`는 작업 중 배치 사이 모델 재로딩을 피하면서 마지막 배치 후 VRAM을 즉시 반환합니다. CUDA 8GB 환경에서는 Ollama 서버 실행 시 `OLLAMA_FLASH_ATTENTION=0`, `GGML_CUDA_DISABLE_GRAPHS=1`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_CONTEXT_LENGTH=4096` 설정을 권장합니다. 잘라서 버리지 않고 요청을 배치로 나누며, 한 구간과 문맥조차 요청 한도를 넘으면 명시적으로 실패합니다. 한도는 실제 모델의 문맥 크기·처리 속도에 맞춰 설정합니다.
 
 `STT_LLM_CONFIG`를 지정하면 해당 파일을 사용하고, 지정하지 않으면 데이터 폴더의 `llm.json`을 읽습니다. API·워커 양쪽에 같은 설정을 적용해야 합니다. 원클릭 실행은 같은 `var/`를 사용합니다. 설정 파일이 없으면 LLM은 **사용 안 함**만 표시됩니다. 파일이 존재한다는 사실은 모델의 실행·품질 검증이 아닙니다.
 

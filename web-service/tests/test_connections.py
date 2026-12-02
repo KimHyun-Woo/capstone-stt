@@ -370,7 +370,9 @@ def test_probe_has_explicit_consent_one_attempt_and_sanitized_response(client, a
         )
         assert request.headers["x-goog-api-key"] == KEY and "authorization" not in request.headers
         assert KEY not in str(request.url)
-        assert json.loads(request.content)["generationConfig"]["maxOutputTokens"] == 32
+        gen_cfg = json.loads(request.content)["generationConfig"]
+        assert gen_cfg["maxOutputTokens"] == 32
+        assert gen_cfg["thinkingConfig"] == {"thinkingBudget": 0}
         with Session(app.state.store.engine) as session:
             assert session.exec(select(ConnectionProbeRow)).one().state == "prepared"
         if outcome == "lost":
@@ -483,7 +485,7 @@ def respond(request):
  key=request.headers['x-goog-api-key']
  seen.append('second' if key.endswith('_SECOND') else 'first')
  data=json.loads(json.loads(request.content)['contents'][0]['parts'][0]['text'])
- result={'assessments':[{'segment_id':s['segment_id'],'spans':[]} for s in data['segments']]}
+ result={'items':[{'id':s['id'],'spans':[]} for s in data['segments']]}
  return httpx.Response(200,json={'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':json.dumps(result)}]}}]})
 with Worker(config,inspector=StubInspector()) as worker:
  worker.connections.transport=httpx.MockTransport(respond)
@@ -587,8 +589,8 @@ def test_resume_after_rotation_and_disable_uses_original_credential_without_stt(
             keys.append(request.headers["x-goog-api-key"])
             payload = json.loads(json.loads(request.content)["contents"][0]["parts"][0]["text"])
             result = {
-                "assessments": [
-                    {"segment_id": segment["segment_id"], "spans": []}
+                "items": [
+                    {"id": segment["id"], "spans": []}
                     for segment in payload["segments"]
                 ]
             }

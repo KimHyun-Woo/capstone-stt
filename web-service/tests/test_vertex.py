@@ -42,13 +42,20 @@ def vertex_response(request):
     assert request.url.host.endswith("aiplatform.googleapis.com")
     assert request.headers["Authorization"] == "Bearer TEST_ONLY"
     assert body["generationConfig"]["maxOutputTokens"] == 2048
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
     data = json.loads(body["contents"][0]["parts"][0]["text"])
     assert "audio" not in data and "media" not in body
-    assessments = [
+    items = [
         {
-            "segment_id": segment["segment_id"],
+            "id": segment["id"],
             "spans": [
-                {"start_char": 1, "end_char": 3, "risk_score": 0.7, "reasons": ["context_mismatch"]}
+                {
+                    "span_text": (segment["text"][1:3] or segment["text"]).strip()
+                    or segment["text"],
+                    "code": "C",
+                    "score": 0.7,
+                    "hint": "문맥",
+                }
             ],
         }
         for segment in data["segments"]
@@ -67,7 +74,7 @@ def vertex_response(request):
                 "content": {
                     "parts": [
                         {"text": "Not a transcript", "thought": True},
-                        {"text": json.dumps({"assessments": assessments}, ensure_ascii=False)},
+                        {"text": json.dumps({"items": items}, ensure_ascii=False)},
                     ]
                 },
             }
@@ -85,16 +92,34 @@ def assessor(config=None, handler=None):
     )
 
 
+def _offset_to_span_text(text: str, start, end):
+    if type(start) is not int or type(end) is not int:
+        bad = start if type(start) is not int else end
+        return None if isinstance(bad, str) else bad
+    if not (0 <= start <= len(text) and 0 <= end <= len(text)):
+        return "__OUT_OF_BOUNDS__"
+    if start >= end:
+        return ""
+    return text[start:end]
+
+
 def vertex_with_positions(request, positions):
     body = vertex_response(request)
+    data = json.loads(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+    text_by_id = {segment["id"]: segment["text"] for segment in data["segments"]}
     part = body["candidates"][0]["content"]["parts"][-1]
     payload = json.loads(part["text"])
-    for assessment, offsets in zip(payload["assessments"], positions, strict=True):
-        assessment["spans"] = [
-            dict(start_char=start, end_char=end, risk_score=0.7, reasons=["synthetic"])
+    for item, offsets in zip(payload["items"], positions, strict=True):
+        item["spans"] = [
+            dict(
+                span_text=_offset_to_span_text(text_by_id[item["id"]], start, end),
+                code="P",
+                score=0.7,
+                hint="합성",
+            )
             for start, end in offsets
         ]
-    part["text"] = json.dumps(payload)
+    part["text"] = json.dumps(payload, ensure_ascii=False)
     return body
 
 
@@ -120,9 +145,9 @@ def test_vertex_keeps_unicode_positions_and_distinguishes_empty_from_all_exclude
         on_usage=states.append,
     )
     mixed, empty, all_removed = result.response.assessments
-    assert [(span.start_char, span.end_char) for span in mixed.spans] == [(2, 3), (0, 2)]
+    assert [(span.start_char, span.end_char) for span in mixed.spans] == [(0, 2), (2, 3)]
     assert empty.spans == all_removed.spans == []
-    assert result.run.position_filter.policy_version == "vertex-position-filter-v1"
+    assert result.run.position_filter.policy_version == "span-text-filter-v2"
     reasons = {
         segment.segment_id: {reason.code: reason.count for reason in segment.reasons}
         for segment in result.run.position_filter.segments
@@ -137,6 +162,52 @@ def test_vertex_keeps_unicode_positions_and_distinguishes_empty_from_all_exclude
     }
     assert states[-1].requests[0].state == "response_received"
     assert states[-1].confirmed_request_count == 1
+
+
+def test_vertex_defaults_batch_12_thinking_budget_and_compact_context():
+    default_cfg = vertex_profile()
+    assert default_cfg.batch_size == 12 and default_cfg.thinking_budget == 0
+
+    seen = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "responseId": "R1",
+                "usageMetadata": {"totalTokenCount": 10},
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {"parts": [{"text": json.dumps({"items": []})}]},
+                    }
+                ],
+            },
+        )
+
+    inputs = [
+        {
+            "segment_id": f"s{i}",
+            "local_text": f"문장 {i}",
+            "confidence": {"kind": "whisper_mean_token_nll", "value": 0.2, "higher_is_better": False},
+            "context_before": f"문장 {i - 1}" if i else None,
+            "context_after": f"문장 {i + 1}" if i < 2 else None,
+        }
+        for i in range(3)
+    ]
+    res = assessor(vertex_profile(batch_size=2, thinking_budget=None), handler=respond).assess(
+        uuid4(), inputs
+    )
+    assert len(seen) == 2
+    assert "thinkingConfig" not in seen[0]["generationConfig"]
+    first_payload = json.loads(seen[0]["contents"][0]["parts"][0]["text"])
+    second_payload = json.loads(seen[1]["contents"][0]["parts"][0]["text"])
+    assert "prev_context" not in first_payload and first_payload["next_context"] == "문장 2"
+    assert second_payload["prev_context"] == "문장 1" and "next_context" not in second_payload
+    assert all("confidence" not in seg for seg in first_payload["segments"])
+    assert all(a.spans == [] for a in res.response.assessments)
 
 
 def test_vertex_global_request_schema_and_usage_are_normalized():
@@ -224,7 +295,7 @@ def test_export_gate_and_limits_run_before_authentication_or_http(case):
         "invalid_json",
         "duplicate_json_keys",
         "nonstandard_json_number",
-        "missing_segment",
+        "invalid_code",
         "duplicate_segment",
         "unknown_segment",
         "invalid_risk_and_offset",
@@ -254,7 +325,7 @@ def test_failure_keeps_attempts_and_reported_usage_without_retry(failure):
         if failure == "invalid_json":
             body["candidates"][0]["content"]["parts"] = [{"text": "invalid"}]
         if failure in {
-            "missing_segment",
+            "invalid_code",
             "duplicate_segment",
             "unknown_segment",
             "invalid_risk_and_offset",
@@ -262,26 +333,24 @@ def test_failure_keeps_attempts_and_reported_usage_without_retry(failure):
         }:
             part = body["candidates"][0]["content"]["parts"][-1]
             payload = json.loads(part["text"])
-            (assessment,) = payload["assessments"]
-            (position,) = assessment["spans"]
-            if failure == "missing_segment":
-                payload["assessments"] = []
+            (item,) = payload["items"]
+            (position,) = item["spans"]
+            if failure == "invalid_code":
+                position["code"] = "BAD"
             elif failure == "duplicate_segment":
-                payload["assessments"].append(assessment)
+                payload["items"].append(item)
             elif failure == "unknown_segment":
-                assessment["segment_id"] = "unexpected"
+                item["id"] = "unexpected"
             elif failure == "invalid_risk_and_offset":
-                position.update(end_char=999, risk_score=5)
+                position.update(span_text="__OUT_OF_BOUNDS__", score=5)
             else:
-                position.pop("end_char")
-            part["text"] = json.dumps(payload)
+                position.pop("span_text")
+            part["text"] = json.dumps(payload, ensure_ascii=False)
         if failure == "duplicate_json_keys":
-            body["candidates"][0]["content"]["parts"][-1]["text"] = (
-                '{"assessments":[],"assessments":[]}'
-            )
+            body["candidates"][0]["content"]["parts"][-1]["text"] = '{"items":[],"items":[]}'
         if failure == "nonstandard_json_number":
             part = body["candidates"][0]["content"]["parts"][-1]
-            part["text"] = part["text"].replace('"end_char": 3', '"end_char": NaN')
+            part["text"] = part["text"].replace('"score": 0.7', '"score": NaN')
         if failure == "missing_usage":
             body.pop("usageMetadata")
         return httpx.Response(200, json=body)

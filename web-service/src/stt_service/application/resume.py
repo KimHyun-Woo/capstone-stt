@@ -233,7 +233,8 @@ class ResumeService:
                         for w in result.clova.windows
                     )
                 if result.clova is None and result.llm and result.llm.position_filter:
-                    self.unavailable("잘못된 Gemini 위치만 제외한 작업에는 재개할 단계가 없습니다.")
+                    label = "Gemini" if result.llm.provider == "vertex_gemini" else "LLM"
+                    self.unavailable(f"잘못된 {label} 위치만 제외한 작업에는 재개할 단계가 없습니다.")
             active = next(
                 (
                     row

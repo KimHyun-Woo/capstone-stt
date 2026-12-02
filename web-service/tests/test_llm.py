@@ -43,11 +43,16 @@ def envelope(request):
     assert request.url.path == "/api/chat" and body["stream"] is False
     assert isinstance(body["format"], dict)
     data = json.loads(body["messages"][1]["content"])
-    assessments = [
+    items = [
         {
-            "segment_id": item["segment_id"],
+            "id": item["id"],
             "spans": [
-                {"start_char": 1, "end_char": 3, "risk_score": 0.8, "reasons": ["context_mismatch"]}
+                {
+                    "span_text": (item["text"][1:3] or item["text"]).strip() or item["text"],
+                    "code": "C",
+                    "score": 0.8,
+                    "hint": "문맥",
+                }
             ],
         }
         for item in data["segments"]
@@ -55,7 +60,7 @@ def envelope(request):
     return {
         "done": True,
         "done_reason": "stop",
-        "message": {"content": json.dumps({"assessments": assessments}, ensure_ascii=False)},
+        "message": {"content": json.dumps({"items": items}, ensure_ascii=False)},
     }
 
 
@@ -63,7 +68,7 @@ def test_local_assessor_batches_and_preserves_unicode_positions():
     calls = []
 
     def respond(request):
-        calls.append(request)
+        calls.append(json.loads(request.content))
         return httpx.Response(200, json=envelope(request))
 
     config = OllamaRiskConfig(model="TEST DOUBLE", batch_size=1)
@@ -77,6 +82,8 @@ def test_local_assessor_batches_and_preserves_unicode_positions():
     progress = recorder.report.stages[-1].progress
     assert (progress.completed, progress.total, progress.batches) == (2, 2, 2)
     assert len(calls) == result.run.request_count == 2
+    assert calls[0]["think"] is False and calls[1]["think"] is False
+    assert calls[0]["keep_alive"] == "30s" and calls[1]["keep_alive"] == 0
     assert result.run.profile_revision == config.fingerprint
     assert [a.segment_id for a in result.response.assessments] == ["s1", "s2"]
     assert inputs[0]["local_text"][1:3] == "원문"
@@ -86,41 +93,43 @@ def test_local_assessor_batches_and_preserves_unicode_positions():
 @pytest.mark.parametrize(
     "mutation",
     [
-        "missing",
         "duplicate",
         "unknown",
-        "outside",
-        "bool",
         "score",
+        "code",
+        "missing_span_text",
         "rewrite",
         "truncated",
         "duplicate_key",
+        "nonstandard_number",
     ],
 )
 def test_invalid_llm_contract_is_selection_failure(mutation):
     def respond(request):
         value = envelope(request)
         body = json.loads(value["message"]["content"])
-        item = body["assessments"][0]
-        if mutation == "missing":
-            body["assessments"] = []
-        elif mutation == "duplicate":
-            body["assessments"].append(item)
+        item = body["items"][0]
+        if mutation == "duplicate":
+            body["items"].append(item)
         elif mutation == "unknown":
-            item["segment_id"] = "foreign"
-        elif mutation == "outside":
-            item["spans"][0]["end_char"] = 100
-        elif mutation == "bool":
-            item["spans"][0]["start_char"] = True
+            item["id"] = "foreign"
         elif mutation == "score":
-            item["spans"][0]["risk_score"] = 1.5
+            item["spans"][0]["score"] = 1.5
+        elif mutation == "code":
+            item["spans"][0]["code"] = "Z"
+        elif mutation == "missing_span_text":
+            item["spans"][0].pop("span_text")
         elif mutation == "rewrite":
             item["corrected_text"] = "not permitted"
         elif mutation == "truncated":
             value["done_reason"] = "length"
-        value["message"]["content"] = json.dumps(body)
+        value["message"]["content"] = json.dumps(body, ensure_ascii=False)
         if mutation == "duplicate_key":
-            value["message"]["content"] = '{"assessments":[],"assessments":[]}'
+            value["message"]["content"] = '{"items":[],"items":[]}'
+        elif mutation == "nonstandard_number":
+            value["message"]["content"] = value["message"]["content"].replace(
+                '"score": 0.8', '"score": NaN'
+            )
         return httpx.Response(200, json=value)
 
     with pytest.raises(ServiceError) as raised:
@@ -128,6 +137,143 @@ def test_invalid_llm_contract_is_selection_failure(mutation):
             OllamaRiskConfig(model="TEST DOUBLE"), transport=httpx.MockTransport(respond)
         ).assess(uuid4(), [input_segment()])
     assert raised.value.info.code == "SELECTION_FAILED"
+
+
+def test_local_assessor_filters_unmatched_spans_and_preserves_valid_ones(tmp_path):
+    config = RuntimeConfig(
+        data_dir=tmp_path / "data",
+        local_engine=profile(tmp_path),
+        local_llm=OllamaRiskConfig(model="TEST DOUBLE"),
+    )
+
+    def respond(request):
+        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        sid = data["segments"][0]["id"]
+        payload = {
+            "items": [
+                {
+                    "id": sid,
+                    "spans": [
+                        {"span_text": "원문", "code": "P", "score": 0.9, "hint": "확인"},
+                        {"span_text": "없는단어", "code": "C", "score": 0.7, "hint": "환각"},
+                        {"span_text": "   ", "code": "N", "score": 0.6, "hint": ""},
+                        {"span_text": True, "code": "T", "score": 0.6, "hint": ""},
+                    ],
+                }
+            ]
+        }
+        return httpx.Response(
+            200,
+            json={
+                "done": True,
+                "done_reason": "stop",
+                "message": {"content": json.dumps(payload, ensure_ascii=False)},
+            },
+        )
+
+    pipeline = ConfiguredPipeline(
+        config,
+        risk_providers={
+            "ollama": OllamaRiskAssessor(config.local_llm, transport=httpx.MockTransport(respond))
+        },
+    )
+    pipeline.local.process = baseline
+    with selected_client(config) as api:
+        select(api, "ollama")
+        location = api.post("/v1/jobs", files={"file": ("fixture.wav", b"synthetic")}).headers[
+            "location"
+        ]
+        with Worker(config, inspector=StubInspector(), pipeline=pipeline) as worker:
+            assert worker.run_once()
+        job = api.get(location).json()
+        assert job["outcome"] == "partial_success" and job["warnings"] == []
+        segments = api.get(location + "/segments").json()
+        assert segments["llm"]["position_filter"]["policy_version"] == "span-text-filter-v2"
+        reasons = {
+            r["code"]: r["count"] for r in segments["llm"]["position_filter"]["segments"][0]["reasons"]
+        }
+        assert reasons == {
+            "offset_out_of_bounds": 1,
+            "offset_empty_or_reversed": 1,
+            "offset_not_integer": 1,
+        }
+        span = segments["segments"][0]["llm_assessment"]["spans"][0]
+        assert (span["start_char"], span["end_char"]) == (1, 3)
+        assert span["reasons"] == ["발음오인식: 확인"]
+        assert not api.get(location + "/resume-plan").json()["available"]
+
+
+def test_compact_parser_multi_occurrence_overlap_dedup_and_sparse_omission():
+    def respond(_request):
+        payload = {
+            "items": [
+                {
+                    "id": "s1",
+                    "spans": [
+                        {"span_text": "프리에", "code": "T", "score": 0.7, "hint": "짧음"},
+                        {
+                            "span_text": "프리에 트랜스포이",
+                            "code": "T",
+                            "score": 0.9,
+                            "hint": "푸리에 변환",
+                        },
+                        {"span_text": "사과", "code": "P", "score": 0.6, "hint": "첫째"},
+                        {"span_text": "사과", "code": "P", "score": 0.8, "hint": "둘째"},
+                        {"span_text": "사과", "code": "P", "score": 0.8, "hint": "중복무시"},
+                    ],
+                }
+            ]
+        }
+        return httpx.Response(
+            200,
+            json={
+                "done": True,
+                "done_reason": "stop",
+                "message": {"content": json.dumps(payload, ensure_ascii=False)},
+            },
+        )
+
+    text = "프리에 트랜스포이 사과 그리고 사과"
+    result = OllamaRiskAssessor(
+        OllamaRiskConfig(model="TEST DOUBLE"), transport=httpx.MockTransport(respond)
+    ).assess(uuid4(), [input_segment("s1", text), input_segment("s2", "정상 문장")])
+    assert result.run.position_filter is None
+    s1, s2 = result.response.assessments
+    assert s2.segment_id == "s2" and s2.spans == []
+    extracted = [(text[sp.start_char : sp.end_char], sp.reasons) for sp in s1.spans]
+    assert extracted == [
+        ("프리에 트랜스포이", ["전문용어깨짐: 푸리에 변환"]),
+        ("사과", ["발음오인식: 첫째"]),
+        ("사과", ["발음오인식: 둘째"]),
+    ]
+    assert s1.spans[1].start_char < s1.spans[2].start_char
+
+
+def test_ollama_config_keep_alive_and_think_controls():
+    calls = []
+
+    def respond(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json=envelope(request))
+
+    config = OllamaRiskConfig(
+        model="TEST DOUBLE",
+        batch_size=1,
+        think=None,
+        keep_alive="2m",
+        unload_after_job=False,
+    )
+    OllamaRiskAssessor(config, transport=httpx.MockTransport(respond)).assess(
+        uuid4(), [input_segment("s1"), input_segment("s2")]
+    )
+    assert all("think" not in body for body in calls)
+    assert [body["keep_alive"] for body in calls] == ["2m", "2m"]
+    with pytest.raises(ValueError):
+        OllamaRiskConfig(model="TEST DOUBLE", keep_alive=True)
+    with pytest.raises(ValueError):
+        OllamaRiskConfig(model="TEST DOUBLE", keep_alive=-1)
+    with pytest.raises(ValueError):
+        OllamaRiskConfig(model="TEST DOUBLE", keep_alive="   ")
 
 
 @pytest.mark.parametrize("failure", ["timeout", "status", "redirect", "oversize"])

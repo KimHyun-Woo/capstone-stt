@@ -19,21 +19,42 @@ CONFIG = {
 }
 
 
-def fake_gemini(spans_by_id, seen=None, finish="STOP", drop_ids=()):
-    """Answer like Vertex generateContent with the given spans per segment."""
+def _compact_span(text: str, span: dict) -> dict:
+    if "span_text" in span:
+        return span
+    start, end = span["start_char"], span["end_char"]
+    phrase = text[start:end] if 0 <= start < end <= len(text) else "__OUT_OF_BOUNDS__"
+    return {
+        "span_text": phrase,
+        "code": "P",
+        "score": span["risk_score"],
+        "hint": (span.get("reasons") or [""])[0],
+    }
+
+
+def fake_gemini(spans_by_id, seen=None, finish="STOP", drop_ids=(), extra_items=()):
+    """Answer like Vertex generateContent with compact span_text items per segment."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         if seen is not None:
             seen.append(request)
         body = json.loads(request.content)
         batch = json.loads(body["contents"][0]["parts"][0]["text"])["segments"]
-        answer = {
-            "assessments": [
-                {"segment_id": item["segment_id"], "spans": spans_by_id.get(item["segment_id"], [])}
-                for item in batch
-                if item["segment_id"] not in drop_ids
-            ]
-        }
+        items = []
+        for item in batch:
+            sid = item["id"]
+            if sid in drop_ids:
+                continue
+            raw_spans = spans_by_id.get(sid, [])
+            if raw_spans:
+                items.append(
+                    {
+                        "id": sid,
+                        "spans": [_compact_span(item["text"], sp) for sp in raw_spans],
+                    }
+                )
+        items.extend(extra_items)
+        answer = {"items": items}
         envelope = {
             "candidates": [
                 {
@@ -163,13 +184,17 @@ def test_cli_gemini_failure_stops_before_clova(tmp_path, monkeypatch):
     assert not out.exists()
 
 
-def test_bad_spans_and_missing_ids_are_repaired_not_fatal(tmp_path):
+def test_bad_spans_and_unknown_ids_are_repaired_not_fatal(tmp_path):
     spans = {"1": [{"start_char": 0, "end_char": 99, "risk_score": 1.0, "reasons": ["x"]}]}
-    transport = fake_gemini(spans, drop_ids=("4",))
+    transport = fake_gemini(
+        spans,
+        drop_ids=("4",),
+        extra_items=[{"id": "unknown-99", "spans": []}],
+    )
     assessor = hybrid_llm.load_gemini(write_config(tmp_path), transport=transport)
     segments, _ = load_v2(V2)
     block = hybrid_llm.assess(assessor, segments)
-    assert block["repairs"] == {"span_outside_text": 1, "missing_id": 1}
+    assert block["repairs"] == {"span_outside_text": 1, "unknown_or_duplicate_id": 1}
     assert all(a["spans"] == [] for a in block["assessments"])
 
 

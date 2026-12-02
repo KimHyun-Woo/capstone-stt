@@ -7,11 +7,11 @@ from typing import Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .models import ServiceError
 
-RISK_PROMPT_VERSION = "risk-spans-v1"
+RISK_PROMPT_VERSION = "risk-spans-v2"
 PositionExclusionCode = Literal[
     "offset_not_integer", "offset_out_of_bounds", "offset_empty_or_reversed"
 ]
@@ -89,7 +89,7 @@ class SegmentPositionExclusions(BaseModel):
 
 class PositionFilter(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    policy_version: Literal["vertex-position-filter-v1"]
+    policy_version: Literal["vertex-position-filter-v1", "span-text-filter-v2"]
     segments: list[SegmentPositionExclusions] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -108,7 +108,7 @@ class RiskRun(BaseModel):
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
     profile_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
-    prompt_version: Literal["risk-spans-v1"] = RISK_PROMPT_VERSION
+    prompt_version: Literal["risk-spans-v1", "risk-spans-v2"] = RISK_PROMPT_VERSION
     request_count: int = Field(ge=0, strict=True)
     reused_batch_count: int = Field(default=0, ge=0, strict=True)
     external_usage: "ExternalLlmUsage | None" = None
@@ -116,8 +116,8 @@ class RiskRun(BaseModel):
 
     @model_validator(mode="after")
     def validate_position_filter(self):
-        if self.position_filter is not None and self.provider != "vertex_gemini":
-            raise ValueError("Position exclusions require Vertex Gemini")
+        if self.position_filter is not None and self.provider not in {"vertex_gemini", "ollama"}:
+            raise ValueError("Position exclusions require Vertex Gemini or Ollama")
         return self
 
 
@@ -146,9 +146,23 @@ class OllamaRiskConfig(BaseModel):
     batch_size: int = Field(default=8, ge=1, le=100, strict=True)
     max_input_chars: int = Field(default=24000, ge=1000, strict=True)
     max_response_bytes: int = Field(default=262144, ge=1024, strict=True)
+    think: bool | None = Field(default=False, strict=True)
+    keep_alive: str | int = "30s"
+    unload_after_job: bool = Field(default=True, strict=True)
+
+    @field_validator("keep_alive", mode="before")
+    @classmethod
+    def reject_bool_keep_alive(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("keep_alive must not be a boolean")
+        return value
 
     @model_validator(mode="after")
     def local_endpoint(self):
+        if (isinstance(self.keep_alive, int) and self.keep_alive < 0) or (
+            isinstance(self.keep_alive, str) and not self.keep_alive
+        ):
+            raise ValueError("keep_alive must be a non-empty duration string or non-negative int")
         parsed = urlsplit(self.base_url)
         host = parsed.hostname
         loopback = host == "localhost"
@@ -218,7 +232,8 @@ class VertexRiskConfig(BaseModel):
     max_output_tokens: int = Field(gt=0, le=65536, strict=True)
     timeout_seconds: float = Field(default=120, gt=0, le=3600, allow_inf_nan=False)
     total_timeout_seconds: float = Field(default=1800, gt=0, le=86400, allow_inf_nan=False)
-    batch_size: int = Field(default=8, ge=1, le=100, strict=True)
+    batch_size: int = Field(default=12, ge=1, le=100, strict=True)
+    thinking_budget: int | None = Field(default=0, ge=0, le=24576, strict=True)
     max_input_chars: int = Field(default=24000, ge=1000, strict=True)
     max_response_bytes: int = Field(default=262144, ge=1024, strict=True)
 

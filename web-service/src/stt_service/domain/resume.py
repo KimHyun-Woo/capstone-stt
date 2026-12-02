@@ -234,8 +234,8 @@ def read_risk_batch(value, provider, transcript_id, inputs, profile_revision) ->
     response.validate_inputs(originals)
     position_filter = None
     if value.get("position_filter") is not None:
-        if provider != "vertex_gemini":
-            raise ValueError("Position exclusions require Vertex Gemini")
+        if provider not in {"vertex_gemini", "ollama"}:
+            raise ValueError("Position exclusions require Vertex Gemini or Ollama")
         position_filter = PositionFilter.model_validate(value["position_filter"])
         position_filter.validate_segments(originals)
     return SavedRiskBatch(response, position_filter)

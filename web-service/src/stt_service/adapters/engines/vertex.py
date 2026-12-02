@@ -16,23 +16,23 @@ from stt_service.domain.checkpoints import checkpoint
 from stt_service.domain.llm import (
     ExternalLlmUsage,
     ExternalRequestUsage,
-    PositionExclusion,
-    PositionExclusionCode,
-    PositionFilter,
-    RiskAssessment,
     RiskEvaluation,
     RiskResponse,
     RiskRun,
-    RiskSpan,
-    SegmentPositionExclusions,
     VertexRiskConfig,
-    validate_risk_segment_ids,
 )
 from stt_service.domain.models import ServiceError
 from stt_service.domain.resume import cached_batch, current_resume, notice_batch
 from stt_service.domain.timing import report_progress, timed
 
-from .llm import SYSTEM_PROMPT, _parse_json, _strict_object, build_batches
+from .llm import (
+    SYSTEM_PROMPT,
+    _parse_json,
+    _position_filter,
+    build_batches,
+    compact_batch_payload,
+    parse_compact_response,
+)
 
 
 class AdcHeaders:
@@ -54,112 +54,40 @@ class AdcHeaders:
         return headers
 
 
-def response_schema() -> dict:
-    """Resolve Pydantic refs and retain the documented Vertex schema subset."""
-    schema = RiskResponse.model_json_schema()
-    definitions = schema.get("$defs", {})
-
-    def convert(node):
-        if "$ref" in node:
-            return convert(definitions[node["$ref"].rsplit("/", 1)[-1]])
-        output = {}
-        if "type" in node:
-            output["type"] = node["type"].upper()
-        for key in ("required", "minimum", "maximum", "minItems", "maxItems", "description"):
-            if key in node:
-                output[key] = node[key]
-        if "properties" in node:
-            output["properties"] = {
-                name: convert(value) for name, value in node["properties"].items()
+def response_schema() -> dict[str, Any]:
+    """Return the documented Vertex uppercase schema subset for sparse span_text output."""
+    return {
+        "type": "OBJECT",
+        "required": ["items"],
+        "propertyOrdering": ["items"],
+        "properties": {
+            "items": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "required": ["id", "spans"],
+                    "propertyOrdering": ["id", "spans"],
+                    "properties": {
+                        "id": {"type": "STRING"},
+                        "spans": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "required": ["span_text", "code", "score", "hint"],
+                                "propertyOrdering": ["span_text", "code", "score", "hint"],
+                                "properties": {
+                                    "span_text": {"type": "STRING"},
+                                    "code": {"type": "STRING", "enum": ["P", "N", "T", "C"]},
+                                    "score": {"type": "NUMBER", "minimum": 0.5, "maximum": 1.0},
+                                    "hint": {"type": "STRING"},
+                                },
+                            },
+                        },
+                    },
+                },
             }
-            output["propertyOrdering"] = list(output["properties"])
-        if "items" in node:
-            output["items"] = convert(node["items"])
-        return output
-
-    return convert(schema)
-
-
-class VertexSpan(RiskSpan):
-    # Offsets are checked separately, while all other fields keep the same validation.
-    start_char: Any
-    end_char: Any
-
-
-class VertexAssessment(RiskAssessment):
-    spans: list[VertexSpan]
-
-
-class VertexResponse(RiskResponse):
-    assessments: list[VertexAssessment]
-
-
-def _invalid_constant(_value):
-    raise ValueError("Nonstandard Vertex JSON number")
-
-
-def _offset_error(start, end, length: int) -> PositionExclusionCode | None:
-    if type(start) is not int or type(end) is not int:
-        return "offset_not_integer"
-    if not (0 <= start <= length and 0 <= end <= length):
-        return "offset_out_of_bounds"
-    if start >= end:
-        return "offset_empty_or_reversed"
-    return None
-
-
-def _filter_positions(
-    content: str, originals: dict[str, str], *, cli_repairs: Counter[str] | None = None
-):
-    raw = VertexResponse.model_validate(
-        json.loads(content, object_pairs_hook=_strict_object, parse_constant=_invalid_constant)
-    )
-    if cli_repairs is None:
-        validate_risk_segment_ids([item.segment_id for item in raw.assessments], originals)
-    assessments, exclusions = [], []
-    seen = set()
-    for item in raw.assessments:
-        if cli_repairs is not None and (
-            item.segment_id in seen or item.segment_id not in originals
-        ):
-            cli_repairs["unknown_or_duplicate_id"] += 1
-            continue
-        seen.add(item.segment_id)
-        spans = []
-        reasons: Counter[PositionExclusionCode] = Counter()
-        length = len(originals[item.segment_id])
-        for span in item.spans:
-            code = _offset_error(span.start_char, span.end_char, length)
-            if code is not None:
-                reasons[code] += 1
-            else:
-                spans.append(RiskSpan.model_validate(span.model_dump()))
-        assessments.append(RiskAssessment(segment_id=item.segment_id, spans=spans))
-        if reasons:
-            if cli_repairs is not None:
-                cli_repairs["span_outside_text"] += sum(reasons.values())
-            exclusions.append(
-                SegmentPositionExclusions(
-                    segment_id=item.segment_id,
-                    reasons=[
-                        PositionExclusion(code=code, count=count) for code, count in reasons.items()
-                    ],
-                )
-            )
-    if cli_repairs is not None:
-        for segment_id in originals:
-            if segment_id not in seen:
-                cli_repairs["missing_id"] += 1
-                assessments.append(RiskAssessment(segment_id=segment_id, spans=[]))
-    result = RiskResponse(assessments=assessments)
-    result.validate_inputs(originals)
-    return result, exclusions
-
-
-def _position_filter(exclusions: list[SegmentPositionExclusions]) -> PositionFilter | None:
-    if exclusions:
-        return PositionFilter(policy_version="vertex-position-filter-v1", segments=exclusions)
-    return None
+        },
+    }
 
 
 class VertexRiskAssessor:
@@ -247,31 +175,27 @@ class VertexRiskAssessor:
                 usage.requests.append(record)
                 # Persist before any billable request; if this fails, do not send.
                 notify()
+                generation_config: dict[str, Any] = {
+                    "temperature": 0,
+                    "candidateCount": 1,
+                    "maxOutputTokens": config.max_output_tokens,
+                    "responseMimeType": "application/json",
+                    "responseSchema": response_schema(),
+                }
+                if config.thinking_budget is not None:
+                    generation_config["thinkingConfig"] = {
+                        "thinkingBudget": config.thinking_budget
+                    }
+                payload = compact_batch_payload(transcript_id, batch)
                 body = {
                     "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                     "contents": [
                         {
                             "role": "user",
-                            "parts": [
-                                {
-                                    "text": json.dumps(
-                                        {
-                                            "transcript_id": str(transcript_id),
-                                            "segments": batch,
-                                        },
-                                        ensure_ascii=False,
-                                    )
-                                }
-                            ],
+                            "parts": [{"text": json.dumps(payload, ensure_ascii=False)}],
                         }
                     ],
-                    "generationConfig": {
-                        "temperature": 0,
-                        "candidateCount": 1,
-                        "maxOutputTokens": config.max_output_tokens,
-                        "responseMimeType": "application/json",
-                        "responseSchema": response_schema(),
-                    },
+                    "generationConfig": generation_config,
                 }
                 try:
                     with client.stream(
@@ -320,7 +244,7 @@ class VertexRiskAssessor:
                     content = "".join(
                         part["text"] for part in parts if not part.get("thought", False)
                     )
-                    result, excluded = _filter_positions(
+                    result, excluded = parse_compact_response(
                         content,
                         {item["segment_id"]: item["local_text"] for item in batch},
                         cli_repairs=cli_repairs,
