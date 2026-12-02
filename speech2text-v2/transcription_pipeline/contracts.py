@@ -93,7 +93,7 @@ def validate_spans(spans, sample_count: int):
         previous = span.end_sample
 
 
-def validate_chunks(chunks, sample_count: int, max_samples: int = 15 * RATE):
+def validate_chunks(chunks, sample_count: int, max_samples: int = 30 * RATE):
     for expected, chunk in enumerate(chunks, 1):
         require(integer(chunk.segment_id) and chunk.segment_id == expected, "Chunk IDs must be consecutive from 1.")
         require(bool(chunk.spans), "A chunk must contain a span.")

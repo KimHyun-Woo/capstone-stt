@@ -33,9 +33,16 @@ class Cancellation:
 @dataclass(frozen=True)
 class Settings:
     # Internal prototype policy, deliberately absent from the two-path CLI.
-    chunk_policy: str = "skip_non_speech"
+    chunk_policy: str = "continuous_speech"
     pack_spans: bool = True
-    max_samples: int = 15 * RATE
+    max_samples: int = 28 * RATE
+    min_skip_gap_samples: int = 10 * RATE
+    segment_max_sec: float | None = 15.0
+    fallback_low_density: bool = True
+    fallback_density_ratio: float = 0.60
+    fallback_residual_ratio: float = 0.75
+    fallback_min_chunk_samples: int = 15 * RATE
+    fallback_min_vad_sec: float = 5.0
     padding_samples: int = RATE // 5
     batch_size: int = 16
     beams: int = 3

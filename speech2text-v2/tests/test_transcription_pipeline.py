@@ -15,11 +15,11 @@ import unittest
 from unittest.mock import patch
 
 from transcription_pipeline import audio, storage
-from transcription_pipeline.chunking import build_chunks, quarter_chunk
+from transcription_pipeline.chunking import build_chunks, quarter_chunk, subdivide_chunk
 from transcription_pipeline.contracts import Chunk, InvalidUtf8Chunk, Span, SttResult, Token, TruncatedChunk, Word, mean_nll, validate_document
-from transcription_pipeline.errors import BatchOOM, Cancelled, ContractError, PipelineError, TransientError
+from transcription_pipeline.errors import BatchOOM, Cancelled, ContractError, FatalWorkerError, PipelineError, TransientError
 from transcription_pipeline.merge import map_interval, merge_with_length, repair_words
-from transcription_pipeline.runner import retry_transient, transcribe_batches
+from transcription_pipeline.runner import _transcribe_batches_with_recovery, recover_low_density_chunks, retry_transient, transcribe_batches
 from transcription_pipeline.runtime import Cancellation, RATE, ROOT, Settings
 from transcription_pipeline.stt import classify_word_references, compact_timestamps, local_interval, replay_nll, selected_nll, winning_path, word_references
 from transcription_pipeline.vad import PyannoteVad, window_starts
@@ -62,7 +62,7 @@ class ChunkTests(unittest.TestCase):
 
     def test_preserve_every_sample_and_use_vad_end(self):
         chunks = build_chunks(40 * RATE, [Span(RATE, 5 * RATE), Span(8 * RATE, 13 * RATE)],
-                              replace(Settings(), chunk_policy="preserve_all"))
+                              replace(Settings(), chunk_policy="preserve_all", max_samples=15 * RATE))
         self.assertEqual(chunks[0].spans, (Span(0, round(13.2 * RATE)),))
         self.assertEqual(chunks[-1].spans[-1].end_sample, 40 * RATE)
         self.assertEqual(sum(c.length for c in chunks), 40 * RATE)
@@ -73,18 +73,24 @@ class ChunkTests(unittest.TestCase):
         self.assertEqual(build_chunks(100, []), [])
         self.assertEqual(build_chunks(100, [Span(2, 99)]), [Chunk(1, (Span(0, 100),))])
 
-    def test_default_excludes_non_speech_and_keeps_padded_speech(self):
-        regions = [Span(RATE, 4 * RATE), Span(8 * RATE, 12 * RATE)]
-        chunks = build_chunks(20 * RATE, regions)
-        self.assertEqual(Settings().chunk_policy, "skip_non_speech")
-        self.assertEqual(chunks, [Chunk(1, (
-            Span(RATE - RATE // 5, 4 * RATE + RATE // 5),
-            Span(8 * RATE - RATE // 5, 12 * RATE + RATE // 5)))])
-        self.assertEqual(sum(chunk.length for chunk in chunks), round(7.8 * RATE))
+    def test_default_continuous_speech_avoids_splicing_short_pauses_and_skips_long_gaps(self):
+        self.assertEqual(Settings().chunk_policy, "continuous_speech")
+        self.assertEqual(Settings().max_samples, 28 * RATE)
+        # Short 4s pause stays a single continuous span (no 0ms splicing)
+        short_gap = [Span(RATE, 4 * RATE), Span(8 * RATE, 12 * RATE)]
+        chunks = build_chunks(20 * RATE, short_gap)
+        self.assertEqual(chunks, [Chunk(1, (Span(round(0.8 * RATE), round(12.2 * RATE)),))])
+        # Long 20s non-speech gap splits into separate continuous chunks without splicing
+        long_gap = [Span(RATE, 4 * RATE), Span(25 * RATE, 29 * RATE)]
+        chunks2 = build_chunks(40 * RATE, long_gap)
+        self.assertEqual(chunks2, [
+            Chunk(1, (Span(round(0.8 * RATE), round(4.2 * RATE)),)),
+            Chunk(2, (Span(round(24.8 * RATE), round(29.2 * RATE)),)),
+        ])
 
     def test_hard_split_long_speech_and_tail(self):
         chunks = build_chunks(31 * RATE, [Span(0, 31 * RATE)])
-        self.assertEqual([c.length for c in chunks], [15 * RATE, 15 * RATE, RATE])
+        self.assertEqual([c.length for c in chunks], [28 * RATE, 3 * RATE])
 
     def test_packing_and_separate_ranges(self):
         regions = [Span(RATE, 4 * RATE), Span(8 * RATE, 12 * RATE)]
@@ -168,6 +174,26 @@ class MergeTests(unittest.TestCase):
         for unit in bad:
             with self.subTest(unit=unit), self.assertRaises(ContractError):
                 merge_with_length(20 * RATE, [self.chunk], [SttResult(1, TOKENS, (unit,))], vad_regions=[Span(0, 20 * RATE)])
+
+    def test_smart_split_28s_segment_prefers_vad_silence_and_sentence_end(self):
+        chunk = Chunk(1, (Span(0, 26 * RATE),))
+        toks = tuple(Token(i + 1, 0.1 + 0.05 * i) for i in range(4))
+        words = (
+            Word(1 * RATE, 5 * RATE, "첫번째", (0,), toks[0].nll),
+            Word(6 * RATE, 11 * RATE, "문장입니다.", (1,), toks[1].nll),
+            Word(13 * RATE, 19 * RATE, "두번째", (2,), toks[2].nll),
+            Word(20 * RATE, 25 * RATE, "문장입니다.", (3,), toks[3].nll),
+        )
+        vad = [Span(1 * RATE, 11 * RATE), Span(13 * RATE, 25 * RATE)]
+        doc = merge_with_length(26 * RATE, [chunk], [SttResult(1, toks, words)], vad_regions=vad)
+        self.assertEqual(len(doc["segments"]), 2)
+        self.assertEqual([w["text"] for w in doc["segments"][0]["words"]], ["첫번째", "문장입니다."])
+        self.assertEqual([w["text"] for w in doc["segments"][1]["words"]], ["두번째", "문장입니다."])
+        self.assertEqual([s["segment_id"] for s in doc["segments"]], [1, 2])
+        for seg in doc["segments"]:
+            dur = seg["words"][-1]["end_sec"] - seg["words"][0]["start_sec"]
+            self.assertLessEqual(dur, 15.0)
+        validate_document(doc, 26 * RATE)
 
 
 class TokenTests(unittest.TestCase):
@@ -750,6 +776,557 @@ class RunnerTests(OwnedDirectory):
         self.assertFalse(output.exists())
         self.assertEqual(list(self.directory.glob(".stt-work-*")), [])
         self.assertEqual(source.read_bytes(), b"source content")
+
+
+class LowDensityFallbackTests(unittest.TestCase):
+    @staticmethod
+    def _make_result(segment_id, chunk_len, text_words):
+        n = max(1, len(text_words))
+        toks = tuple(Token(i + 1, 0.1) for i in range(n))
+        step = max(1, chunk_len // n)
+        words = tuple(
+            Word(i * step, min(chunk_len, (i + 1) * step), w, (i,), 0.1)
+            for i, w in enumerate(text_words)
+        )
+        return SttResult(segment_id, toks, words)
+
+    def _four_24s_setup(self, bad_words):
+        dur = 24 * RATE
+        chunks = [Chunk(i + 1, (Span(i * dur, (i + 1) * dur),)) for i in range(4)]
+        vad_regions = [
+            Span(i * dur + 1 * RATE, i * dur + 11 * RATE) for i in range(4)
+        ] + [
+            Span(i * dur + 12 * RATE, i * dur + 23 * RATE) for i in range(4)
+        ]
+        vad_regions.sort(key=lambda s: s.start_sample)
+        normal_words = [f"정상단어{i}입니다" for i in range(16)]  # ~128 alnum chars / 21s VAD -> ~6.1 cps
+        results = [
+            self._make_result(1, dur, normal_words),
+            self._make_result(2, dur, bad_words),
+            self._make_result(3, dur, normal_words),
+            self._make_result(4, dur, normal_words),
+        ]
+        return chunks, results, vad_regions, 4 * dur
+
+    def test_subdivide_chunk_prefers_internal_vad_boundary_and_covers_chunk(self):
+        chunk = Chunk(1, (Span(0, 24 * RATE),))
+        vad = [Span(1 * RATE, 11 * RATE), Span(13 * RATE, 23 * RATE)]
+        parts2 = subdivide_chunk(chunk, vad, parts=2, padding_samples=RATE // 5, max_child_samples=15 * RATE)
+        self.assertEqual(len(parts2), 2)
+        self.assertEqual(parts2[0][1].length, round(11.2 * RATE))
+        self.assertEqual(sum(c.length for _, c in parts2), chunk.length)
+        self.assertTrue(all(c.length <= 15 * RATE for _, c in parts2))
+
+        parts3 = subdivide_chunk(chunk, vad, parts=3, padding_samples=RATE // 5)
+        self.assertEqual(len(parts3), 3)
+        self.assertEqual(sum(c.length for _, c in parts3), chunk.length)
+
+    def test_low_density_2way_recovery_replaces_skipped_chunk_and_validates(self):
+        chunks, results, vad, total = self._four_24s_setup(["짧은", "누락문장"])
+        calls = []
+
+        class FakeAdapter:
+            def decode_batch(self, _, batch):
+                calls.append(len(batch))
+                out = []
+                for idx, ch in enumerate(batch):
+                    words = [f"복구어절{idx}_{k}" for k in range(10)]  # 2 halves -> ~120 chars (dRat ~ 0.94 >= 0.75)
+                    out.append(LowDensityFallbackTests._make_result(ch.segment_id, ch.length, words))
+                return out
+
+        logs = []
+        recovered = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, FakeAdapter(), Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(calls, [2])  # 2-way succeeded with high density -> no 3-way needed
+        self.assertTrue(any("STT_FALLBACK_ACCEPTED: segment_id=2 mode=2way" in m for m in logs))
+        self.assertGreater(len(recovered[1].words), len(results[1].words))
+        doc = merge_with_length(total, chunks, recovered, vad_regions=vad, max_samples=28 * RATE, segment_max_sec=15.0)
+        validate_document(doc, total)
+
+    def test_low_density_cascades_to_3way_on_half_recovery(self):
+        chunks, results, vad, total = self._four_24s_setup(["짧은", "누락문장"])
+        calls = []
+
+        class HalfThenFullAdapter:
+            def decode_batch(self, _, batch):
+                calls.append(len(batch))
+                if len(batch) == 2:
+                    # Half-recovery: ~64 chars total -> dRat ~ 0.50 < 0.75 residual threshold
+                    return [
+                        LowDensityFallbackTests._make_result(ch.segment_id, ch.length, [f"반쪽{k}문장" for k in range(6)])
+                        for ch in batch
+                    ]
+                # 3-way full recovery: ~126 chars total -> dRat ~ 0.98
+                return [
+                    LowDensityFallbackTests._make_result(ch.segment_id, ch.length, [f"완전복구{ch.segment_id}_{k}" for k in range(8)])
+                    for ch in batch
+                ]
+
+        logs = []
+        recovered = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, HalfThenFullAdapter(), Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(calls, [2, 3])
+        self.assertTrue(any("STT_FALLBACK_ACCEPTED: segment_id=2 mode=3way" in m for m in logs))
+        self.assertEqual(len(recovered[1].words), 24)
+        validate_document(merge_with_length(total, chunks, recovered, vad_regions=vad), total)
+
+    def test_low_density_guard_rejects_2way_repetition_hallucination_and_rescues_via_3way(self):
+        chunks, results, vad, _ = self._four_24s_setup(["짧은", "누락문장"])
+        calls = []
+
+        class LoopThenCleanAdapter:
+            def decode_batch(self, _, batch):
+                calls.append(len(batch))
+                if len(batch) == 2:
+                    return [
+                        LowDensityFallbackTests._make_result(ch.segment_id, ch.length, ["고맙습니다"] * 25)
+                        for ch in batch
+                    ]
+                return [
+                    LowDensityFallbackTests._make_result(ch.segment_id, ch.length, [f"정상복구{ch.segment_id}_{k}" for k in range(7)])
+                    for ch in batch
+                ]
+
+        logs = []
+        recovered = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, LoopThenCleanAdapter(), Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(calls, [2, 3])
+        self.assertTrue(any("STT_FALLBACK_ACCEPTED: segment_id=2 mode=3way" in m for m in logs))
+        self.assertNotIn("고맙습니다", [w.text for w in recovered[1].words])
+
+    def test_low_density_guard_keeps_pass1_when_both_2way_and_3way_fail_guard(self):
+        chunks, results, vad, _ = self._four_24s_setup(["짧은", "누락문장"])
+
+        class AlwaysLoopAdapter:
+            def decode_batch(self, _, batch):
+                return [
+                    LowDensityFallbackTests._make_result(ch.segment_id, ch.length, ["반복환각"] * 20)
+                    for ch in batch
+                ]
+
+        logs = []
+        recovered = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, AlwaysLoopAdapter(), Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(recovered[1], results[1])
+        self.assertTrue(any("STT_FALLBACK_REJECTED: segment_id=2" in m for m in logs))
+
+    def test_short_chunks_under_15s_never_trigger_and_toggle_off_works(self):
+        dur = 14 * RATE
+        chunks = [Chunk(i + 1, (Span(i * dur, (i + 1) * dur),)) for i in range(4)]
+        vad = [Span(i * dur + RATE, (i + 1) * dur - RATE) for i in range(4)]
+        normal = [f"정상단어{i}" for i in range(12)]
+        results = [
+            self._make_result(1, dur, normal),
+            self._make_result(2, dur, ["짧음"]),
+            self._make_result(3, dur, normal),
+            self._make_result(4, dur, normal),
+        ]
+
+        class FailIfCalledAdapter:
+            def decode_batch(self, _, batch):
+                raise AssertionError("Fallback should not trigger")
+
+        out = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, FailIfCalledAdapter(), Settings(), Cancellation(), lambda _: None
+        )
+        self.assertEqual(out, results)
+
+        # Also verify fallback_low_density=False disables fallback on 24s chunks
+        c24, r24, v24, _ = self._four_24s_setup(["짧은", "누락문장"])
+        out2 = recover_low_density_chunks(
+            Path("unused.wav"), c24, r24, v24, FailIfCalledAdapter(),
+            replace(Settings(), fallback_low_density=False), Cancellation(), lambda _: None,
+        )
+        self.assertEqual(out2, r24)
+
+    def test_rejects_fallback_that_wipes_pass1_tail_speech(self):
+        # Exact reviewer repro #1: Pass-1 has "오후 세 시" at [18s, 23s]; 2-way fills front 12s (152c) and wipes back 12s.
+        chunks, results, vad, _ = self._four_24s_setup(["짧은", "누락문장"])
+        dur = 24 * RATE
+        tail_toks = tuple(Token(i + 1, 0.1) for i in range(3))
+        tail_words = (
+            Word(18 * RATE, 19 * RATE, "오후", (0,), 0.1),
+            Word(20 * RATE, 21 * RATE, "세", (1,), 0.1),
+            Word(22 * RATE, 23 * RATE, "시", (2,), 0.1),
+        )
+        results[1] = SttResult(2, tail_toks, tail_words)
+
+        class FrontOnlyWipeAdapter:
+            def decode_batch(self, _, batch):
+                out = []
+                for idx, ch in enumerate(batch):
+                    if idx == 0:
+                        # Front child dumps 152 chars
+                        out.append(LowDensityFallbackTests._make_result(ch.segment_id, ch.length, [f"앞부분문장{k}입니다" for k in range(19)]))
+                    else:
+                        # Back child wipes out "오후 세 시" completely
+                        out.append(SttResult(ch.segment_id, (), ()))
+                return out
+
+        logs = []
+        recovered = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, FrontOnlyWipeAdapter(), Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(recovered[1], results[1])
+        self.assertEqual([w.text for w in recovered[1].words], ["오후", "세", "시"])
+        self.assertTrue(any("STT_FALLBACK_REJECTED: segment_id=2" in m and "source_sec=[24.000000,48.000000)" in m for m in logs))
+
+    def test_rejects_multi_word_alternating_repetition_loop(self):
+        # Exact reviewer repro #1b: 2-word alternating loop ("다음", "소식입니다") -> 105 chars must be rejected!
+        chunks, results, vad, _ = self._four_24s_setup(["짧은", "누락"])
+
+        class TwoWordLoopAdapter:
+            def decode_batch(self, _, batch):
+                return [
+                    LowDensityFallbackTests._make_result(ch.segment_id, ch.length, ["다음", "소식입니다"] * 6)
+                    for ch in batch
+                ]
+
+        logs = []
+        recovered = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, TwoWordLoopAdapter(), Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(recovered[1], results[1])
+        self.assertTrue(any("STT_FALLBACK_REJECTED: segment_id=2" in m for m in logs))
+
+    def test_optional_fallback_oom_preserves_pass1_and_valid_2way_while_propagating_fatal(self):
+        # Exact reviewer repro #2a: 2-way OOM keeps pass-1 without failing file.
+        chunks, results, vad, _ = self._four_24s_setup(["짧은", "누락문장"])
+        released = []
+
+        class OomOn2WayAdapter:
+            def decode_batch(self, _, batch):
+                raise BatchOOM()
+
+            def release_failed_batch(self):
+                released.append("2way")
+
+        logs = []
+        out_2way_oom = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, OomOn2WayAdapter(), Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(out_2way_oom[1], results[1])
+        self.assertTrue(released)
+        self.assertTrue(any("STT_FALLBACK_ABORTED: segment_id=2 stage=2way reason=STT_OOM" in m for m in logs))
+
+        # Exact reviewer repro #2b: valid 2-way half-recovery followed by 3-way OOM keeps valid 2-way candidate!
+        class OomOn3WayAdapter:
+            def __init__(self):
+                self.released = 0
+
+            def decode_batch(self, _, batch):
+                if len(batch) == 2:
+                    return [
+                        LowDensityFallbackTests._make_result(ch.segment_id, ch.length, [f"반쪽{k}문장" for k in range(6)])
+                        for ch in batch
+                    ]
+                raise BatchOOM()
+
+            def release_failed_batch(self):
+                self.released += 1
+
+        adapter3 = OomOn3WayAdapter()
+        logs3 = []
+        out_3way_oom = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, adapter3, Settings(), Cancellation(), logs3.append
+        )
+        self.assertGreater(len(out_3way_oom[1].words), len(results[1].words))
+        self.assertEqual(len(out_3way_oom[1].words), 12)
+        self.assertGreater(adapter3.released, 0)
+        self.assertTrue(any("STT_FALLBACK_ABORTED: segment_id=2 stage=3way reason=STT_OOM" in m for m in logs3))
+        self.assertTrue(any("STT_FALLBACK_ACCEPTED: segment_id=2 mode=2way" in m for m in logs3))
+
+        # FatalWorkerError and Cancelled MUST still propagate immediately!
+        class FatalAdapter:
+            def decode_batch(self, _, batch):
+                raise FatalWorkerError("gpu dead")
+
+        with self.assertRaises(FatalWorkerError):
+            recover_low_density_chunks(
+                Path("unused.wav"), chunks, results, vad, FatalAdapter(), Settings(), Cancellation(), lambda _: None
+            )
+
+        cancelled = Cancellation()
+        cancelled.request()
+        with self.assertRaises(Cancelled):
+            recover_low_density_chunks(
+                Path("unused.wav"), chunks, results, vad, OomOn2WayAdapter(), Settings(), cancelled, lambda _: None
+            )
+
+        # Cleanup failure during pass-2 OOM recovery MUST propagate so PipelineSession can poison a broken worker.
+        class BrokenCleanupAdapter:
+            def decode_batch(self, _, batch):
+                raise BatchOOM()
+
+            def release_failed_batch(self):
+                raise RuntimeError("cuda context lost")
+
+        with self.assertRaises(RuntimeError):
+            recover_low_density_chunks(
+                Path("unused.wav"), chunks, results, vad, BrokenCleanupAdapter(), Settings(), Cancellation(), lambda _: None
+            )
+
+    def test_already_recovered_excluded_chunk_is_never_redecoded(self):
+        # Exact reviewer repro #3: pass-1 TruncatedChunk -> all 4 quarters InvalidUtf8Chunk -> excluded empty.
+        # Low-density fallback MUST skip this chunk and never re-decode excluded audio.
+        dur = 24 * RATE
+        chunks = [Chunk(i + 1, (Span(i * dur, (i + 1) * dur),)) for i in range(4)]
+        vad = [Span(i * dur + RATE, (i + 1) * dur - RATE) for i in range(4)]
+        normal = [f"정상단어{i}입니다" for i in range(16)]
+        decode_calls = []
+
+        class TruncThenInvalidAdapter:
+            def decode_batch(self, _, batch):
+                decode_calls.append([(c.segment_id, c.length) for c in batch])
+                if len(batch) == 4 and all(c.length == dur // 4 for c in batch):
+                    return [InvalidUtf8Chunk(c.segment_id, 0, 1, 2) for c in batch]
+                out = []
+                for c in batch:
+                    if c.segment_id == 2 and c.length == dur:
+                        out.append(TruncatedChunk(2, Settings().max_new_tokens))
+                    else:
+                        out.append(LowDensityFallbackTests._make_result(c.segment_id, c.length, normal))
+                return out
+
+        logs = []
+        adapter = TruncThenInvalidAdapter()
+        res1, recovered_ids = _transcribe_batches_with_recovery(
+            Path("unused.wav"), chunks, adapter, Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(recovered_ids, {2})
+        self.assertEqual(res1[1].words, ())
+        calls_after_pass1 = len(decode_calls)
+
+        res2 = recover_low_density_chunks(
+            Path("unused.wav"), chunks, res1, vad, adapter, Settings(), Cancellation(), logs.append,
+            skip_segment_ids=recovered_ids,
+        )
+        self.assertEqual(len(decode_calls), calls_after_pass1)  # ZERO extra decode calls on excluded audio!
+        self.assertEqual(res2[1].words, ())
+        self.assertTrue(any("STT_FALLBACK_SKIPPED: segment_id=2 reason=already_recovered" in m for m in logs))
+
+    def test_subdivide_3way_enforces_10s_cap_even_with_extreme_vad_boundaries(self):
+        # Exact reviewer repro #4: 28s chunk with VAD ends only at 4s and 24s must NEVER yield 4s-20s-4s!
+        chunk = Chunk(1, (Span(0, 28 * RATE),))
+        vad = [Span(0, round(3.8 * RATE)), Span(4 * RATE, round(23.8 * RATE)), Span(24 * RATE, 28 * RATE)]
+        parts3 = subdivide_chunk(chunk, vad, parts=3, padding_samples=RATE // 5, max_child_samples=10 * RATE)
+        self.assertEqual(len(parts3), 3)
+        self.assertEqual(sum(c.length for _, c in parts3), 28 * RATE)
+        for _, child in parts3:
+            self.assertLessEqual(child.length, 10 * RATE)
+
+    def test_3way_cannot_wipe_speech_rescued_by_valid_2way(self):
+        # Exact reviewer round-2 repro #1:
+        # 24s chunk: pass-1 has only short front speech; 2-way rescues tail "다음 회의는 내일 오후세시" (24c total, valid, dr2<0.75);
+        # 3-way puts 48c in front 16s and leaves last 8s completely empty -> MUST keep valid 2-way!
+        chunks, results, vad, _ = self._four_24s_setup(["짧은", "앞문장"])
+        results[1] = SttResult(
+            2,
+            (Token(1, 0.1), Token(2, 0.1)),
+            (Word(1 * RATE, 2 * RATE, "짧은", (0,), 0.1), Word(2 * RATE, 3 * RATE, "앞문장", (1,), 0.1)),
+        )
+
+        class ThreeWayWipesTailAdapter:
+            def decode_batch(self, _, batch):
+                if len(batch) == 2:
+                    # Half 1 [0..12s]: 13 chars; Half 2 [12..24s]: "다음 회의는 내일 오후세시" (11 alnum -> 24 total)
+                    c1, c2 = batch
+                    r1 = SttResult(
+                        c1.segment_id,
+                        tuple(Token(i + 1, 0.1) for i in range(4)),
+                        (
+                            Word(1 * RATE, 2 * RATE, "짧은", (0,), 0.1),
+                            Word(2 * RATE, 3 * RATE, "앞문장", (1,), 0.1),
+                            Word(4 * RATE, 6 * RATE, "일정안내", (2,), 0.1),
+                            Word(7 * RATE, 9 * RATE, "전달드림", (3,), 0.1),
+                        ),
+                    )
+                    r2 = SttResult(
+                        c2.segment_id,
+                        tuple(Token(i + 1, 0.1) for i in range(4)),
+                        (
+                            Word(6 * RATE, 7 * RATE, "다음", (0,), 0.1),
+                            Word(7 * RATE, 8 * RATE, "회의는", (1,), 0.1),
+                            Word(8 * RATE, 9 * RATE, "내일", (2,), 0.1),
+                            Word(9 * RATE, 11 * RATE, "오후세시", (3,), 0.1),
+                        ),
+                    )
+                    return [r1, r2]
+                # 3-way: front two 8s parts have 24c each (48c total > 24c), last 8s is EMPTY!
+                out = []
+                for idx, ch in enumerate(batch):
+                    if idx == 0:
+                        out.append(LowDensityFallbackTests._make_result(ch.segment_id, ch.length, ["짧은", "앞문장", "일정안내", "전달드림", "추가내용", "강조설명", "발표자료"]))
+                    elif idx == 1:
+                        out.append(LowDensityFallbackTests._make_result(ch.segment_id, ch.length, ["중간부분", "보충안내", "진행순서", "확인사항", "참석안내", "준비사항"]))
+                    else:
+                        out.append(SttResult(ch.segment_id, (), ()))
+                return out
+
+        logs = []
+        recovered = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, ThreeWayWipesTailAdapter(), Settings(), Cancellation(), logs.append
+        )
+        recovered_text = " ".join(w.text for w in recovered[1].words)
+        self.assertIn("다음 회의는 내일 오후세시", recovered_text)
+        self.assertTrue(any("STT_FALLBACK_ACCEPTED: segment_id=2 mode=2way" in m for m in logs))
+
+        # Positive counterpart: when 3-way PRESERVES the tail speech AND adds front speech, 3-way IS accepted.
+        class ThreeWayPreservesTailAdapter:
+            def decode_batch(self, _, batch):
+                if len(batch) == 2:
+                    return ThreeWayWipesTailAdapter().decode_batch(None, batch)
+                c1, c2, c3 = batch
+                r1 = LowDensityFallbackTests._make_result(c1.segment_id, c1.length, ["짧은", "앞문장", "일정안내", "전달드림", "추가내용", "강조설명"])
+                r2 = LowDensityFallbackTests._make_result(c2.segment_id, c2.length, ["중간부분", "보충안내", "진행순서", "확인사항", "참석안내"])
+                r3 = SttResult(
+                    c3.segment_id,
+                    tuple(Token(i + 1, 0.1) for i in range(4)),
+                    (
+                        Word(2 * RATE, 3 * RATE, "다음", (0,), 0.1),
+                        Word(3 * RATE, 4 * RATE, "회의는", (1,), 0.1),
+                        Word(4 * RATE, 5 * RATE, "내일", (2,), 0.1),
+                        Word(5 * RATE, 7 * RATE, "오후세시", (3,), 0.1),
+                    ),
+                )
+                return [r1, r2, r3]
+
+        logs_ok = []
+        recovered_ok = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, ThreeWayPreservesTailAdapter(), Settings(), Cancellation(), logs_ok.append
+        )
+        self.assertIn("다음 회의는 내일 오후세시", " ".join(w.text for w in recovered_ok[1].words))
+        self.assertTrue(any("STT_FALLBACK_ACCEPTED: segment_id=2 mode=3way" in m for m in logs_ok))
+
+        # Untimed 2-way tail variant (repair_words creates a 12s envelope for the tail): 3-way still cannot wipe it!
+        class UntimedTwoWayTailAdapter:
+            def decode_batch(self, _, batch):
+                if len(batch) == 2:
+                    c1, c2 = batch
+                    r1 = ThreeWayWipesTailAdapter().decode_batch(None, batch)[0]
+                    seq = ["다음", "회의는", "내일", "오후세시"]
+                    r2 = SttResult(
+                        c2.segment_id,
+                        tuple(Token(i + 1, 0.1) for i in range(len(seq))),
+                        tuple(Word(None, None, w, (i,), 0.1) for i, w in enumerate(seq)),
+                    )
+                    return [r1, r2]
+                return ThreeWayWipesTailAdapter().decode_batch(None, batch)
+
+        logs_untimed = []
+        recovered_untimed = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, UntimedTwoWayTailAdapter(), Settings(), Cancellation(), logs_untimed.append
+        )
+        self.assertIn("다음 회의는 내일 오후세시", " ".join(w.text for w in recovered_untimed[1].words))
+        self.assertTrue(any("STT_FALLBACK_ACCEPTED: segment_id=2 mode=2way" in m for m in logs_untimed))
+
+        # Interior collapse masked by neighboring child speech + stretched untimed "네" in last 8s MUST still be rejected!
+        class NeighborBoundaryMaskAdapter:
+            def decode_batch(self, _, batch):
+                if len(batch) == 2:
+                    return ThreeWayWipesTailAdapter().decode_batch(None, batch)
+                c1, c2, c3 = batch
+                r1 = LowDensityFallbackTests._make_result(c1.segment_id, c1.length, ["짧은", "앞문장", "일정안내", "전달드림", "추가내용", "강조설명"])
+                # Pack 12 chars into the final 0.5s of child 2 ([15.5s, 16.0s]), inside +/-1.0s of child 3!
+                r2 = SttResult(
+                    c2.segment_id,
+                    tuple(Token(i + 1, 0.1) for i in range(4)),
+                    (
+                        Word(1 * RATE, 3 * RATE, "중간부분보충안내", (0,), 0.1),
+                        Word(4 * RATE, 6 * RATE, "진행순서확인사항", (1,), 0.1),
+                        Word(int(7.4 * RATE), int(7.7 * RATE), "경계앞단어여섯자", (2,), 0.1),
+                        Word(int(7.7 * RATE), c2.length, "직전추가네글자", (3,), 0.1),
+                    ),
+                )
+                # Child 3 collapses interior 11 chars to a single untimed "네" (repair_words stretches it to [16s, 24s]).
+                r3 = SttResult(c3.segment_id, (Token(1, 0.1),), (Word(None, None, "네", (0,), 0.1),))
+                return [r1, r2, r3]
+
+        logs_mask = []
+        recovered_mask = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, NeighborBoundaryMaskAdapter(), Settings(), Cancellation(), logs_mask.append
+        )
+        self.assertIn("다음 회의는 내일 오후세시", " ".join(w.text for w in recovered_mask[1].words))
+        self.assertTrue(any("STT_FALLBACK_ACCEPTED: segment_id=2 mode=2way" in m for m in logs_mask))
+
+    def test_rejects_repetition_loop_even_when_all_word_timestamps_are_missing(self):
+        # Exact reviewer round-2 repro #2:
+        # "다음", "소식입니다" repeated 15 times (105 chars) with start_sample=None, end_sample=None.
+        # repair_words merges the untimed run into a single Word containing spaces; guard MUST still reject it!
+        chunks, results, vad, _ = self._four_24s_setup(["짧은", "누락"])
+
+        class UntimedRepetitionAdapter:
+            def decode_batch(self, _, batch):
+                out = []
+                # Split 15 repetitions evenly across children (105 alnum chars total)
+                per_child = 15 // len(batch)
+                rem = 15 % len(batch)
+                for idx, ch in enumerate(batch):
+                    count = per_child + (1 if idx < rem else 0)
+                    seq = ["다음", "소식입니다"] * count
+                    toks = tuple(Token(i + 1, 0.1) for i in range(len(seq)))
+                    words = tuple(Word(None, None, w, (i,), 0.1) for i, w in enumerate(seq))
+                    out.append(SttResult(ch.segment_id, toks, words))
+                return out
+
+        logs = []
+        recovered = recover_low_density_chunks(
+            Path("unused.wav"), chunks, results, vad, UntimedRepetitionAdapter(), Settings(), Cancellation(), logs.append
+        )
+        self.assertEqual(recovered[1], results[1])
+        self.assertTrue(any("STT_FALLBACK_REJECTED: segment_id=2" in m for m in logs))
+
+        # Also verify legitimate large numeric tokens (e.g. 100000000원) are NOT falsely flagged as glued loops.
+        from transcription_pipeline.runner import _has_repetition_loop
+        normal_num = (Word(0, RATE, "예산은 100000000원 규모로 책정되었습니다", (0,), 0.1),)
+        self.assertFalse(_has_repetition_loop(normal_num))
+        glued_loop = (Word(0, RATE, "소식입니다소식입니다소식입니다소식입니다", (0,), 0.1),)
+        self.assertTrue(_has_repetition_loop(glued_loop))
+
+    def test_recheck_reports_numeric_progress_only_when_candidates_exist(self):
+        import io
+        import os
+        from contextlib import redirect_stderr
+        from transcription_pipeline.progress import progress_request
+
+        chunks, results, vad, _ = self._four_24s_setup(["짧은", "누락"])
+
+        class DenseAdapter:
+            def decode_batch(self, _, batch):
+                return [
+                    LowDensityFallbackTests._make_result(ch.segment_id, ch.length, [f"복구단어{k}" for k in range(10)])
+                    for ch in batch
+                ]
+
+        buf = io.StringIO()
+        old = os.environ.get("STTP_WEB_PROGRESS")
+        os.environ["STTP_WEB_PROGRESS"] = "1"
+        try:
+            with progress_request("/tmp/out.json"), redirect_stderr(buf):
+                recover_low_density_chunks(
+                    Path("unused.wav"), chunks, results, vad, DenseAdapter(), Settings(), Cancellation(), lambda _: None
+                )
+            lines = [ln for ln in buf.getvalue().splitlines() if ln.startswith("STTP_PROGRESS ")]
+            phases = [(ln.split()[2], int(ln.split()[3]), int(ln.split()[4])) for ln in lines]
+            self.assertEqual(phases, [("recheck", 0, 1), ("recheck", 1, 1)])
+
+            # Clean chunks (0 candidates) must NOT emit an empty recheck phase.
+            buf_clean = io.StringIO()
+            with progress_request("/tmp/out2.json"), redirect_stderr(buf_clean):
+                recover_low_density_chunks(
+                    Path("unused.wav"), chunks, results, vad, DenseAdapter(), Settings(), Cancellation(), lambda _: None,
+                    skip_segment_ids={2},
+                )
+            self.assertEqual(buf_clean.getvalue(), "")
+        finally:
+            if old is None:
+                os.environ.pop("STTP_WEB_PROGRESS", None)
+            else:
+                os.environ["STTP_WEB_PROGRESS"] = old
 
 
 if __name__ == "__main__":
