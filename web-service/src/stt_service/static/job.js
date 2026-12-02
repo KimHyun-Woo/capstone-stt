@@ -6,11 +6,18 @@ import { initLocalAudio } from "./local-audio.js";
 import { initTimeline } from "./timeline.js";
 import { initTranscriptReview } from "./transcript-review.js";
 
-const exclusionLabels = {
+const legacyExclusionLabels = {
   offset_not_integer: "위치 값이 정수가 아님",
   offset_out_of_bounds: "원문 범위를 벗어남",
   offset_empty_or_reversed: "시작·끝 위치가 같거나 역전됨",
 };
+const spanTextExclusionLabels = {
+  offset_not_integer: "문자열이 아닌 위치 값",
+  offset_out_of_bounds: "원문에서 찾을 수 없음",
+  offset_empty_or_reversed: "빈 위치 문구",
+};
+const exclusionLabel = (code, policyVersion) =>
+  (policyVersion === "span-text-filter-v2" ? spanTextExclusionLabels : legacyExclusionLabels)[code] || "위치 오류";
 const excludedCount = (reasons) => reasons.reduce((total, item) => total + item.count, 0);
 const clovaLabels = {
   replaced: "CLOVA 결과 채택", empty: "CLOVA 결과 없음 · 원문 유지",
@@ -269,7 +276,7 @@ export function initJob() {
       $("download-txt").hidden = true;
     }
   }
-  function renderSegments(segments, exclusions, clovaWindows, qualityBySegment) {
+  function renderSegments(segments, exclusions, clovaWindows, qualityBySegment, exclusionPolicyVersion = null) {
     const fragment = document.createDocumentFragment();
     const showHours = currentJob.duration_ms >= 3_600_000;
     const sources = { local: ["로컬", ""], retranscribed: ["재전사", "working"], retranscription_failed: ["재전사 실패 · 원문 유지", "partial"] };
@@ -324,7 +331,7 @@ export function initJob() {
         }
         for (const reason of reasons) {
           const description = document.createElement("p"); description.className = "muted small";
-          description.textContent = `${exclusionLabels[reason.code] || "위치 오류"} · ${reason.count}곳`;
+          description.textContent = `${exclusionLabel(reason.code, exclusionPolicyVersion)} · ${reason.count}곳`;
           details.append(description);
         }
         if (removed || spans.length) item.append(details);
@@ -380,10 +387,16 @@ export function initJob() {
     const clovaIncomplete = [...clovaWindows.values()].some(window => !!window.error);
     suppressResume = exclusions.size > 0 && !clovaIncomplete;
     const warnings = [];
+    const exclusionPolicyVersion = collection.llm?.position_filter?.policy_version || null;
     if (exclusions.size) {
       const kept = collection.segments.reduce((total, segment) => total + (segment.llm_assessment?.spans.length || 0), 0);
       const removed = [...exclusions.values()].reduce((total, reasons) => total + excludedCount(reasons), 0);
-      warnings.push(`Gemini 유효 위치 ${kept}곳 · 잘못된 위치 ${removed}곳 제외. 구간 상세에서 사유를 확인할 수 있습니다.`);
+      const providerLabel = collection.llm?.provider === "vertex_gemini"
+        ? "Gemini"
+        : collection.llm?.provider === "ollama"
+          ? "Ollama"
+          : "LLM";
+      warnings.push(`${providerLabel} 유효 위치 ${kept}곳 · 잘못된 위치 ${removed}곳 제외. 구간 상세에서 사유를 확인할 수 있습니다.`);
     }
     if (clovaIncomplete) {
       warnings.push("일부 CLOVA 구간의 Whisper 원문을 유지했습니다. 구간 상세에서 사유를 확인할 수 있습니다.");
@@ -408,7 +421,7 @@ export function initJob() {
     const qualityBySegment = new Map(
       (collection.quality?.segment_metrics || []).map(({ segment_id, metrics }) => [segment_id, metrics]),
     );
-    renderSegments(collection.segments, exclusions, clovaWindows, qualityBySegment);
+    renderSegments(collection.segments, exclusions, clovaWindows, qualityBySegment, exclusionPolicyVersion);
     const navigate = showHybridSummary(job, collection);
     bindComparison(navigate);
     timeline.load(job, collection, clovaWindows, navigate);

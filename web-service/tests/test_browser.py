@@ -842,6 +842,98 @@ def test_browser_selects_local_llm_and_shows_unicode_risk_spans(tmp_path, browse
     assert errors == []
 
 
+def test_browser_ollama_position_filter_shows_ollama_and_span_text_labels(
+    tmp_path, browser, monkeypatch
+):
+    import json
+
+    import httpx
+    from conftest import StubInspector
+    from test_llm import baseline, select, selected_client
+
+    from stt_service.adapters.engines.llm import OllamaRiskAssessor
+    from stt_service.adapters.engines.local import ConfiguredPipeline
+    from stt_service.domain.llm import OllamaRiskConfig
+
+    data = tmp_path / "data"
+    config = RuntimeConfig(
+        data_dir=data,
+        local_engine=profile(tmp_path),
+        local_llm=OllamaRiskConfig(model="TEST DOUBLE"),
+    )
+
+    def respond(request):
+        data_in = json.loads(json.loads(request.content)["messages"][1]["content"])
+        sid = data_in["segments"][0]["id"]
+        payload = {
+            "items": [
+                {
+                    "id": sid,
+                    "spans": [
+                        {"span_text": "원문", "code": "P", "score": 0.9, "hint": "확인"},
+                        {"span_text": "없는단어", "code": "C", "score": 0.7, "hint": "환각"},
+                        {"span_text": "   ", "code": "N", "score": 0.6, "hint": ""},
+                        {"span_text": 123, "code": "T", "score": 0.6, "hint": ""},
+                    ],
+                }
+            ]
+        }
+        return httpx.Response(
+            200,
+            json={
+                "done": True,
+                "done_reason": "stop",
+                "message": {"content": json.dumps(payload, ensure_ascii=False)},
+            },
+        )
+
+    pipeline = ConfiguredPipeline(
+        config,
+        risk_providers={
+            "ollama": OllamaRiskAssessor(config.local_llm, transport=httpx.MockTransport(respond))
+        },
+    )
+    pipeline.local.process = baseline
+    with selected_client(config) as client:
+        select(client, "ollama")
+        job_id = client.post("/v1/jobs", files={"file": ("fixture.wav", b"synthetic")}).json()[
+            "job_id"
+        ]
+        with Worker(config, inspector=StubInspector(), pipeline=pipeline) as worker:
+            assert worker.run_once()
+    (data / "llm.json").write_text(config.local_llm.model_dump_json(), encoding="utf-8")
+    engine_file = tmp_path / "engine.json"
+    engine_file.write_text(config.local_engine.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(engine_file))
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = candidate.getsockname()[1]
+    context = browser.new_context()
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        with live_server(data, port) as api:
+            page.goto(str(api.base_url) + f"/jobs/{job_id}")
+            expect(page.locator("#job-state")).to_have_text("부분 성공")
+            expect(page.locator("#job-partial")).to_contain_text(
+                "Ollama 유효 위치 1곳 · 잘못된 위치 3곳 제외"
+            )
+            expect(page.locator("#job-partial")).not_to_contain_text("Gemini")
+            expect(page.locator("#job-resume")).to_be_hidden()
+            page.locator(".segments-panel > summary").click()
+            summary = page.locator("#segments-list details > summary")
+            expect(summary).to_contain_text("LLM 유효 위치 1곳 · 잘못된 위치 3곳 제외")
+            summary.click()
+            expect(page.get_by_text("“원문” · 위험도 0.90 · 발음오인식: 확인")).to_be_visible()
+            expect(page.get_by_text("원문에서 찾을 수 없음 · 1곳")).to_be_visible()
+            expect(page.get_by_text("빈 위치 문구 · 1곳")).to_be_visible()
+            expect(page.get_by_text("문자열이 아닌 위치 값 · 1곳")).to_be_visible()
+    finally:
+        context.close()
+    assert errors == []
+
+
 @pytest.mark.parametrize("case", ["success", "failed", "mixed", "all_excluded", "empty"])
 def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
     tmp_path, browser, monkeypatch, case
@@ -951,7 +1043,7 @@ def test_browser_vertex_choice_and_reported_tokens_on_success_or_failure(
                     if case == "all_excluded":
                         expect(summary).to_contain_text("반환된 위치를 모두 제외했습니다")
                     summary.click()
-                    expect(page.get_by_text("원문 범위를 벗어남 · 1곳")).to_be_visible()
+                    expect(page.get_by_text("원문에서 찾을 수 없음 · 1곳")).to_be_visible()
                     if case == "mixed":
                         expect(page.get_by_text("“😀” · 위험도")).to_be_visible()
                     assert not api.get(f"/v1/jobs/{job_id}/resume-plan").json()["available"]
