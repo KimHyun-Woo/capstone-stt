@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import replace
 import math
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -17,6 +18,7 @@ from .runtime import Cancellation, RATE, Settings
 from .storage import Workspace, preflight
 
 RECOVERABLE_CHUNKS = (TruncatedChunk, InvalidUtf8Chunk)
+_GLUED_REPEAT_RE = re.compile(r"(.{2,12})\1{3,}")
 
 
 def stderr(message):
@@ -120,11 +122,28 @@ def _alnum_chars(words):
     return sum(_word_alnum(word) for word in words)
 
 
+def _normalize_loop_tokens(words):
+    """Expand whitespace-joined words (e.g. after null-timestamp repair) and strip punctuation."""
+    toks = []
+    for word in words:
+        for part in word.text.split():
+            norm = "".join(ch.lower() for ch in part if ch.isalnum())
+            if norm:
+                toks.append(norm)
+    return toks
+
+
 def _has_repetition_loop(words):
-    """Detect both single-word bursts (>=4) and multi-word phrase loops (2..6-grams >=3 or low lexical diversity)."""
-    toks = [word.text for word in words if _word_alnum(word) > 0]
+    """Detect single-word bursts (>=4), multi-word phrase loops (2..6-grams >=3), and low lexical diversity."""
+    toks = _normalize_loop_tokens(words)
     if not toks:
         return False
+    # Intra-token glued repetition (ignore pure digit runs such as large numbers like 100000000)
+    for tok in toks:
+        if len(tok) >= 8:
+            match = _GLUED_REPEAT_RE.search(tok)
+            if match and any(ch.isalpha() for ch in match.group(1)):
+                return True
     # 1-gram burst (len >= 2 repeated >= 4 times consecutively)
     run = 1
     for prev, cur in zip(toks, toks[1:]):
@@ -152,16 +171,16 @@ def _has_repetition_loop(words):
     return False
 
 
-def _preserves_pass1_speech(orig_result, cand_result, parts, per_child_chars):
-    """Verify the candidate does not wipe out time regions or text already transcribed in pass-1."""
-    orig_words = [w for w in orig_result.words if _word_alnum(w) > 0]
-    if not orig_words:
+def _preserves_speech(ref_result, cand_result, parts, per_child_chars):
+    """Verify the candidate does not wipe out time regions or text already transcribed in ref_result."""
+    ref_words = [w for w in ref_result.words if _word_alnum(w) > 0]
+    if not ref_words:
         return True
-    timed = [w for w in orig_words if w.start_sample is not None and w.end_sample is not None]
-    untimed = [w for w in orig_words if w.start_sample is None or w.end_sample is None]
+    timed = [w for w in ref_words if w.start_sample is not None and w.end_sample is not None]
+    untimed = [w for w in ref_words if w.start_sample is None or w.end_sample is None]
     cand_timed = [w for w in cand_result.words if w.start_sample is not None and w.end_sample is not None and _word_alnum(w) > 0]
 
-    # 1. Per-child non-wipe: no sub-chunk that held timed pass-1 speech may collapse to empty or lose >50% of its speech.
+    # 1. Per-child non-wipe: no sub-chunk that held timed reference speech may collapse to empty or lose >50% of its speech.
     tol_child = RATE  # 1.0s boundary tolerance for words straddling a cut
     for (offset, child), new_in_child in zip(parts, per_child_chars):
         child_end = offset + child.length
@@ -178,8 +197,16 @@ def _preserves_pass1_speech(orig_result, cand_result, parts, per_child_chars):
             )
             if new_near < max(1, math.ceil(orig_in_child * 0.50)):
                 return False
+            # Speech strictly inside [offset + 1s, child_end - 1s] cannot be explained by a cut straddle;
+            # require new_in_child itself (not neighboring child text) to retain >=50%.
+            orig_interior = sum(
+                _word_alnum(w) for w in timed
+                if (offset + tol_child) <= (w.start_sample + w.end_sample) // 2 < (child_end - tol_child)
+            )
+            if orig_interior > 0 and new_in_child < max(1, math.ceil(orig_interior * 0.50)):
+                return False
 
-    # 2. Local time-window coverage: every timed pass-1 word must have overlapping speech nearby (+/-1.5s).
+    # 2. Local time-window coverage: every timed reference word must have overlapping speech nearby (+/-1.5s).
     tol_word = int(1.5 * RATE)
     for w in timed:
         lo = w.start_sample - tol_word
@@ -187,14 +214,25 @@ def _preserves_pass1_speech(orig_result, cand_result, parts, per_child_chars):
         if not any(cw.end_sample > lo and cw.start_sample < hi for cw in cand_timed):
             return False
 
-    # 3. Untimed pass-1 words (when DTW timestamps were missing): require >=50% character multiset retention.
-    if untimed:
-        orig_counts = Counter(ch.lower() for w in untimed for ch in w.text if ch.isalnum())
+    # 3. Untimed or coarse repaired multi-word spans (>=4s envelope from missing timestamps):
+    # require >=50% character multiset retention across the candidate chunk.
+    coarse = [w for w in timed if (w.end_sample - w.start_sample) >= 4 * RATE and len(w.text.split()) >= 2]
+    if untimed or coarse:
         cand_counts = Counter(ch.lower() for w in cand_result.words for ch in w.text if ch.isalnum())
-        kept = sum(min(cnt, cand_counts[ch]) for ch, cnt in orig_counts.items())
-        if kept < math.ceil(sum(orig_counts.values()) * 0.50):
-            return False
+        if untimed:
+            orig_counts = Counter(ch.lower() for w in untimed for ch in w.text if ch.isalnum())
+            kept = sum(min(cnt, cand_counts[ch]) for ch, cnt in orig_counts.items())
+            if kept < math.ceil(sum(orig_counts.values()) * 0.50):
+                return False
+        for w in coarse:
+            orig_counts = Counter(ch.lower() for ch in w.text if ch.isalnum())
+            kept = sum(min(cnt, cand_counts[ch]) for ch, cnt in orig_counts.items())
+            if kept < math.ceil(sum(orig_counts.values()) * 0.50):
+                return False
     return True
+
+
+_preserves_pass1_speech = _preserves_speech
 
 
 def _passes_fallback_guard(orig_result, cand_result, excluded, parts, per_child_chars, orig_chars, vad_sec, median_cps):
@@ -207,7 +245,7 @@ def _passes_fallback_guard(orig_result, cand_result, excluded, parts, per_child_
         return False
     if _has_repetition_loop(cand_result.words):
         return False
-    return _preserves_pass1_speech(orig_result, cand_result, parts, per_child_chars)
+    return _preserves_speech(orig_result, cand_result, parts, per_child_chars)
 
 
 def _try_optional_subdivision(wav_path, chunk, parts, stage, reason, adapter, settings, cancellation, log):
@@ -217,10 +255,7 @@ def _try_optional_subdivision(wav_path, chunk, parts, stage, reason, adapter, se
     except (BatchOOM, TransientError) as error:
         release = getattr(adapter, "release_failed_batch", None)
         if release is not None:
-            try:
-                release()
-            except Exception:
-                pass
+            release()
         log(f"STT_FALLBACK_ABORTED: segment_id={chunk.segment_id} stage={stage} "
             f"reason={error.code} source_sec={_source_ranges(chunk)}")
         return None, 0, []
@@ -241,8 +276,9 @@ def recover_low_density_chunks(
        fails the online guard or remains below fallback_residual_ratio.
     4. Optional pass-2 OOM/transient exhaustion never fails a completed pass-1 file
        (keeps valid 2-way candidate or pass-1); Cancelled/FatalWorkerError propagate.
-    5. Accept only candidates passing recovery, multi-word anti-repetition, and
-       pass-1 time-window speech preservation guards.
+    5. Accept only candidates passing recovery, multi-word anti-repetition
+       (expanding whitespace-merged words), and speech-preservation guards
+       (3-way must also preserve speech windows recovered by a valid 2-way).
     """
     if not settings.fallback_low_density or not chunks or not vad_regions:
         return results
@@ -302,7 +338,11 @@ def recover_low_density_chunks(
             cand3, excl3, cc3 = _try_optional_subdivision(
                 wav_path, chunk, parts3, "3way", "LOW_DENSITY_3WAY", adapter, settings, cancellation, log
             )
-            if cand3 is not None and _passes_fallback_guard(result, cand3, excl3, parts3, cc3, orig_chars, vad_sec, median_cps):
+            if (
+                cand3 is not None
+                and _passes_fallback_guard(result, cand3, excl3, parts3, cc3, orig_chars, vad_sec, median_cps)
+                and ((not ok2) or _preserves_speech(cand2, cand3, parts3, cc3))
+            ):
                 valid.append(("3way", _alnum_chars(cand3.words), cand3))
 
         if valid:
