@@ -74,30 +74,52 @@ def chunk_vad_overlaps(chunk, vad_regions):
     return overlaps
 
 
-def subdivide_chunk(chunk, vad_regions, *, parts, padding_samples=RATE // 5, max_child_samples=15 * RATE):
-    """Split a long chunk into 2 or 3 sub-chunks preferring internal VAD pause boundaries."""
+def subdivide_chunk(chunk, vad_regions, *, parts, padding_samples=RATE // 5, max_child_samples=None):
+    """Split a long chunk into 2 or 3 bounded sub-chunks preferring internal VAD pause boundaries."""
     require(parts in (2, 3), "Subdivision supports 2 or 3 parts.")
     require(chunk.length > 0, "Cannot split an empty chunk.")
     length = chunk.length
     boundaries = _vad_boundaries_in_chunk(chunk, vad_regions, padding_samples)
     if parts == 2:
+        cap = max_child_samples if max_child_samples is not None else max(15 * RATE, (length + 1) // 2)
+        cap = max(cap, (length + 1) // 2)
         min_part = min(4 * RATE, length // 3)
         mid = length // 2
         valid = [
             b for b in boundaries
             if b >= min_part and (length - b) >= min_part
-            and (max_child_samples is None or (b <= max_child_samples and (length - b) <= max_child_samples))
+            and b <= cap and (length - b) <= cap
         ]
         cut = min(valid, key=lambda b: abs(b - mid)) if valid else mid
-        return _slice_chunk(chunk, [0, cut, length])
+        children = _slice_chunk(chunk, [0, cut, length])
+        require(all(child.length <= cap for _, child in children), "2-way subdivision exceeded child length cap.")
+        return children
 
+    cap = max_child_samples if max_child_samples is not None else max(10 * RATE, (length + 2) // 3)
+    cap = max(cap, (length + 2) // 3)
     min_part = min(3 * RATE, length // 4)
     t1, t2 = length // 3, (2 * length) // 3
-    cand1 = [b for b in boundaries if min_part <= b <= t2 - min_part]
+    cand1 = [
+        b for b in boundaries
+        if min_part <= b <= cap
+        and (length - b) <= 2 * cap
+        and b <= length - 2 * min_part
+    ]
     c1 = min(cand1, key=lambda b: abs(b - t1)) if cand1 else t1
-    cand2 = [b for b in boundaries if c1 + min_part <= b <= length - min_part]
-    c2 = min(cand2, key=lambda b: abs(b - t2)) if cand2 else t2
-    return _slice_chunk(chunk, [0, c1, c2, length])
+    cand2 = [
+        b for b in boundaries
+        if c1 + min_part <= b <= min(c1 + cap, length - min_part)
+        and (length - b) <= cap
+    ]
+    if cand2:
+        c2 = min(cand2, key=lambda b: abs(b - t2))
+    else:
+        c2 = max(c1 + min_part, min(c1 + cap, (c1 + length) // 2))
+        if length - c2 > cap:
+            c2 = length - cap
+    children = _slice_chunk(chunk, [0, c1, c2, length])
+    require(all(child.length <= cap for _, child in children), "3-way subdivision exceeded child length cap.")
+    return children
 
 
 def _union(spans):
