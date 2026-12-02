@@ -352,6 +352,15 @@ class Store:
             rows = session.exec(self._job_page_query(limit, offset).where(*filters)).all()
             return list(rows), total, overall_total, offset
 
+    def result_files(self, job_ids: list[str]) -> dict[str, JobFileRow]:
+        with Session(self.engine) as session:
+            files = session.exec(
+                select(JobFileRow).where(
+                    JobFileRow.role == "result_json", JobFileRow.job_id.in_(job_ids)
+                )
+            )
+            return {file.job_id: file for file in files}
+
     def file(self, job_id: str, role: str) -> JobFileRow:
         with Session(self.engine) as session:
             row = session.get(JobFileRow, (job_id, role))

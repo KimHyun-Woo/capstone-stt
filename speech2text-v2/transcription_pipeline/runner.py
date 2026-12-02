@@ -10,6 +10,7 @@ from .chunking import plan_chunks, quarter_chunk
 from .contracts import InvalidUtf8Chunk, SttResult, TruncatedChunk, require, validate_stt_result
 from .errors import BatchOOM, FatalWorkerError, PipelineError, TransientError
 from .merge import merge_results, repair_words
+from .progress import report
 from .runtime import Cancellation, RATE, Settings
 from .storage import Workspace, preflight
 
@@ -109,6 +110,7 @@ def transcribe_batches(wav_path, chunks, adapter, settings, cancellation, log):
                 result = _recover_chunk(wav_path, chunk, result.code, adapter, settings, cancellation, log)
             results.append(result)
         log(f"STT: {completed}/{len(chunks)} chunks completed.")
+        report("whisper", completed, len(chunks))
     return results
 
 
@@ -160,6 +162,7 @@ class PipelineSession:
             count = standard_sample_count(wav_path)
             cancellation.check()
             log("VAD: detecting speech with pyannote segmentation-3.0.")
+            report("vad", 0, 0)
             if self.vad is None:
                 from .vad import PyannoteVad
                 self.vad = PyannoteVad(settings.pyannote_model, cancellation=cancellation, log=log)
@@ -168,6 +171,7 @@ class PipelineSession:
             log(f"CHUNKS: {len(regions)} speech regions, {len(chunks)} STT chunks ({settings.chunk_policy}).")
             results = []
             if chunks:
+                report("whisper", 0, len(chunks))
                 if self.stt is None:
                     from .stt import WhisperStt
                     self.stt = WhisperStt(settings, cancellation=cancellation, log=log)

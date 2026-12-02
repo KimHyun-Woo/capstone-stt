@@ -1,4 +1,4 @@
-import { $, api, json, poll, message, badge, duration, llmLabel, localSttLabel, timestamp, timecode, percent, retranscriptionApplied, cost, workerAvailable, showMode } from "./common.js";
+import { $, api, json, poll, message, badge, duration, llmLabel, localSttLabel, timestamp, timecode, percent, retranscriptionApplied, showEstimatedCost, workerAvailable, showMode } from "./common.js";
 import { initResume } from "./resume.js";
 import { initHybridSummary } from "./hybrid-summary.js";
 import { initComparison } from "./comparison.js";
@@ -34,6 +34,29 @@ function tokenUsage(requests, field) {
   if (!values.length) return "미보고";
   const sum = values.reduce((total, value) => total + value, 0).toLocaleString("ko-KR");
   return `${sum}${values.length < requests.length ? " (일부 응답)" : ""}`;
+}
+
+function waitingForResponse(p) {
+  return p?.completed === 0 && (p.batches === 1 || (p.kind === "clova" && p.total === 1));
+}
+
+function progressDetail(p, running = true) {
+  if (!p) return "";
+  if (p.kind === "vad") return "말소리가 있는 구간을 찾고 있습니다.";
+  const unit = p.kind === "clova" ? "묶음" : "구간";
+  if (!p.total) return p.kind === "clova" ? "선택 구간 없음" : "처리할 대상 없음";
+  const verb = {whisper: "전사", recheck: "검사", llm: "판별", clova: "처리"}[p.kind];
+  const parts = [];
+  if (p.kind === "clova") parts.push(`선택 ${p.segments}구간`);
+  if (running && waitingForResponse(p)) {
+    parts.push(`1묶음 · ${p.kind === "llm" ? p.total + "구간 " : ""}응답 대기 중`);
+  } else {
+    parts.push(`${p.total}${unit} 중 ${p.completed}${unit} ${verb} 완료`);
+  }
+  if (p.reused) parts.push(`${p.reused}묶음 재사용`);
+  if (p.failed) parts.push(`실패·미확정 ${p.failed}묶음`);
+  if (p.not_sent) parts.push(`미전송 ${p.not_sent}묶음`);
+  return parts.join(" · ");
 }
 
 function highlightOriginal(text, spans) {
@@ -142,7 +165,9 @@ export function initJob() {
     const fragment = document.createDocumentFragment();
     for (const stage of report?.stages || []) {
       const row = document.createElement("tr");
-      for (const text of [stageLabel(stage.stage, job.llm_provider), states[stage.status] || stage.status, timestamp(stage.started_at, true), timestamp(stage.completed_at, true), elapsed(stage.elapsed_ms)]) {
+      const detail = stage.progress?.kind === "vad" ? "" : progressDetail(stage.progress, stage.status === "running");
+      const status = [states[stage.status] || stage.status, detail].filter(Boolean).join(" · ");
+      for (const text of [stageLabel(stage.stage, job.llm_provider), status, timestamp(stage.started_at, true), timestamp(stage.completed_at, true), elapsed(stage.elapsed_ms)]) {
         const cell = document.createElement("td"); cell.textContent = text; row.append(cell);
       }
       fragment.append(row);
@@ -209,15 +234,29 @@ export function initJob() {
     $("job-failure").hidden = true;
     if (job.status === "queued") {
       $("processing-progress").value = 0;
+      $("processing-progress").removeAttribute("aria-valuetext");
+      $("processing-percent").textContent = "";
       waiting();
     } else if (job.status === "running") {
       const activeStage = job.timings?.stages?.findLast(stage => stage.status === "running");
-      const title = activeStage ? `${stageLabel(activeStage.stage, job.llm_provider)} 진행 중` : "작업을 처리하고 있습니다";
-      const description = "진행 상태를 자동으로 확인합니다. 이 페이지를 닫아도 서버의 작업은 계속됩니다.";
+      const p = activeStage?.progress;
+      const phaseName = {vad: "말소리 탐지 중", whisper: "Whisper 로컬 전사 중", recheck: "누락 의심 구간 재검사 중"}[p?.kind];
+      const title = phaseName || (activeStage ? `${stageLabel(activeStage.stage, job.llm_provider)} 진행 중` : "작업을 처리하고 있습니다");
+      const description = progressDetail(p) || "진행 상태를 자동으로 확인합니다. 이 페이지를 닫아도 서버의 작업은 계속됩니다.";
       if ($("processing-title").textContent !== title) $("processing-title").textContent = title;
       if ($("processing-description").textContent !== description) $("processing-description").textContent = description;
-      if (job.progress_percent == null) $("processing-progress").removeAttribute("value");
-      else $("processing-progress").value = job.progress_percent;
+      let percent = job.progress_percent;
+      if (p) {
+        percent = null;
+        if (p.total && !waitingForResponse(p)) {
+          percent = p.completed === p.total ? 100 : Math.min(99, Math.round(100 * p.completed / p.total));
+        }
+      }
+      const bar = $("processing-progress");
+      if (percent == null) bar.removeAttribute("value"); else bar.value = percent;
+      bar.setAttribute("aria-valuetext", p ? description : title);
+      const percentLabel = percent == null ? "" : `${percent}%`;
+      if ($("processing-percent").textContent !== percentLabel) $("processing-percent").textContent = percentLabel;
     }
     if (job.status === "cancelled") {
       resultReady = false;
@@ -410,7 +449,7 @@ export function initJob() {
       ? "기록 없음" : percent(job.metrics.retranscription_ratio);
     $("job-failed-count").textContent = job.metrics.retranscription_ratio == null && !job.metrics.failed_window_count
       ? "기록 없음" : `${job.metrics.failed_window_count}구간`;
-    $("job-cost").textContent = cost(job.cost);
+    showEstimatedCost($("job-cost"), job.estimated_cost);
     $("job-billing").textContent = job.cost.estimated_billable_seconds == null ? "미설정" : duration(job.cost.estimated_billable_seconds * 1000);
     if (refreshResults) {
       refreshResults = false;

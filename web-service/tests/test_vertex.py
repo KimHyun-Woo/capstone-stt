@@ -15,6 +15,7 @@ from stt_service.adapters.engines.vertex import AdcHeaders, VertexRiskAssessor, 
 from stt_service.config import RuntimeConfig
 from stt_service.domain.llm import VertexRiskConfig
 from stt_service.domain.models import ServiceError
+from stt_service.domain.timing import TimingRecorder
 from stt_service.worker import Worker
 
 
@@ -140,7 +141,11 @@ def test_vertex_keeps_unicode_positions_and_distinguishes_empty_from_all_exclude
 
 def test_vertex_global_request_schema_and_usage_are_normalized():
     states = []
-    result = assessor().assess(uuid4(), [input_segment()], on_usage=states.append)
+    recorder = TimingRecorder(lambda _: None)
+    with recorder.bind():
+        result = assessor().assess(uuid4(), [input_segment()], on_usage=states.append)
+    progress = recorder.report.stages[-1].progress
+    assert (progress.completed, progress.total, progress.batches) == (1, 1, 1)
     assert result.run.provider == "vertex_gemini"
     assert result.response.assessments[0].spans[0].start_char == 1
     assert states[0].requests == []

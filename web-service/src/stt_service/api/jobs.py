@@ -5,7 +5,7 @@ from asyncer import asyncify
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from stt_service.application.comparison import JobComparison, compare
+from stt_service.application.comparison import JobComparison, compare, job_cost_estimates
 from stt_service.domain.models import JobListStatus, ServiceError
 
 from .errors import ERROR_RESPONSES
@@ -104,8 +104,12 @@ def list_jobs(
         limit, offset, query=q.strip(), status=status, locate=str(locate) if locate else None
     )
     positions = request.app.state.store.queue_positions()
+    costs = job_cost_estimates(request.app.state.results, rows)
     return JobCollection(
-        items=[Job.from_row(row, positions.get(row.job_id)) for row in rows],
+        items=[
+            Job.from_row(row, positions.get(row.job_id), estimated_cost=costs.get(row.job_id))
+            for row in rows
+        ],
         limit=limit,
         offset=offset,
         total=total,
@@ -115,9 +119,12 @@ def list_jobs(
 
 @router.get("/{job_id}", summary="작업 상태·완료 결과 조회")
 def get_job(request: Request, job_id: UUID) -> Job:
+    row = request.app.state.store.get_job(str(job_id))
+    costs = job_cost_estimates(request.app.state.results, [row])
     return Job.from_row(
-        request.app.state.store.get_job(str(job_id)),
+        row,
         request.app.state.store.queue_positions().get(str(job_id)),
+        estimated_cost=costs.get(row.job_id),
     )
 
 

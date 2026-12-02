@@ -9,7 +9,11 @@
   <p id="job-cancel-error" class="alert error" role="alert" hidden></p>
   <p id="job-lineage" class="muted small" hidden>실패 지점부터 이어 처리하는 작업입니다. <a id="job-parent">이전 작업</a> <a id="job-root" hidden>최초 작업</a></p>
 </section>
-<section id="job-processing" class="panel processing-panel" aria-live="polite"><h2 id="processing-title">작업을 확인하고 있습니다</h2><p id="processing-description" class="muted">저장된 처리 상태를 불러옵니다.</p><progress id="processing-progress" max="100" aria-label="전사 처리 진행"></progress></section>
+<section id="job-processing" class="panel processing-panel" aria-live="polite" aria-atomic="true">
+  <div class="processing-heading"><h2 id="processing-title">작업을 확인하고 있습니다</h2><strong id="processing-percent"></strong></div>
+  <div class="processing-track"><progress id="processing-progress" max="100" aria-labelledby="processing-title"></progress><span aria-hidden="true"></span></div>
+  <p id="processing-description" class="muted">저장된 처리 상태를 불러옵니다.</p>
+</section>
 <p id="job-cancelled" class="panel cancellation-note" role="status" hidden>대기 작업을 취소했습니다. 전사는 실행하지 않았으며 접수 정보와 원본 파일은 보존합니다.</p>
 <p id="job-failure" class="alert error" role="alert" hidden></p>
 <p id="job-partial" class="alert warning" hidden><span id="job-partial-text"></span> <button type="button" id="review-warning" class="button quiet small" hidden>해당 구간 보기</button></p>

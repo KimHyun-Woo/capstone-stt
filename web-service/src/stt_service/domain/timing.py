@@ -23,10 +23,25 @@ StageName = Literal[
 ]
 
 
+ProgressKind = Literal["vad", "whisper", "recheck", "llm", "clova"]
+
+
+class StageProgress(BaseModel):
+    kind: ProgressKind
+    completed: int = Field(ge=0)
+    total: int = Field(ge=0)
+    batches: int | None = Field(default=None, ge=0)
+    segments: int | None = Field(default=None, ge=0)
+    reused: int = Field(default=0, ge=0)
+    failed: int = Field(default=0, ge=0)
+    not_sent: int = Field(default=0, ge=0)
+
+
 class StageTiming(BaseModel):
     stage: StageName
     status: Literal["running", "completed", "failed", "interrupted", "unavailable"] = "running"
     started_at: str
+    progress: StageProgress | None = None
     completed_at: str | None = None
     elapsed_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
@@ -142,6 +157,7 @@ class TimingRecorder:
     def __init__(self, sink, report: JobTimings | None = None):
         self.report = report or JobTimings()
         self.sink = sink
+        self.next_progress_flush = 0.0
 
     def flush(self):
         self.sink(self.report.model_copy(deep=True))
@@ -184,6 +200,22 @@ def timing_stage(name: StageName):
         stage.elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
         stage.completed_at = utc_now()
         recorder.flush()
+
+
+def report_progress(kind: ProgressKind, completed: int, total: int, **counts):
+    """Coalesce fast updates in memory; stage completion flushes the final snapshot."""
+    recorder = _active.get()
+    if recorder is None or not recorder.report.stages:
+        return
+    stage = recorder.report.stages[-1]
+    if stage.status != "running" or not 0 <= completed <= total:
+        return
+    first = stage.progress is None or stage.progress.kind != kind
+    stage.progress = StageProgress(kind=kind, completed=completed, total=total, **counts)
+    now = time.monotonic()
+    if first or now >= recorder.next_progress_flush:
+        recorder.flush()
+        recorder.next_progress_flush = now + 1.0
 
 
 def timed(name: StageName):

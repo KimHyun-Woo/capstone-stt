@@ -118,9 +118,26 @@ export function timecode(ms, showHours = false) {
   const parts = hours || showHours ? [hours, ...minutesAndSeconds] : minutesAndSeconds;
   return parts.map(part => String(part).padStart(2, "0")).join(":");
 }
-export function cost(value) {
-  if (value?.hybrid_estimated_amount == null || !value.currency) return "미설정";
-  return new Intl.NumberFormat("ko-KR", { style: "currency", currency: value.currency }).format(value.hybrid_estimated_amount);
+const amountNumber = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 2});
+const fractionNumber = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 4});
+
+export function money(value, currency) {
+  if (value == null || !currency) return "미산정";
+  const amount = Number(value);
+  const unit = currency === "KRW" ? "원" : " " + currency;
+  const minimum = currency === "KRW" ? 0.01 : 0.0001;
+  if (amount > 0 && amount < minimum) return "< " + minimum + unit;
+  const formatter = currency !== "KRW" && Math.abs(amount) < 1 ? fractionNumber : amountNumber;
+  return formatter.format(amount) + unit;
+}
+
+export function showEstimatedCost(element, estimate) {
+  let label = "—";
+  if (estimate) {
+    label = estimate.reason === "단가 미설정" ? "미설정" : money(estimate.hybrid, estimate.currency);
+  }
+  element.textContent = label;
+  element.title = estimate?.reason || "";
 }
 export function badge(element, job) {
   const [label, style] = job.status === "cancelled" ? ["취소됨", ""] : job.status === "queued" ? ["대기", ""] : job.status === "running" ? ["처리 중", "working"] : ({

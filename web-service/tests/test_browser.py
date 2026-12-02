@@ -1052,6 +1052,29 @@ def test_browser_live_processing_stages_and_long_segment_timecodes(web):
         job["timings"] = {"stages": stages}
         expect(title).to_have_text(f"{label} 진행 중")
         assert page.locator("#processing-progress").get_attribute("value") is None
+        progress_states = {
+            "local_transcription": [("whisper", 16, 25, "64%"), ("recheck", 2, 3, "67%")],
+            "llm_risk": [("llm", 0, 8, ""), ("llm", 24, 40, "60%")],
+            "clova_retranscription": [("clova", 0, 1, ""), ("clova", 2, 3, "67%")],
+        }
+        for kind, done, total, percentage in progress_states.get(key, []):
+            stage["progress"] = {"kind": kind, "completed": done, "total": total, "segments": 7}
+            if kind == "llm":
+                stage["progress"]["batches"] = 1 if total == 8 else 5
+            page.reload()
+            expect(page.locator("#processing-percent")).to_have_text(percentage)
+            if percentage:
+                expect(page.locator("#processing-progress")).to_have_attribute(
+                    "value", percentage[:-1]
+                )
+            else:
+                expect(page.locator("#processing-description")).to_contain_text("응답 대기")
+                assert page.locator("#processing-progress").get_attribute("value") is None
+            if kind == "llm" and percentage:
+                expect(page.locator("#processing-description")).to_have_text(
+                    "40구간 중 24구간 판별 완료"
+                )
+                screenshot(page, "job-progress-gemini", full_page=False)
         stage["status"] = "completed"
     segment = {
         "segment_id": "s1",

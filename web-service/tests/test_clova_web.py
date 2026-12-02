@@ -324,6 +324,11 @@ def test_concatenated_request_rounding_and_recovery(
             0 if interrupt else units * 15
         )
         timing = api.get(path).json()["timings"]
+        progress = next(
+            s["progress"] for s in timing["stages"] if s["stage"] == "clova_retranscription"
+        )
+        assert progress["total"] == progress["completed"] == 1
+        assert progress["segments"] == count
         operations = timing["clova_operations"]
         if interrupt:
             assert "provider_call" not in operations and "render_wav" not in operations

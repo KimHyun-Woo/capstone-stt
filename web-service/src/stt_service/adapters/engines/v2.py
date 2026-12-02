@@ -4,8 +4,11 @@ No torch/transformers imports in the web environment. Unacknowledged output is
 retained for diagnosis and is never automatically accepted, deleted or retried.
 """
 
+import hashlib
+import io
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -14,12 +17,16 @@ from queue import Empty, Full, Queue
 
 from stt_service.domain.local_engine import V2EngineConfig
 from stt_service.domain.models import ServiceError
+from stt_service.domain.timing import report_progress
 from stt_service.domain.transcript_v2 import V2Document
 
 from .process import ProcessGroup
 from .v1 import unique_object
 
 MAX_RESPONSE_BYTES = 1024 * 1024
+PROGRESS_LINE = re.compile(
+    rb"STTP_PROGRESS ([0-9a-f]{64}) (vad|whisper|recheck) ([0-9]{1,9}) ([0-9]{1,9})\r?\n"
+)
 FATAL_CODES = {
     "WORKER_FATAL",
     "CANCELLED",
@@ -36,6 +43,7 @@ class V2Transcriber:
         self.threads = []
         self.responses = Queue(maxsize=2)
         self.broken = threading.Event()
+        self.latest_progress = None
 
     def _start(self):
         if self.process is not None:
@@ -47,6 +55,7 @@ class V2Transcriber:
             environment.pop(name, None)
         environment.update(self.profile.environment)
         environment.update(
+            STTP_WEB_PROGRESS="1",
             PYTHONUTF8="1",
             PYTHONDONTWRITEBYTECODE="1",
             HF_HUB_OFFLINE="1",
@@ -54,6 +63,7 @@ class V2Transcriber:
             HF_HUB_DISABLE_TELEMETRY="1",
         )
         self.responses = Queue(maxsize=2)
+        self.latest_progress = None
         self.broken.clear()
         try:
             self.process = subprocess.Popen(
@@ -90,8 +100,25 @@ class V2Transcriber:
 
         def drain_errors():
             try:
-                while self.process.stderr.read(64 * 1024):
-                    pass  # Raw diagnostics may contain audio text/paths. Never publish them.
+                # Read complete lines without retaining long/private model diagnostics.
+                # Only the request key, fixed phase and two numeric counters leave this reader.
+                with io.BufferedReader(self.process.stderr) as stream:
+                    truncated = False
+                    while part := stream.readline(65536):
+                        if not part.endswith(b"\n"):
+                            truncated = True
+                            continue
+                        match = None if truncated else PROGRESS_LINE.fullmatch(part)
+                        truncated = False
+                        if match:
+                            key, phase, done, total = match.groups()
+                            if int(done) <= int(total):
+                                self.latest_progress = (
+                                    key,
+                                    phase.decode("ascii"),
+                                    int(done),
+                                    int(total),
+                                )
             except (OSError, ValueError):
                 pass
 
@@ -164,9 +191,15 @@ class V2Transcriber:
         self.threads = [thread for thread in self.threads if thread.is_alive()]
         self.threads.append(writer)
         writer.start()
+        progress_key = hashlib.sha256(str(output.resolve()).encode("utf-8")).hexdigest().encode()
+        previous_progress = None
         deadline = time.monotonic() + self.profile.timeout_seconds
         try:
             while True:
+                progress = self.latest_progress
+                if progress and progress != previous_progress and progress[0] == progress_key:
+                    report_progress(*progress[1:])
+                    previous_progress = progress
                 if output.exists() and output.stat().st_size > self.profile.max_result_bytes:
                     raise ServiceError(
                         "ENGINE_OUTPUT_LIMIT", "v2 결과 파일 크기 제한을 넘었습니다."
@@ -211,6 +244,11 @@ class V2Transcriber:
                 json.loads(body.decode("utf-8"), object_pairs_hook=unique_object)
             )
             document.validate_duration(duration_ms)
+            # stdout and stderr arrive independently. A validated success also
+            # confirms completion of the last reported set of chunks/candidates.
+            final = self.latest_progress
+            if final and final[0] == progress_key and final[1] in {"whisper", "recheck"}:
+                report_progress(final[1], final[3], final[3])
             return document
         except ServiceError as exc:
             if exc.info.code not in {"TRANSCRIPTION_FAILED", "STT_OOM", "MODEL_UNAVAILABLE"}:

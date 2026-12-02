@@ -23,6 +23,7 @@ from stt_service.domain.results import (
     Review,
     Segment,
 )
+from stt_service.domain.timing import TimingRecorder
 from stt_service.main import create_app
 from stt_service.worker import Worker
 
@@ -68,9 +69,13 @@ def test_local_assessor_batches_and_preserves_unicode_positions():
     config = OllamaRiskConfig(model="TEST DOUBLE", batch_size=1)
     inputs = [input_segment("s1"), input_segment("s2")]
     original = json.dumps(inputs)
-    result = OllamaRiskAssessor(config, transport=httpx.MockTransport(respond)).assess(
-        uuid4(), inputs
-    )
+    recorder = TimingRecorder(lambda _: None)
+    with recorder.bind():
+        result = OllamaRiskAssessor(config, transport=httpx.MockTransport(respond)).assess(
+            uuid4(), inputs
+        )
+    progress = recorder.report.stages[-1].progress
+    assert (progress.completed, progress.total, progress.batches) == (2, 2, 2)
     assert len(calls) == result.run.request_count == 2
     assert result.run.profile_revision == config.fingerprint
     assert [a.segment_id for a in result.response.assessments] == ["s1", "s2"]

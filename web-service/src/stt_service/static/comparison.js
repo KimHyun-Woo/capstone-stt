@@ -1,7 +1,6 @@
-import { $, duration, json, timecode } from "./common.js";
+import { $, duration, json, money, showEstimatedCost, timecode } from "./common.js";
 
 const number = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 2});
-const preciseNumber = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 4});
 const ratio = value => number.format(value * 100) + "%";
 
 function rows(id, entries) {
@@ -28,23 +27,19 @@ export function initComparison(path, jobNow) {
 
   function render(data, job) {
     const {cost, quality, changes} = data;
-    const money = value => {
-      if (value == null) return "미산정";
-      const amount = Number(value);
-      const formatter = cost.currency !== "KRW" && amount !== 0 && Math.abs(amount) < 0.01 ? preciseNumber : number;
-      return formatter.format(amount) + (cost.currency === "KRW" ? "원" : " " + cost.currency);
-    };
+    showEstimatedCost($("job-cost"), cost);
+    const amount = value => money(value, cost.currency);
     const saving = Number(cost.savings);
     $("comparison-cost").textContent = cost.savings == null ? cost.reason
-      : (saving < 0 ? "예상 추가 비용 " : "예상 절감액 ") + money(Math.abs(saving));
+      : (saving < 0 ? "예상 추가 비용 " : "예상 절감액 ") + amount(Math.abs(saving));
     $("comparison-cost-note").textContent = [
       cost.savings_ratio == null ? (cost.savings != null ? cost.reason : "") :
         (saving < 0 ? "추가 비용률 " : "절감률 ") + ratio(Math.abs(cost.savings_ratio)),
       cost.effective_date ? "단가 기준 " + cost.effective_date : "",
       cost.source === "server" && cost.currency ? "서버 설정 단가" : cost.source === "job" ? "작업별 단가" : "",
     ].filter(Boolean).join(" · ");
-    const amounts = [["전체 CLOVA 예상액", money(cost.full)], ["하이브리드 예상액", money(cost.hybrid)],
-      ["선택 구간 CLOVA", money(cost.clova)], ["유료 LLM", money(cost.llm)], ["원본 음성", duration(job.duration_ms)]];
+    const amounts = [["전체 CLOVA 예상액", amount(cost.full)], ["하이브리드 예상액", amount(cost.hybrid)],
+      ["선택 구간 CLOVA", amount(cost.clova)], ["유료 LLM", amount(cost.llm)], ["원본 음성", duration(job.duration_ms)]];
     if (job.metrics?.retranscription_ratio != null) amounts.push(["결과에 기록된 시도 구간", job.metrics.attempted_window_count + "개"]);
     rows("comparison-amounts", amounts);
     const delta = quality.final_cer - quality.local_cer;

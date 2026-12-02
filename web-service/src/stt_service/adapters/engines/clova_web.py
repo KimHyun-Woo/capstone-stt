@@ -11,7 +11,7 @@ from stt_service.domain.clova_plan import ClovaPlan, choose_targets
 from stt_service.domain.clova_receipt import ClovaReceipt
 from stt_service.domain.models import ErrorInfo, ServiceError, estimated_budget_units
 from stt_service.domain.results import V2_RESULT_VERSION, PipelineResult, clova_metrics
-from stt_service.domain.timing import measure_clova, timed
+from stt_service.domain.timing import measure_clova, report_progress, timed
 
 from .clova import render_batch_wav
 
@@ -27,7 +27,6 @@ class ClovaStage:
             baseline = runtime.rebind(plan.baseline, context)
             runtime.notice("clova_plan", "selection", "clova_retranscription")
             windows = dict(runtime.clova_windows)
-            retry = set(runtime.plan.clova_retry_units or ())
             previous = runtime.plan.clova_previous_attempts or 0
         else:
             units = estimated_budget_units(
@@ -46,9 +45,14 @@ class ClovaStage:
                 targets=targets,
             )
             windows = {}
-            retry = {unit for unit, _, _ in plan.requests()}
             previous = 0
         plan.validate_settings(context.settings)
+        requests = list(plan.requests())
+        retry = (
+            set(runtime.plan.clova_retry_units or ())
+            if runtime and runtime.clova_plan
+            else {unit for unit, _, _ in requests}
+        )
         if (
             runtime
             and retry
@@ -67,21 +71,40 @@ class ClovaStage:
             )
         prior_units = runtime.plan.clova_previous_units if runtime else None
         prior_units = previous if prior_units is None else prior_units
-        retry_units = sum(
-            clip.estimated_units for unit, clip, _ in plan.requests() if unit in retry
-        )
+        retry_units = sum(clip.estimated_units for unit, clip, _ in requests if unit in retry)
         if prior_units + retry_units > plan.allowed_units:
             raise ServiceError("RESUME_NOT_AVAILABLE", "CLOVA 재전사 예산을 초과합니다.")
         if not (runtime and runtime.clova_plan):
             checkpoint("clova_plan", "selection", plan.model_dump(mode="json"))
 
         client, stop = None, None
+        cached = [targets for unit, _, targets in requests if unit not in retry and unit in windows]
+        reused = completed = len(cached)
+        not_sent = sum(windows[targets[0].window_id].state == "not_sent" for targets in cached)
+        failed = sum(
+            any(windows[target.window_id].error for target in targets)
+            for targets in cached
+            if windows[targets[0].window_id].state != "not_sent"
+        )
+
+        def progress():
+            report_progress(
+                "clova",
+                completed,
+                len(requests),
+                segments=len(plan.targets),
+                reused=reused,
+                failed=failed,
+                not_sent=not_sent,
+            )
+
+        progress()
         if retry:
             try:
                 client = self.connections.clova_client(str(plan.connection_version))
             except ServiceError as exc:
                 stop = exc.info
-        for unit, clip, targets in plan.requests():
+        for unit, clip, targets in requests:
             if unit not in retry and unit in windows:
                 stage = (
                     "clova_result" if ("clova_result", unit) in runtime.refs else "clova_attempt"
@@ -108,8 +131,15 @@ class ClovaStage:
                     stop = receipt.error
             if unit in retry:
                 checkpoint("clova_result", unit, receipt.model_dump(mode="json"))
-            for window in receipt.project(clip, targets):
+            projected = list(receipt.project(clip, targets))
+            for window in projected:
                 windows[window.target.window_id] = window
+            completed += 1
+            if receipt.state == "not_sent":
+                not_sent += 1
+            elif any(window.error for window in projected):
+                failed += 1
+            progress()
         run = ClovaRun(
             connection_version=plan.connection_version,
             allowed_units=plan.allowed_units,

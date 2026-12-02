@@ -1,6 +1,7 @@
 """Synthetic STTP process. No models, dataset, credentials, or network."""
 
 import copy
+import hashlib
 import json
 import os
 import subprocess
@@ -52,6 +53,15 @@ def main():
         with marker.open("a", encoding="utf-8") as log:
             log.write(f"{os.getpid()} {count}\n")
         output = Path(request["output_path"])
+        if mode == "progress":
+            key = hashlib.sha256(request["output_path"].encode()).hexdigest()
+            for phase, done, total in [("whisper", 16, 25), ("recheck", 2, 3)]:
+                print(f"STTP_PROGRESS {key} {phase} {done} {total}", file=sys.stderr, flush=True)
+                deadline = time.monotonic() + 10
+                while not marker.with_suffix("." + phase).exists():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Test did not observe job progress")
+                    time.sleep(0.01)
         if mode == "stderr_flood":
             sys.stderr.write("FAKE_PRIVATE_STDERR" * 100000)
             sys.stderr.flush()

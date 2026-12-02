@@ -30,7 +30,7 @@ from stt_service.domain.llm import (
 )
 from stt_service.domain.models import ServiceError
 from stt_service.domain.resume import cached_batch, current_resume, notice_batch
-from stt_service.domain.timing import timed
+from stt_service.domain.timing import report_progress, timed
 
 from .llm import SYSTEM_PROMPT, _parse_json, _strict_object, build_batches
 
@@ -216,6 +216,9 @@ class VertexRiskAssessor:
 
         notify()
         assessments, exclusions = [], []
+        reused = len(batches) - request_count
+        completed = sum(len(batch) for n, batch in enumerate(batches, 1) if cached[n] is not None)
+        report_progress("llm", completed, len(inputs), batches=len(batches), reused=reused)
         deadline = time.monotonic() + config.total_timeout_seconds
         with httpx.Client(
             transport=self.transport, trust_env=False, follow_redirects=False
@@ -343,6 +346,10 @@ class VertexRiskAssessor:
                     )
                     assessments.extend(result.assessments)
                     exclusions.extend(excluded)
+                    completed += len(batch)
+                    report_progress(
+                        "llm", completed, len(inputs), batches=len(batches), reused=reused
+                    )
                 except (httpx.HTTPError, TimeoutError) as exc:
                     record.state = "failed"
                     notify()

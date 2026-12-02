@@ -377,6 +377,9 @@ def test_server_pricing_auto_calculates_local_hybrid_and_precedence(client, conf
     assert Decimal(auto["hybrid"]) == Decimal("35.544800")
     assert Decimal(auto["savings"]) == Decimal("24.455200")
     assert auto["reason"] is None
+    job_url = f"/v1/jobs/{job_id}"
+    assert client.get(job_url).json()["estimated_cost"] == auto
+    assert client.get("/v1/jobs").json()["items"][0]["estimated_cost"] == auto
 
     # Mock jobs do not receive fabricated real-money savings from server pricing.
     mock_job = client.post("/v1/jobs", files={"file": ("sample.wav", b"sample")}).json()["job_id"]
@@ -411,12 +414,39 @@ def test_server_pricing_auto_calculates_local_hybrid_and_precedence(client, conf
     assert override["source"] == "job"
     assert Decimal(override["full"]) == Decimal("300")
     assert Decimal(override["savings"]) == Decimal("195")
+    assert client.get(job_url).json()["estimated_cost"] == override
 
     # Corrupt per-job file reports its error instead of silently falling back to server pricing.
     per_job_path.write_text("{bad", encoding="utf-8")
     broken = client.get(path).json()["cost"]
     assert broken["savings"] is None
     assert broken["reason"] == "보고서 읽기 또는 형식 오류"
+    assert client.get(job_url).json()["estimated_cost"] == broken
+
+
+def test_resumed_uncertain_charge_is_consistent_on_every_surface(client, config):
+    parent = _seed_local_job(config, _local_hybrid_result(uuid4()))
+    target = ClovaTarget(window_id="w0001", segment_id="1", start_ms=0, end_ms=15_000)
+    window = ClovaWindow(
+        target=target, state="unconfirmed", reused=True,
+        attempt=ClovaAttempt(target=target, audio_sha256="d" * 64),
+        error=ErrorInfo(code="PROVIDER_TIMEOUT", message="응답 미확정", retryable=False),
+    )
+    child = _seed_local_job(config, _local_hybrid_result(
+        uuid4(), clova_windows=[window], previous_attempts=1
+    ), parent_job_id=parent)
+    response = client.put("/v1/admin/settings/pricing", json={
+        "currency": "KRW", "effective_date": "2026-12-03", "clova_unit_price": "5"
+    })
+    assert response.is_success
+    jobs = client.get("/v1/jobs").json()["items"]
+    estimates = {job["job_id"]: job["estimated_cost"] for job in jobs}
+    assert Decimal(estimates[parent]["hybrid"]) == 0
+    child_url = f"/v1/jobs/{child}"
+    assert estimates[child] == client.get(child_url).json()["estimated_cost"]
+    assert estimates[child] == client.get(child_url + "/comparison").json()["cost"]
+    assert estimates[child]["hybrid"] is None
+    assert "미확정" in estimates[child]["reason"]
 
 
 def test_server_cost_comparison_edge_cases_and_resume_lineage():

@@ -1,4 +1,4 @@
-import { $, json, poll, message, bytes, timestamp, badge, retranscriptionApplied, cost, localSttLabel, llmLabel } from "./common.js";
+import { $, json, poll, message, bytes, timestamp, badge, retranscriptionApplied, showEstimatedCost, localSttLabel, llmLabel } from "./common.js";
 import { initUploads } from "./uploads.js";
 
 function engineBadges(job) {
@@ -101,7 +101,7 @@ export function initJobs() {
         finally { cancelling.delete(job.job_id); list.refresh(); queue.refresh(); }
       };
       field("ratio").textContent = retranscriptionApplied(job);
-      field("cost").textContent = cost(job.cost);
+      showEstimatedCost(field("cost"), job.estimated_cost);
       const current = $("jobs-body").children[index];
       if (current !== row) $("jobs-body").insertBefore(row, current || null);
     });

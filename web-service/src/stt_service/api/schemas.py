@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from stt_service.adapters.db.models import JobRow
+from stt_service.application.comparison import CostComparison
 from stt_service.config import RuntimeConfig
 from stt_service.domain.clova import ClovaRun, ClovaTarget, ClovaWindowState
 from stt_service.domain.llm import RiskRun
@@ -86,6 +87,7 @@ class Job(BaseModel):
     completed_at: str | None
     metrics: Metrics = Field(default_factory=Metrics)
     cost: Cost = Field(default_factory=Cost)
+    estimated_cost: CostComparison | None = None
     error: ErrorInfo | None
     timings: JobTimings | None = None
     warnings: list[StageWarning] = Field(default_factory=list)
@@ -95,10 +97,11 @@ class Job(BaseModel):
     queue_position: int | None = Field(default=None, ge=1)
 
     @classmethod
-    def from_row(cls, row: JobRow, queue_position=None) -> "Job":
+    def from_row(cls, row: JobRow, queue_position=None, *, estimated_cost=None) -> "Job":
         public_fields = cls.model_fields.keys() - {
             "metrics",
             "cost",
+            "estimated_cost",
             "error",
             "llm_provider",
             "local_stt_provider",
@@ -123,6 +126,7 @@ class Job(BaseModel):
             if row.metrics_json
             else Metrics(),
             cost=Cost.model_validate_json(row.cost_json) if row.cost_json else Cost(),
+            estimated_cost=estimated_cost,
             warnings=[StageWarning.model_validate(item) for item in json.loads(row.warnings_json)]
             if row.warnings_json
             else [],

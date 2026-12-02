@@ -5,6 +5,7 @@ import tempfile
 import time
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -12,15 +13,15 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from stt_service.domain.clova import CLOVA_UNIT_MS
+from stt_service.adapters.db.models import JobFileRow
+from stt_service.domain.clova import CLOVA_UNIT_MS, ClovaRun
 from stt_service.domain.models import ServiceError
-from stt_service.domain.results import Cost, PipelineResult
+from stt_service.domain.results import Cost, Metrics, PipelineResult
 
 Count = Annotated[int, Field(strict=True, ge=0, le=10**12)]
 Amount = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=8)]
 PositiveRate = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=8)]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-LLM_AMOUNT_QUANTUM = Decimal("0.000001")
 CONVERTED_RATE_QUANTUM = Decimal("0.0001")
 FX_RATE_QUANTUM = Decimal("0.01")
 PRICING_FILENAME = "pricing.json"
@@ -276,17 +277,28 @@ def cost_comparison(basis: PriceBasis, duration_ms: int, lineage: set[str]) -> C
     return result
 
 
-def _lineage_rows(store, job_id: str) -> list:
-    rows, seen = [], set()
-    current = job_id
-    while current:
-        if current in seen:
+def _lineage_rows(store, row, known_rows) -> list:
+    rows, seen = [row], {row.job_id}
+    while row.parent_job_id:
+        if row.parent_job_id in seen:
             raise ServiceError("STORAGE_ERROR", "재개 작업 계보가 올바르지 않습니다.")
-        seen.add(current)
-        row = store.get_job(current)
+        parent_id = row.parent_job_id
+        if parent_id not in known_rows:
+            known_rows[parent_id] = store.get_job(parent_id)
+        row = known_rows[parent_id]
+        seen.add(row.job_id)
         rows.append(row)
-        current = row.parent_job_id
     return rows
+
+
+def _clova_charge(run: ClovaRun | None) -> tuple[bool, int | None]:
+    if run is None:
+        return False, 0
+    if any(w.state in {"failed", "unconfirmed"} for w in run.windows) or (
+        run.previous_attempts != len(run.request_durations(reused=True))
+    ):
+        return True, None
+    return True, run.prior_units + run.new_units
 
 
 def server_cost_comparison(
@@ -294,60 +306,47 @@ def server_cost_comparison(
 ) -> CostComparison:
     if saved.pipeline_mode == "mock":
         return CostComparison(reason="모의 작업 · 실제 외부 과금 없음", source="server")
+    ancestors = [row for row in lineage_rows if row.job_id != str(saved.job_id)]
+    return _price_usage(
+        pricing, saved.duration_ms, saved.cost, _clova_charge(saved.clova), ancestors
+    )
 
+
+def _price_usage(pricing, duration_ms, cost, clova_charge, ancestors) -> CostComparison:
     result = CostComparison(
         currency=pricing.currency,
         effective_date=pricing.effective_date,
         source="server",
     )
-    full_units = (saved.duration_ms + pricing.clova_unit_ms - 1) // pricing.clova_unit_ms
+    full_units = (duration_ms + pricing.clova_unit_ms - 1) // pricing.clova_unit_ms
     result.full = full_units * pricing.clova_unit_price
 
-    clova_reason: str | None = None
-    if saved.clova is None:
-        ancestor_clova = False
-        for row in lineage_rows:
-            if row.job_id == str(saved.job_id) or not row.cost_json:
-                continue
+    ancestor_costs = []
+    history_error = None
+    for row in ancestors:
+        if row.cost_json:
             try:
-                ancestor_cost = Cost.model_validate_json(row.cost_json)
+                ancestor_costs.append(Cost.model_validate_json(row.cost_json))
             except ValidationError:
-                clova_reason = "이전 실행 사용량 읽기 오류"
+                history_error = "이전 실행 사용량 읽기 오류"
                 break
-            if ancestor_cost.estimated_billable_seconds:
-                ancestor_clova = True
-                break
-        if clova_reason is None:
-            if ancestor_clova:
-                clova_reason = "CLOVA 과금 사용량 미확인"
-            else:
-                result.clova = Decimal(0)
-    else:
-        reused_attempts = len(saved.clova.request_durations(reused=True))
-        has_uncertain_window = any(
-            window.state in {"failed", "unconfirmed"} for window in saved.clova.windows
-        )
-        if has_uncertain_window or saved.clova.previous_attempts != reused_attempts:
-            clova_reason = "CLOVA 실패·미확정 시도 포함 · 과금 사용량 미확인"
-        else:
-            clova_units = saved.clova.prior_units + saved.clova.new_units
-            result.clova = clova_units * pricing.clova_unit_price
 
-    llm_reason: str | None = None
+    clova_reason = None
+    has_run, units = clova_charge
+    if not has_run and history_error:
+        clova_reason = history_error
+    elif not has_run and any(prior.estimated_billable_seconds for prior in ancestor_costs):
+        clova_reason = "CLOVA 과금 사용량 미확인"
+    elif units is None:
+        clova_reason = "CLOVA 실패·미확정 시도 포함 · 과금 사용량 미확인"
+    else:
+        result.clova = units * pricing.clova_unit_price
+
+    llm_reason = history_error
     prompt_tokens = 0
     output_tokens = 0
     vertex_requests = 0
-    for row in lineage_rows:
-        if row.job_id == str(saved.job_id):
-            row_cost = saved.cost
-        elif row.cost_json:
-            try:
-                row_cost = Cost.model_validate_json(row.cost_json)
-            except ValidationError:
-                llm_reason = "이전 실행 사용량 읽기 오류"
-                break
-        else:
-            continue
+    for row_cost in [cost, *ancestor_costs]:
         usage = row_cost.llm_usage
         if usage is None:
             continue
@@ -367,11 +366,10 @@ def server_cost_comparison(
         elif pricing.vertex_input_per_1m is None or pricing.vertex_output_per_1m is None:
             llm_reason = "Vertex 토큰 단가 미설정"
         else:
-            raw_llm = (
+            result.llm = (
                 Decimal(prompt_tokens) * pricing.vertex_input_per_1m
                 + Decimal(output_tokens) * pricing.vertex_output_per_1m
             ) / Decimal(1_000_000)
-            result.llm = raw_llm.quantize(LLM_AMOUNT_QUANTUM, rounding=ROUND_HALF_UP)
 
     if result.clova is None or result.llm is None:
         result.reason = clova_reason if result.clova is None else llm_reason
@@ -398,28 +396,83 @@ def read_evidence(path: Path, model, job_id: str, digest: str, missing: str):
     return evidence, None
 
 
+class _ResultClova(BaseModel):
+    clova: ClovaRun | None = None
+
+
+@lru_cache(maxsize=128)
+def _stored_clova_charge(files, owner, path, size, digest):
+    # Only keep the immutable billing totals of resumed/uncertain jobs, never their transcripts.
+    manifest = JobFileRow(
+        job_id=owner, role="result_json", relative_path=path, size_bytes=size, sha256=digest
+    )
+    record = _ResultClova.model_validate_json(files.read_verified(manifest))
+    return _clova_charge(record.clova)
+
+
+def _job_cost(results, row, manifest, server_rates, known_rows, *, saved=None) -> CostComparison:
+    job_id = row.job_id
+    path = results.files.resolve(job_id, f"jobs/{job_id}/comparison-pricing.json")
+    basis, reason = read_evidence(path, PriceBasis, job_id, manifest.sha256, _MISSING_EVIDENCE)
+    if basis is not None:
+        lineage = _lineage_rows(results.store, row, known_rows)
+        return cost_comparison(basis, row.duration_ms, {run.job_id for run in lineage})
+    if reason != _MISSING_EVIDENCE:
+        return CostComparison(reason=reason)
+    pricing, error = server_rates
+    if pricing is None:
+        return CostComparison(reason=error or "단가 미설정")
+    if row.pipeline_mode == "mock":
+        return CostComparison(reason="모의 작업 · 실제 외부 과금 없음", source="server")
+    lineage = _lineage_rows(results.store, row, known_rows)
+    if saved is not None or row.cost_json is None:
+        return server_cost_comparison(pricing, saved or results.load(job_id), lineage)
+    cost = Cost.model_validate_json(row.cost_json)
+    seconds = cost.estimated_billable_seconds
+    metrics = Metrics.model_validate_json(row.metrics_json) if row.metrics_json else None
+    # A first run with no failed windows already has the rounded request units in SQLite.
+    if (not row.parent_job_id and metrics is not None
+            and not metrics.failed_window_count and seconds is not None):
+        charge = (seconds > 0, seconds // (CLOVA_UNIT_MS // 1000))
+    else:
+        charge = _stored_clova_charge(
+            results.files, manifest.source_job_id or job_id, manifest.relative_path,
+            manifest.size_bytes, manifest.sha256,
+        )
+    return _price_usage(pricing, row.duration_ms, cost, charge, lineage[1:])
+
+
+def job_cost_estimates(results, rows) -> dict[str, CostComparison]:
+    completed = [row for row in rows if row.outcome in {"success", "partial_success"}]
+    if not completed:
+        return {}
+    pricing = load_server_pricing(results.files.root)
+    manifests = results.store.result_files([row.job_id for row in completed])
+    known_rows = {row.job_id: row for row in rows}
+    estimates = {}
+    for row in completed:
+        manifest = manifests.get(row.job_id)
+        if manifest is not None:
+            try:
+                estimates[row.job_id] = _job_cost(results, row, manifest, pricing, known_rows)
+                continue
+            except (ServiceError, ValidationError):
+                pass
+        estimates[row.job_id] = CostComparison(reason="비용 자료 읽기 오류")
+    return estimates
+
+
 def compare(results, job_id: str) -> JobComparison:
     saved = results.load(job_id)
-    digest = results.store.file(job_id, "result_json").sha256
-
-    def evidence(name, model, missing):
-        path = results.files.resolve(job_id, f"jobs/{job_id}/{name}.json")
-        return read_evidence(path, model, job_id, digest, missing)
-
-    basis, reason = evidence("comparison-pricing", PriceBasis, _MISSING_EVIDENCE)
-    if basis is not None:
-        lineage_rows = _lineage_rows(results.store, job_id)
-        cost = cost_comparison(basis, saved.duration_ms, {row.job_id for row in lineage_rows})
-    elif reason != _MISSING_EVIDENCE:
-        cost = CostComparison(reason=reason)
-    else:
-        server_pricing, server_reason = load_server_pricing(results.files.root)
-        if server_pricing is not None:
-            lineage_rows = _lineage_rows(results.store, job_id)
-            cost = server_cost_comparison(server_pricing, saved, lineage_rows)
-        else:
-            cost = CostComparison(reason=server_reason or "단가 미설정")
-    report, reason = evidence("comparison-cer", CerEvidence, "정답 평가 자료 없음 · CER 미측정")
+    manifest = results.store.file(job_id, "result_json")
+    row = results.store.get_job(job_id)
+    cost = _job_cost(
+        results, row, manifest, load_server_pricing(results.files.root), {}, saved=saved
+    )
+    path = results.files.resolve(job_id, f"jobs/{job_id}/comparison-cer.json")
+    report, reason = read_evidence(
+        path, CerEvidence, job_id, manifest.sha256, "정답 평가 자료 없음 · CER 미측정"
+    )
     quality = QualityComparison(reason=reason)
     if report:
         if report.reference_chars:

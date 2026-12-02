@@ -2,6 +2,7 @@ import copy
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from conftest import wave_bytes
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from test_media_integration import FFMPEG, FFPROBE
+from test_worker_process import wait_for
 from v2_fixture import document
 
 from stt_service.adapters.db.store import Store
@@ -75,6 +77,46 @@ def submit(client):
     )
     assert response.status_code == 202, response.text
     return response.headers["location"]
+
+
+@pytest.mark.skipif(not FFMPEG or not FFPROBE, reason="media tools required")
+def test_v2_progress_is_readable_while_job_is_running(tmp_path):
+    config = configuration(tmp_path, mode="progress")
+
+    def process():
+        with Worker(config) as worker:
+            assert worker.run_once()
+
+    with TestClient(create_app(config), base_url="http://127.0.0.1") as api:
+        select_v2(api)
+        path = submit(api)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(process)
+            for kind, done, total in [("whisper", 16, 25), ("recheck", 2, 3)]:
+
+                def observed():
+                    job = api.get(path).json()
+                    stages = (job.get("timings") or {}).get("stages", [])
+                    if job["status"] != "running" or not stages:
+                        return False
+                    p = stages[-1].get("progress") or {}
+                    return (p.get("kind"), p.get("completed"), p.get("total")) == (
+                        kind,
+                        done,
+                        total,
+                    )
+
+                try:
+                    wait_for(observed)
+                finally:
+                    (tmp_path / ("calls." + kind)).touch()
+            future.result(timeout=10)
+        job = api.get(path).json()
+        assert job["outcome"] == "success"
+        progress = next(
+            s["progress"] for s in job["timings"]["stages"] if s["stage"] == "local_transcription"
+        )
+        assert (progress["kind"], progress["completed"], progress["total"]) == ("recheck", 3, 3)
 
 
 @pytest.mark.parametrize("mode", ["success", "fragmented", "stderr_flood", "silence", "vad_only"])

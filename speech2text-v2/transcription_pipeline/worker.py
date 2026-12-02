@@ -9,6 +9,7 @@ import sys
 from threading import Event, Thread
 
 from .cli import Parser
+from .progress import progress_request
 from .errors import Cancelled, FatalWorkerError, PipelineError
 from .runner import PipelineSession
 from .runtime import Cancellation
@@ -175,7 +176,8 @@ def dispatch(frame, session):
     # function. finish_job() runs only after these handlers have returned.
     try:
         request = parse_request(frame)
-        session.run(request["audio_path"], request["output_path"])
+        with progress_request(request["output_path"]):
+            session.run(request["audio_path"], request["output_path"])
         return {"ok": True}, False
     except FatalWorkerError as error:
         log(f"{error.code}: {error}")
