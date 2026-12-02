@@ -3,21 +3,18 @@
 from bisect import bisect_right
 
 from .contracts import Chunk, Span, integer, require, validate_chunks, validate_spans
-from .runtime import Settings
+from .runtime import RATE, Settings
 
 
-def quarter_chunk(chunk):
-    """Partition packed sample coordinates; keep source gaps out of the audio.
-
-    Return (parent-local offset, child) pairs. Child IDs are temporary within
-    this retry and are never published. Sub-sample empty quarters are omitted.
-    """
+def _slice_chunk(chunk, cuts):
+    """Partition a chunk at strictly increasing parent-local sample offsets."""
     require(chunk.length > 0, "Cannot split an empty chunk.")
+    require(len(cuts) >= 2 and cuts[0] == 0 and cuts[-1] == chunk.length, "Invalid chunk cut offsets.")
     children = []
-    for part in range(4):
-        start, end = chunk.length * part // 4, chunk.length * (part + 1) // 4
+    for start, end in zip(cuts, cuts[1:]):
         if start == end:
             continue
+        require(0 <= start < end <= chunk.length, "Chunk cut offsets must be increasing.")
         spans, offset = [], 0
         for span in chunk.spans:
             a, b = max(start, offset), min(end, offset + span.length)
@@ -29,6 +26,78 @@ def quarter_chunk(chunk):
         children.append((start, child))
     require(sum(child.length for _, child in children) == chunk.length, "Retry subdivision is incomplete.")
     return children
+
+
+def quarter_chunk(chunk):
+    """Partition packed sample coordinates; keep source gaps out of the audio.
+
+    Return (parent-local offset, child) pairs. Child IDs are temporary within
+    this retry and are never published. Sub-sample empty quarters are omitted.
+    """
+    require(chunk.length > 0, "Cannot split an empty chunk.")
+    cuts = [chunk.length * part // 4 for part in range(5)]
+    return _slice_chunk(chunk, cuts)
+
+
+def _vad_boundaries_in_chunk(chunk, vad_regions, padding_samples):
+    """Project VAD speech-end (+padding) boundaries into parent-local sample offsets."""
+    if not vad_regions:
+        return []
+    raw_ends = sorted({s.end_sample + padding_samples for s in chunk_vad_overlaps(chunk, vad_regions)})
+    if not raw_ends:
+        return []
+    local = set()
+    offset = 0
+    for span in chunk.spans:
+        for b in raw_ends:
+            if span.start_sample < b < span.end_sample:
+                local.add(offset + (b - span.start_sample))
+        offset += span.length
+    return sorted(local)
+
+
+def chunk_vad_overlaps(chunk, vad_regions):
+    """Return source-time VAD Span intersections clipped to the chunk's spans."""
+    if not vad_regions:
+        return []
+    overlaps = []
+    for span in chunk.spans:
+        for region in vad_regions:
+            if region.end_sample <= span.start_sample:
+                continue
+            if region.start_sample >= span.end_sample:
+                break
+            a = max(span.start_sample, region.start_sample)
+            b = min(span.end_sample, region.end_sample)
+            if a < b:
+                overlaps.append(Span(a, b))
+    return overlaps
+
+
+def subdivide_chunk(chunk, vad_regions, *, parts, padding_samples=RATE // 5, max_child_samples=15 * RATE):
+    """Split a long chunk into 2 or 3 sub-chunks preferring internal VAD pause boundaries."""
+    require(parts in (2, 3), "Subdivision supports 2 or 3 parts.")
+    require(chunk.length > 0, "Cannot split an empty chunk.")
+    length = chunk.length
+    boundaries = _vad_boundaries_in_chunk(chunk, vad_regions, padding_samples)
+    if parts == 2:
+        min_part = min(4 * RATE, length // 3)
+        mid = length // 2
+        valid = [
+            b for b in boundaries
+            if b >= min_part and (length - b) >= min_part
+            and (max_child_samples is None or (b <= max_child_samples and (length - b) <= max_child_samples))
+        ]
+        cut = min(valid, key=lambda b: abs(b - mid)) if valid else mid
+        return _slice_chunk(chunk, [0, cut, length])
+
+    min_part = min(3 * RATE, length // 4)
+    t1, t2 = length // 3, (2 * length) // 3
+    cand1 = [b for b in boundaries if min_part <= b <= t2 - min_part]
+    c1 = min(cand1, key=lambda b: abs(b - t1)) if cand1 else t1
+    cand2 = [b for b in boundaries if c1 + min_part <= b <= length - min_part]
+    c2 = min(cand2, key=lambda b: abs(b - t2)) if cand2 else t2
+    return _slice_chunk(chunk, [0, c1, c2, length])
 
 
 def _union(spans):
@@ -44,14 +113,38 @@ def _union(spans):
 def build_chunks(sample_count, speech_regions, settings=None):
     settings = settings or Settings()
     validate_spans(speech_regions, sample_count)
-    require(integer(settings.max_samples) and 0 < settings.max_samples <= 240_000, "Invalid maximum chunk length.")
+    require(integer(settings.max_samples) and 0 < settings.max_samples <= 30 * RATE, "Invalid maximum chunk length.")
     require(integer(settings.padding_samples) and settings.padding_samples >= 0, "Invalid context padding.")
-    require(settings.chunk_policy in ("preserve_all", "skip_non_speech"), "Unknown chunk policy.")
+    require(integer(settings.min_skip_gap_samples) and settings.min_skip_gap_samples >= 0, "Invalid skip gap threshold.")
+    require(settings.chunk_policy in ("continuous_speech", "preserve_all", "skip_non_speech"), "Unknown chunk policy.")
     if not speech_regions:
         return []
     maximum, padding = settings.max_samples, settings.padding_samples
     chunks = []
-    if settings.chunk_policy == "preserve_all":
+    if settings.chunk_policy == "continuous_speech":
+        # Skip long non-speech prefix/tail/gaps (>= min_skip_gap_samples) without
+        # 0ms-splicing separate speech regions into one Whisper input.
+        padded = _union([Span(max(0, s.start_sample - padding), min(sample_count, s.end_sample + padding))
+                         for s in speech_regions])
+        islands = [padded[0]]
+        for span in padded[1:]:
+            if span.start_sample - islands[-1].end_sample < settings.min_skip_gap_samples:
+                islands[-1] = Span(islands[-1].start_sample, max(islands[-1].end_sample, span.end_sample))
+            else:
+                islands.append(span)
+        boundaries = sorted({min(sample_count, s.end_sample + padding) for s in speech_regions})
+        for island in islands:
+            start = island.start_sample
+            while start < island.end_sample:
+                end = min(start + maximum, island.end_sample)
+                if end < island.end_sample:
+                    index = bisect_right(boundaries, end) - 1
+                    if index >= 0 and boundaries[index] > start:
+                        end = boundaries[index]
+                chunks.append(Chunk(len(chunks) + 1, (Span(start, end),)))
+                start = end
+        expected = islands
+    elif settings.chunk_policy == "preserve_all":
         boundaries = sorted({min(sample_count, s.end_sample + padding) for s in speech_regions})
         start = 0
         while start < sample_count:

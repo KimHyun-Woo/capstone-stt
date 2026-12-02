@@ -1,12 +1,14 @@
 """File-level orchestration, explicit transient retry, and bounded OOM recovery."""
 
+import math
+import statistics
 import sys
 from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 
 from .audio import convert_audio, standard_sample_count
-from .chunking import plan_chunks, quarter_chunk
+from .chunking import chunk_vad_overlaps, plan_chunks, quarter_chunk, subdivide_chunk
 from .contracts import InvalidUtf8Chunk, SttResult, TruncatedChunk, require, validate_stt_result
 from .errors import BatchOOM, FatalWorkerError, PipelineError, TransientError
 from .merge import merge_results, repair_words
@@ -72,13 +74,12 @@ def _source_ranges(chunk):
     return ",".join(f"[{s.start_sample / RATE:.6f},{s.end_sample / RATE:.6f})" for s in chunk.spans)
 
 
-def _recover_chunk(wav_path, parent, reason, adapter, settings, cancellation, log):
-    parts = quarter_chunk(parent)
+def _decode_subdivision(wav_path, parent, parts, reason, adapter, settings, cancellation, log):
     children = [child for _, child in parts]
     by_id = {child.segment_id: (offset, child) for offset, child in parts}
     log(f"STT_SPLIT: segment_id={parent.segment_id} reason={reason} parts={len(parts)} source_sec={_source_ranges(parent)}")
     tokens, words, excluded = [], [], 0
-    # One shared subdivision level for both causes. A child changing failure
+    # One shared subdivision level for retry causes. A child changing failure
     # type does not receive another retry tree. Other errors still fail a file.
     for batch, decoded, _ in _decoded_batches(wav_path, children, adapter, settings, cancellation, log):
         for child, result in zip(batch, decoded):
@@ -98,7 +99,109 @@ def _recover_chunk(wav_path, parent, reason, adapter, settings, cancellation, lo
     log(f"STT_RECOVERED: segment_id={parent.segment_id} parts={len(parts)} excluded={excluded}")
     result = SttResult(parent.segment_id, tuple(tokens), tuple(words))
     validate_stt_result(result, parent)
+    return result, excluded
+
+
+def _recover_chunk(wav_path, parent, reason, adapter, settings, cancellation, log):
+    result, _ = _decode_subdivision(
+        wav_path, parent, quarter_chunk(parent), reason, adapter, settings, cancellation, log
+    )
     return result
+
+
+def _alnum_chars(words):
+    return sum(1 for word in words for ch in word.text if ch.isalnum())
+
+
+def _max_word_repeat_run(words):
+    best = run = 1
+    for prev, cur in zip(words, words[1:]):
+        if cur.text == prev.text and len(cur.text) >= 2:
+            run += 1
+            if run > best:
+                best = run
+        else:
+            run = 1
+    return best
+
+
+def _passes_fallback_guard(result, excluded, orig_chars, vad_sec, median_cps):
+    if excluded > 0 or not result.words or vad_sec <= 0:
+        return False
+    new_chars = _alnum_chars(result.words)
+    min_gain = max(orig_chars + 10, math.ceil(orig_chars * 1.15))
+    max_cps = max(12.0, 1.8 * median_cps)
+    return new_chars >= min_gain and (new_chars / vad_sec) <= max_cps and _max_word_repeat_run(result.words) < 4
+
+
+def recover_low_density_chunks(wav_path, chunks, results, vad_regions, adapter, settings, cancellation, log):
+    """Re-decode >15s chunks that suffer Whisper under-generation (LongDel).
+
+    Uses strictly online acoustic/text density signals (no ground truth):
+    1. Trigger on >fallback_min_chunk_samples chunks with >=fallback_min_vad_sec
+       speech whose chars/VAD-sec falls below fallback_density_ratio * file median
+       (or completely empty transcription over >=3s speech).
+    2. Split into 2 VAD-aligned <=15s halves; cascade to 3-way (<=10s) if 2-way
+       fails the online anti-hallucination guard or remains below fallback_residual_ratio.
+    3. Accept only candidates passing the online recovery & anti-repetition guard.
+    """
+    if not settings.fallback_low_density or not chunks or not vad_regions:
+        return results
+    stats = []
+    for chunk, result in zip(chunks, results):
+        vad_sec = sum(span.length for span in chunk_vad_overlaps(chunk, vad_regions)) / RATE
+        chars = _alnum_chars(result.words)
+        stats.append((vad_sec, chars))
+
+    densities = [chars / vad_sec for vad_sec, chars in stats if vad_sec >= 3.0 and chars > 0]
+    has_median = len(densities) >= 3
+    median_cps = statistics.median(densities) if has_median else 5.0
+    if median_cps <= 0:
+        return results
+
+    updated = list(results)
+    for idx, (chunk, result, (vad_sec, orig_chars)) in enumerate(zip(chunks, results, stats)):
+        if chunk.length <= settings.fallback_min_chunk_samples:
+            continue
+        low_density = (
+            has_median
+            and vad_sec >= settings.fallback_min_vad_sec
+            and (orig_chars / vad_sec) < settings.fallback_density_ratio * median_cps
+        )
+        empty_speech = orig_chars == 0 and vad_sec >= 3.0
+        if not (low_density or empty_speech):
+            continue
+
+        cancellation.check()
+        parts2 = subdivide_chunk(
+            chunk, vad_regions, parts=2, padding_samples=settings.padding_samples, max_child_samples=15 * RATE
+        )
+        cand2, excl2 = _decode_subdivision(
+            wav_path, chunk, parts2, "LOW_DENSITY_2WAY", adapter, settings, cancellation, log
+        )
+        ok2 = _passes_fallback_guard(cand2, excl2, orig_chars, vad_sec, median_cps)
+        dr2 = (_alnum_chars(cand2.words) / vad_sec) / median_cps if vad_sec > 0 else 0.0
+
+        valid = []
+        if ok2:
+            valid.append(("2way", _alnum_chars(cand2.words), cand2))
+
+        if (not ok2) or (dr2 < settings.fallback_residual_ratio):
+            cancellation.check()
+            parts3 = subdivide_chunk(chunk, vad_regions, parts=3, padding_samples=settings.padding_samples)
+            cand3, excl3 = _decode_subdivision(
+                wav_path, chunk, parts3, "LOW_DENSITY_3WAY", adapter, settings, cancellation, log
+            )
+            if _passes_fallback_guard(cand3, excl3, orig_chars, vad_sec, median_cps):
+                valid.append(("3way", _alnum_chars(cand3.words), cand3))
+
+        if valid:
+            mode, new_chars, best = max(valid, key=lambda item: item[1])
+            updated[idx] = best
+            log(f"STT_FALLBACK_ACCEPTED: segment_id={chunk.segment_id} mode={mode} chars={orig_chars}->{new_chars}")
+        else:
+            log(f"STT_FALLBACK_REJECTED: segment_id={chunk.segment_id} chars={orig_chars} (kept pass-1)")
+    return updated
 
 
 def transcribe_batches(wav_path, chunks, adapter, settings, cancellation, log):
@@ -172,8 +275,12 @@ class PipelineSession:
                     from .stt import WhisperStt
                     self.stt = WhisperStt(settings, cancellation=cancellation, log=log)
                 results = transcribe_batches(wav_path, chunks, self.stt, settings, cancellation, log)
+                results = recover_low_density_chunks(
+                    wav_path, chunks, results, regions, self.stt, settings, cancellation, log
+                )
             cancellation.check()
-            document = merge_results(wav_path, chunks, results, vad_regions=regions)
+            document = merge_results(wav_path, chunks, results, vad_regions=regions,
+                                     max_samples=settings.max_samples, segment_max_sec=settings.segment_max_sec)
             workspace.publish(document, count, cancellation)
             log(f"SAVED: {output}")
         return output
