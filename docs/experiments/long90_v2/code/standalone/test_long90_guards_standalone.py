@@ -125,9 +125,23 @@ def test_v3_p0_adversarial_guards() -> None:
     )
     assert not ok and reason == "output_repetition_loop", (ok, reason)
 
+    # 14. All-blank chunk of short (<25 char) speech slots MUST reject for half-split retry
+    short_5 = ["네 맞아요", "그렇습니다", "알겠습니다", "다음으로", "넘어가죠"]
+    ok, reason, out = validate_and_guard_segments_v3(
+        short_5, _rec([""] * 5), gap_flags=[False] * 5
+    )
+    assert not ok and reason == "chunk_severe_truncation" and out is None, (ok, reason, out)
+
+    # 15. Multiple short (<25 char) blank slots losing >45% of chunk chars MUST still reject
+    short_mix = ["짧은 발화입니다 일번", "짧은 발화입니다 이번", "짧은 발화입니다 삼번", "짧은 발화입니다 사번", "남은 발화입니다 오번"]
+    ok, reason, out = validate_and_guard_segments_v3(
+        short_mix, _rec(["", "", "", "", short_mix[-1]]), gap_flags=[False] * 5
+    )
+    assert not ok and reason == "chunk_severe_truncation" and out is None, (ok, reason, out)
+
 
 def test_p1_gap_slot_insertion() -> None:
-    # 14. Pre-chunking >=4s gap insertion & >16s gap sub-splitting
+    # 16. Pre-chunking >=4s gap insertion & >16s gap sub-splitting
     segs = [
         SegmentSlot(1000, 10000, "첫 구간"),
         SegmentSlot(24000, 34000, "둘째 구간"),  # 14s gap -> 1 gap slot

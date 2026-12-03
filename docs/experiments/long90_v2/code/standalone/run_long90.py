@@ -26,11 +26,22 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from long90_cache import file_digest, file_stamp, fingerprint, read_entry, staged_path, write_entry, write_json
+from long90_cache import (
+    atomic_replace,
+    file_digest,
+    file_stamp,
+    fingerprint,
+    read_entry,
+    staged_path,
+    write_entry,
+    write_json,
+    write_text_atomic,
+)
 from long90_engine import (
     EngineOptions,
     VertexConfig,
     VertexJobError,
+    _validate_options,
     load_segments_from_whisper_json,
     run_long90_pipeline,
 )
@@ -66,7 +77,9 @@ def load_json_if_exists(path: Path | None) -> dict:
 
 
 def resolve_ffmpeg(repo_root: Path, local_cfg: dict, cli_ffmpeg: str | None, cli_ffmpeg_dir: str | None) -> str | None:
-    if cli_ffmpeg and Path(cli_ffmpeg).is_file():
+    if cli_ffmpeg:
+        if not Path(cli_ffmpeg).is_file():
+            raise FileNotFoundError(f"Specified --ffmpeg executable not found: {cli_ffmpeg}")
         return cli_ffmpeg
     dirs: list[Path] = []
     if cli_ffmpeg_dir:
@@ -107,7 +120,7 @@ def ensure_16k_wav(audio_path: Path, out_dir: Path, ffmpeg_exe: str | None) -> P
             raise RuntimeError(f"ffmpeg conversion failed (exit={proc.returncode}): {proc.stderr[-300:]}")
         if file_stamp(audio_path) != original:
             raise RuntimeError("Source audio changed during conversion. Run again with a stable file.")
-        temp.replace(dst)
+        atomic_replace(temp, dst)
     return dst
 
 
@@ -233,7 +246,7 @@ def run_local_whisper_v2(
         if file_stamp(wav_16k) != original:
             raise RuntimeError("WAV changed during transcription. Run again with a stable file.")
         write_entry(cache, doc)
-        temp.replace(out_json)
+        atomic_replace(temp, out_json)
     print(f"[whisper] done in {dt}s -> {out_json.name}", flush=True)
     return doc
 
@@ -266,14 +279,14 @@ def write_outputs(out_dir: Path, result: dict) -> None:
 
     # 1. Numeric-only report (no transcript text)
     report_obj = {"summary": summary, "chunks": chunks}
-    (out_dir / "long90_report.json").write_text(json.dumps(report_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(out_dir / "long90_report.json", report_obj, indent=2)
 
     # 2. Full timestamped segments JSON
-    (out_dir / "long90_result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(out_dir / "long90_result.json", result, indent=2)
 
     # 3. Clean final transcript
     final_txt = "\n".join(s["long90_text"] for s in segs if s["long90_text"].strip())
-    (out_dir / "long90_transcript.txt").write_text(final_txt + "\n", encoding="utf-8")
+    write_text_atomic(out_dir / "long90_transcript.txt", final_txt + "\n")
 
     # 4. Side-by-side LOCAL vs LONG90 comparison
     if summary.get("unknown_usage_attempts", 0):
@@ -302,7 +315,7 @@ def write_outputs(out_dir: Path, result: dict) -> None:
         lines.append(f"  LOCAL : {s['local_text']}")
         lines.append(f"  LONG90: {s['long90_text']}")
         lines.append("")
-    (out_dir / "long90_compare.txt").write_text("\n".join(lines), encoding="utf-8")
+    write_text_atomic(out_dir / "long90_compare.txt", "\n".join(lines))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -345,6 +358,21 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     run_id = audio_path.stem
+    opts = EngineOptions(
+        target_chunk_sec=args.chunk_sec,
+        max_chunk_sec=args.max_chunk_sec,
+        workers=args.workers,
+        timeout_sec=args.timeout,
+        safety_half_retries=args.safety_half_retries,
+        enable_gap_slots=args.enable_gap_slots,
+        min_gap_ms=args.min_gap_ms,
+    )
+    try:
+        _validate_options(opts)
+    except ValueError as exc:
+        print(f"ERROR: invalid option: {exc}", file=sys.stderr)
+        return 1
+
     out_dir = Path(args.out_dir).resolve() if args.out_dir else (
         repo_root / "docs" / "experiments" / "long90_v2" / "runs" / run_id
     )
@@ -356,7 +384,11 @@ def main(argv: list[str] | None = None) -> int:
         else (repo_root / "web-service" / "var" / "local-engine-v2.json")
     )
     local_cfg = load_json_if_exists(local_cfg_path)
-    ffmpeg_exe = resolve_ffmpeg(repo_root, local_cfg, args.ffmpeg, args.ffmpeg_dir)
+    try:
+        ffmpeg_exe = resolve_ffmpeg(repo_root, local_cfg, args.ffmpeg, args.ffmpeg_dir)
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     wav_16k = ensure_16k_wav(audio_path, out_dir, ffmpeg_exe)
 
     if args.whisper_json:
@@ -377,15 +409,6 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: no speech segments found in Whisper JSON.", file=sys.stderr)
         return 1
 
-    opts = EngineOptions(
-        target_chunk_sec=args.chunk_sec,
-        max_chunk_sec=args.max_chunk_sec,
-        workers=args.workers,
-        timeout_sec=args.timeout,
-        safety_half_retries=args.safety_half_retries,
-        enable_gap_slots=args.enable_gap_slots,
-        min_gap_ms=args.min_gap_ms,
-    )
     vcfg = resolve_vertex_config(repo_root, args)
 
     try:

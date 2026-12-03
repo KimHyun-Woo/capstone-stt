@@ -33,19 +33,30 @@ def staged_path(path: Path):
         temp.unlink(missing_ok=True)
 
 
-def write_json(path: Path, value) -> None:
+def atomic_replace(temp: Path, path: Path) -> None:
+    """Atomically replace destination with retry for transient Windows file locks."""
+    for retry in range(5):
+        try:
+            temp.replace(path)
+            break
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or retry == 4:
+                raise
+            time.sleep(0.01 * 2**retry)
+
+
+def write_text_atomic(path: Path, text: str) -> None:
     with staged_path(path) as temp:
         with temp.open("x", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False)
-        # A competing Windows handle can briefly deny the atomic rename.
-        for retry in range(5):
-            try:
-                temp.replace(path)
-                break
-            except PermissionError as exc:
-                if getattr(exc, "winerror", None) not in (5, 32) or retry == 4:
-                    raise
-                time.sleep(0.01 * 2**retry)
+            stream.write(text)
+        atomic_replace(temp, path)
+
+
+def write_json(path: Path, value, *, indent: int | None = None) -> None:
+    with staged_path(path) as temp:
+        with temp.open("x", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=indent)
+        atomic_replace(temp, path)
 
 
 def read_entry(path: Path) -> dict | None:

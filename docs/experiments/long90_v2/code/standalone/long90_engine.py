@@ -32,7 +32,7 @@ import wave
 from pathlib import Path
 
 from long90_cache import fingerprint, read_entry, write_entry
-from long90_usage import TOKEN_FIELDS, cost_summary, http_attempt
+from long90_usage import TOKEN_FIELDS, calc_krw_2026, cost_summary, http_attempt
 from long90_guards_standalone import (
     SegmentSlot,
     insert_gap_slots,
@@ -47,6 +47,9 @@ DEFAULT_VERTEX_IN_PER_1M_USD = 0.75   # Audio + Text unified
 DEFAULT_VERTEX_OUT_PER_1M_USD = 3.75  # Output incl. thinking
 DEFAULT_CLOVA_KRW_PER_15S = 5.0
 CLOVA_UNIT_MS = 15_000
+# Empirical Blind 20 (9.29h, 355 calls) token rates for rate-consistent --dry-run estimates
+_DRY_RUN_PROMPT_TOK_PER_SEC = 25.07 + 14.41
+_DRY_RUN_OUT_TOK_PER_SEC = 5.39
 
 _TOKEN_TRIM_RE = re.compile(r"^[^0-9A-Za-z가-힣]+|[^0-9A-Za-z가-힣]+$")
 
@@ -386,6 +389,8 @@ def group_segments_into_chunks(
     cap_ms = _frame_ms(_max_frames(max_sec))
     if not math.isfinite(target_sec) or target_sec <= 0:
         raise ValueError("target_chunk_sec must be positive and finite")
+    if gap_ms < 500:
+        raise ValueError("min_gap_ms must be >= 500 to avoid splitting on brief pauses")
     chunks: list[list[SegmentSlot]] = []
     cur: list[SegmentSlot] = []
     end_ms = 0
@@ -857,12 +862,41 @@ def _pct(sorted_vals: list[float], q: float) -> float:
     return round(sorted_vals[min(len(sorted_vals) - 1, int(len(sorted_vals) * q))], 2)
 
 
+def _validate_options(opts: EngineOptions) -> None:
+    _max_frames(opts.max_chunk_sec)
+    if not math.isfinite(opts.target_chunk_sec) or opts.target_chunk_sec <= 0:
+        raise ValueError("target_chunk_sec must be positive and finite")
+    if opts.min_gap_ms < 500:
+        raise ValueError("min_gap_ms must be >= 500")
+    if opts.max_gap_slot_ms < 1000:
+        raise ValueError("max_gap_slot_ms must be >= 1000")
+    if not math.isfinite(opts.timeout_sec) or opts.timeout_sec <= 0:
+        raise ValueError("timeout_sec must be positive and finite")
+    if opts.workers < 1:
+        raise ValueError("workers must be >= 1")
+    if opts.http_retries < 1:
+        raise ValueError("http_retries must be >= 1")
+    if opts.safety_half_retries < 0:
+        raise ValueError("safety_half_retries must be >= 0")
+    if not math.isfinite(opts.usd_krw) or opts.usd_krw <= 0:
+        raise ValueError("usd_krw must be positive and finite")
+    if not math.isfinite(opts.in_usd_per_1m) or opts.in_usd_per_1m < 0:
+        raise ValueError("in_usd_per_1m must be non-negative and finite")
+    if not math.isfinite(opts.out_usd_per_1m) or opts.out_usd_per_1m < 0:
+        raise ValueError("out_usd_per_1m must be non-negative and finite")
+
+
 def _realign_empty_neighbors(segs, texts, reasons, max_gap_ms):
     """Remove a moved phrase only if the adjacent draft independently confirms the remainder."""
     notes = [None] * len(segs)
 
     def words(text):
-        return [word.rstrip(".,!?。！？").casefold() for word in text.split()]
+        return [word.strip("\"'()[].,!?。！？").casefold() for word in text.split()]
+
+    def _merge_note(current_note: str | None, new_note: str) -> str:
+        if current_note is None or current_note == new_note:
+            return new_note
+        return "boundary_realigned_and_review"
 
     for i, reason in enumerate(reasons):
         if reason != "empty_speech":
@@ -887,10 +921,9 @@ def _realign_empty_neighbors(segs, texts, reasons, max_gap_ms):
                 tokens = list(re.finditer(r"\S+", texts[j]))
                 texts[j] = (texts[j][:tokens[-n].start()].rstrip() if j < i
                             else texts[j][tokens[n - 1].end():].lstrip())
-                if notes[j] is None:
-                    notes[j] = "boundary_realigned"
+                notes[j] = _merge_note(notes[j], "boundary_realigned")
             else:
-                notes[j] = "boundary_review"
+                notes[j] = _merge_note(notes[j], "boundary_review")
     return notes
 
 
@@ -908,6 +941,7 @@ def run_long90_pipeline(
     call_fn: Callable[..., dict[str, Any]] = call_gemini_chunk,
 ) -> dict[str, Any]:
     """Run full `long90` verification pipeline (or `--dry-run` plan with 0 API calls)."""
+    _validate_options(opts)
     dur_ms = wav_duration_ms(wav_path)
     dur_min = round(dur_ms / 60000.0, 2)
     segs = (
@@ -924,7 +958,11 @@ def run_long90_pipeline(
     clova_units = max(1, math.ceil(dur_ms / CLOVA_UNIT_MS))
     clova_ref_krw = round(clova_units * DEFAULT_CLOVA_KRW_PER_15S, 1)
     planned_clip_ms = sum(end - start for start, end in windows)
-    est_krw_2026 = round(planned_clip_ms / 60000 * 4.0, 1)
+    planned_sec = planned_clip_ms / 1000.0
+    est_krw_2026 = round(
+        calc_krw_2026(planned_sec * _DRY_RUN_PROMPT_TOK_PER_SEC, planned_sec * _DRY_RUN_OUT_TOK_PER_SEC, 0, opts),
+        1,
+    )
 
     plan_chunks = []
     for ci, (ch, (s_ms, e_ms)) in enumerate(zip(chunks, windows, strict=True)):

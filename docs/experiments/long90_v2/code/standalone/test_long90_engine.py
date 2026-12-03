@@ -23,7 +23,7 @@ from long90_engine import (
     run_long90_pipeline,
 )
 from long90_guards_standalone import SegmentSlot
-from run_long90 import write_outputs
+from run_long90 import resolve_ffmpeg, write_outputs
 
 
 def _write_silence_wav(path: Path, dur_sec: float = 120.0) -> None:
@@ -315,9 +315,97 @@ def test_selective_empty_speech_recovery() -> None:
         rows = run(["다시 30", ""], segments=repeated)["segments"]
         assert [s["long90_text"] for s in rows] == ["다시 30", "30"]
 
+        # Quoted moved phrase is still realigned, and sandwiched cases preserve boundary notes.
+        quoted = [SegmentSlot(0, 1000, "금액은"), SegmentSlot(1000, 2000, "30")]
+        rows = run(['금액은 "30"', ""], segments=quoted)["segments"]
+        assert [s["long90_text"] for s in rows] == ["금액은", "30"]
+        assert rows[0]["boundary_note"] == "boundary_realigned"
+
+        sandwiched = [
+            SegmentSlot(0, 1000, "앞말"),
+            SegmentSlot(1000, 2000, "중간"),
+            SegmentSlot(2000, 3000, "뒷말"),
+        ]
+        rows = run(["", "앞말 중간 뒷말", ""], segments=sandwiched)["segments"]
+        assert rows[1]["boundary_note"] == "boundary_review"
+
+        rows = run(["", "앞말 중간", "뒷말"], segments=sandwiched)["segments"]
+        assert rows[1]["long90_text"] == "중간" and rows[1]["boundary_note"] == "boundary_realigned"
+
+
+def test_all_blank_retry_option_validation_and_dry_run_rates() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        wav = td_path / "short.wav"
+        _write_silence_wav(wav, dur_sec=60.0)
+        short_segs = [
+            SegmentSlot(i * 5000, i * 5000 + 4000, t)
+            for i, t in enumerate(["네 맞아요", "그렇습니다", "알겠습니다", "다음으로", "넘어가죠"])
+        ]
+
+        # 1) All-blank short speech chunk MUST trigger half-split retry instead of silently falling back
+        def blank_then_recover(cfg, hf, *, cache_key, ch_segs, **kw):
+            if "_h" not in cache_key:
+                return _fake_rec(["" for _ in ch_segs])
+            return _fake_rec([s.local_text + "!" for s in ch_segs])
+
+        res = run_long90_pipeline(
+            run_id="blank",
+            wav_path=wav,
+            base_segs=short_segs,
+            cfg=VertexConfig("test"),
+            opts=EngineOptions(workers=1),
+            headers_factory=lambda *_: {},
+            call_fn=blank_then_recover,
+            log=lambda _: None,
+        )
+        assert res["chunks"][0]["retry_used"] is True, res["chunks"][0]
+        assert res["chunks"][0]["final_status"] == "retry_full_ok", res["chunks"][0]
+        assert res["summary"]["total_api_calls"] == 3, res["summary"]
+        assert all(s["long90_text"].endswith("!") for s in res["segments"])
+
+        # 2) Invalid options fail fast with ValueError
+        for bad_opts in [
+            EngineOptions(min_gap_ms=0),
+            EngineOptions(min_gap_ms=499),
+            EngineOptions(timeout_sec=0),
+            EngineOptions(workers=0),
+            EngineOptions(http_retries=0),
+            EngineOptions(safety_half_retries=-1),
+        ]:
+            try:
+                run_long90_pipeline(
+                    run_id="bad", wav_path=wav, base_segs=short_segs, cfg=None, opts=bad_opts, dry_run=True
+                )
+                raise AssertionError(f"Expected ValueError for {bad_opts}")
+            except ValueError:
+                pass
+
+        # 3) Explicit nonexistent --ffmpeg raises FileNotFoundError instead of silent PATH fallback
+        try:
+            resolve_ffmpeg(td_path, {}, str(td_path / "missing_ffmpeg.exe"), None)
+            raise AssertionError("Expected FileNotFoundError for missing --ffmpeg")
+        except FileNotFoundError:
+            pass
+
+        # 4) --dry-run est_krw_2026 scales with configured Vertex pricing rates
+        p1 = run_long90_pipeline(
+            run_id="rate1", wav_path=wav, base_segs=short_segs, cfg=None, opts=EngineOptions(), dry_run=True
+        )
+        p2 = run_long90_pipeline(
+            run_id="rate2",
+            wav_path=wav,
+            base_segs=short_segs,
+            cfg=None,
+            opts=EngineOptions(in_usd_per_1m=1.50, out_usd_per_1m=7.50),
+            dry_run=True,
+        )
+        assert abs(p2["est_krw_2026"] - p1["est_krw_2026"] * 2.0) <= 0.2, (p1["est_krw_2026"], p2["est_krw_2026"])
+
 
 if __name__ == "__main__":
     test_selective_empty_speech_recovery()
+    test_all_blank_retry_option_validation_and_dry_run_rates()
     test_whisper_json_loaders()
     test_recovery_safety_and_dedup()
     test_full_pipeline_mock_and_cli_dry_run()

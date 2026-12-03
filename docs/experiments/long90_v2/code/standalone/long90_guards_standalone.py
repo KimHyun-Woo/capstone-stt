@@ -166,16 +166,27 @@ def validate_and_guard_segments_v3(
     out_texts = [by_id[i] for i in range(n)]
 
     # A structurally valid but partially blank reply can salvage its other slots.
-    # Score whole-response loss as before when a caller supplies only raw drafts.
+    # Score whole-response loss as before when a caller supplies only raw drafts,
+    # when every speech slot is blank, or when multiple blank slots exceed 45% of chunk text.
     gaps = [False] * n if gap_flags is None else gap_flags
-    missing = [i for i, (draft, gap) in enumerate(zip(draft_texts, gaps, strict=True))
-               if not gap and draft.strip() and not out_texts[i]]
+    speech_slots = [i for i, (draft, gap) in enumerate(zip(draft_texts, gaps, strict=True))
+                    if not gap and draft.strip()]
+    missing = [i for i in speech_slots if not out_texts[i]]
     raw_draft_lens = [len(normalize_alnum(t)) for t in draft_texts]
     dedup_draft_lens = [len(normalize_alnum(dedup_whisper_repetitions(t))) for t in draft_texts]
     total_draft_chars = sum(raw_draft_lens)
+    missing_chars = sum(raw_draft_lens[i] for i in missing)
     # Keep the existing retry for widespread loss of substantial speech. For a
-    # localized omission, check truncation only on slots the provider actually filled.
-    if gap_flags is not None and missing and (len(missing) == 1 or all(raw_draft_lens[i] < 25 for i in missing)):
+    # localized omission with remaining verified speech, check truncation on filled slots.
+    if (
+        gap_flags is not None
+        and missing
+        and len(missing) < len(speech_slots)
+        and (
+            len(missing) == 1
+            or (all(raw_draft_lens[i] < 25 for i in missing) and missing_chars <= total_draft_chars * 0.45)
+        )
+    ):
         for i in missing:
             raw_draft_lens[i] = dedup_draft_lens[i] = 0
     out_lens = [len(normalize_alnum(t)) for t in out_texts]
