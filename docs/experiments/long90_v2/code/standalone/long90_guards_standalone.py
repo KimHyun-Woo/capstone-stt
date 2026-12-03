@@ -104,7 +104,7 @@ def insert_gap_slots(
 
     def _append_gap(a_ms: int, b_ms: int) -> None:
         span = b_ms - a_ms
-        if span < min_gap_ms:
+        if span <= 0 or span < min_gap_ms:
             return
         n_parts = max(1, (span + max_slot_ms - 1) // max_slot_ms)
         step = span / n_parts
@@ -113,16 +113,14 @@ def insert_gap_slots(
             gb = int(round(a_ms + (k + 1) * step)) if k + 1 < n_parts else b_ms
             out.append(SegmentSlot(start_ms=ga, end_ms=gb, local_text="", is_gap=True))
 
-    if segs and segs[0].start_ms >= min_gap_ms:
-        _append_gap(0, segs[0].start_ms)
-
-    for idx, s in enumerate(segs):
+    covered_until = 0
+    for s in segs:
+        _append_gap(covered_until, s.start_ms)
         out.append(s)
-        if idx + 1 < len(segs):
-            _append_gap(s.end_ms, segs[idx + 1].start_ms)
+        covered_until = max(covered_until, s.end_ms)
 
-    if segs and dur_ms - segs[-1].end_ms >= min_gap_ms:
-        _append_gap(segs[-1].end_ms, dur_ms)
+    if segs:
+        _append_gap(covered_until, dur_ms)
 
     return out
 
@@ -130,9 +128,13 @@ def insert_gap_slots(
 def validate_and_guard_segments_v3(
     draft_texts: list[str],
     rec: dict[str, Any],
+    *,
+    gap_flags: list[bool] | None = None,
 ) -> tuple[bool, str, list[str] | None]:
     """Validate segment-JSON output with asymmetric dedup lower bound, raw upper bound,
     explicit prompt-block classification, empty-wipeout safeguard, and output loop check.
+    A recoverable blank returns (False, "empty_speech", aligned provider texts).
+    Whole-response rejection returns None for the texts.
     """
     if rec.get("block_reason"):
         return False, f"prompt_blocked:{rec['block_reason']}", None
@@ -151,9 +153,8 @@ def validate_and_guard_segments_v3(
     for item in raw_segs:
         if not isinstance(item, dict) or "id" not in item or not isinstance(item.get("text"), str):
             return False, "invalid_seg_item", None
-        try:
-            sid = int(item["id"])
-        except Exception:
+        sid = item["id"]
+        if type(sid) is not int:
             return False, "non_int_id", None
         if sid in by_id or sid < 0 or sid >= n:
             return False, "id_out_of_range_or_dup", None
@@ -164,8 +165,19 @@ def validate_and_guard_segments_v3(
 
     out_texts = [by_id[i] for i in range(n)]
 
+    # A structurally valid but partially blank reply can salvage its other slots.
+    # Score whole-response loss as before when a caller supplies only raw drafts.
+    gaps = [False] * n if gap_flags is None else gap_flags
+    missing = [i for i, (draft, gap) in enumerate(zip(draft_texts, gaps, strict=True))
+               if not gap and draft.strip() and not out_texts[i]]
     raw_draft_lens = [len(normalize_alnum(t)) for t in draft_texts]
     dedup_draft_lens = [len(normalize_alnum(dedup_whisper_repetitions(t))) for t in draft_texts]
+    total_draft_chars = sum(raw_draft_lens)
+    # Keep the existing retry for widespread loss of substantial speech. For a
+    # localized omission, check truncation only on slots the provider actually filled.
+    if gap_flags is not None and missing and (len(missing) == 1 or all(raw_draft_lens[i] < 25 for i in missing)):
+        for i in missing:
+            raw_draft_lens[i] = dedup_draft_lens[i] = 0
     out_lens = [len(normalize_alnum(t)) for t in out_texts]
     out_dedup_lens = [len(normalize_alnum(dedup_whisper_repetitions(t))) for t in out_texts]
 
@@ -185,7 +197,7 @@ def validate_and_guard_segments_v3(
         return False, "chunk_severe_truncation", None
 
     # 1b. Whole-chunk UPPER bound uses raw draft length
-    if cn > max(ln_raw * 2.2, ln_raw + 120):
+    if cn > max(total_draft_chars * 2.2, total_draft_chars + 120):
         return False, "chunk_runaway_expansion", None
 
     # 2. Per-segment omission / tail-drop guard (dedup baseline + empty-wipeout safeguard)
@@ -202,8 +214,8 @@ def validate_and_guard_segments_v3(
             neighbor_gain += max(0, out_lens[i + 1] - dedup_draft_lens[i + 1])
 
         if dl >= 25 and ol < dl * 0.30:
-            missing = dl - ol
-            if neighbor_gain < missing * 0.50:
+            lost_chars = dl - ol
+            if neighbor_gain < lost_chars * 0.50:
                 severe_drop_count += 1
                 if dl >= 40 and ol < dl * 0.20:
                     unabsorbed_large_drop = True
@@ -218,4 +230,8 @@ def validate_and_guard_segments_v3(
     if unabsorbed_large_drop:
         return False, "large_seg_wipeout", None
 
+    if missing:
+        # False keeps a partially usable response out of the success cache.
+        # Aligned texts distinguish it from structural failures, which return None.
+        return False, "empty_speech", out_texts
     return True, "ok", out_texts

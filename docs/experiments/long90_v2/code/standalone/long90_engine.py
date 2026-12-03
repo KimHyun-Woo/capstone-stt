@@ -16,9 +16,13 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from decimal import Decimal
+from functools import partial
+import hashlib
 import io
 import json
 import logging
+import math
 import re
 import statistics
 import threading
@@ -27,6 +31,8 @@ from typing import Any, Callable
 import wave
 from pathlib import Path
 
+from long90_cache import fingerprint, read_entry, write_entry
+from long90_usage import TOKEN_FIELDS, cost_summary, http_attempt
 from long90_guards_standalone import (
     SegmentSlot,
     insert_gap_slots,
@@ -163,17 +169,68 @@ class AdcHeaderFactory:
         return headers
 
 
+class VertexJobError(RuntimeError):
+    """A shared Vertex credential or endpoint problem that stops this run."""
+
+    report: dict | None = None
+
+
+class _VertexRun:
+    def __init__(self):
+        self.stopped = threading.Event()
+        self._lock = threading.Lock()
+        self._reason = ""
+        self.attempts = []
+        self.cache_hits = 0
+
+    def record(self, attempt):
+        with self._lock:
+            self.attempts.append(attempt)
+
+    def cached(self):
+        with self._lock:
+            self.cache_hits += 1
+
+    def check(self):
+        if self.stopped.is_set():
+            raise VertexJobError(self._reason)
+
+    def abort(self, reason):
+        with self._lock:
+            if not self.stopped.is_set():
+                self._reason = reason
+                self.stopped.set()
+        raise VertexJobError(self._reason) from None
+
+    def backoff(self, seconds):
+        if self.stopped.wait(seconds):
+            self.check()
+
+
 def silence_http_logs() -> None:
     for name in ("httpx", "httpcore", "urllib3", "google.auth"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
-def wav_duration_ms(wav_path: Path) -> int:
+def _frame_ms(frame: int) -> int | float:
+    # A 16 kHz frame is exactly 1/16 ms. Keep whole milliseconds as ints in cache keys.
+    return frame // 16 if frame % 16 == 0 else frame / 16
+
+
+def _max_frames(seconds: float) -> int:
+    if not math.isfinite(seconds) or seconds < 1 / 16000:
+        raise ValueError("max_chunk_sec must allow at least one audio frame")
+    return int(Decimal(str(seconds)) * 16000)
+
+
+def wav_duration_ms(wav_path: Path) -> int | float:
     with wave.open(str(wav_path), "rb") as wf:
-        return int(round(wf.getnframes() * 1000.0 / wf.getframerate()))
+        if (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) != (16000, 1, 2):
+            raise ValueError("Expected 16kHz mono 16-bit WAV")
+        return _frame_ms(wf.getnframes())
 
 
-def slice_wav_bytes(wav_path: Path, start_ms: int, end_ms: int) -> bytes:
+def slice_wav_bytes(wav_path: Path, start_ms: float, end_ms: float) -> bytes:
     """Slice [start_ms, end_ms) from a 16kHz mono 16-bit WAV into in-memory WAV bytes."""
     with wave.open(str(wav_path), "rb") as src:
         sr = src.getframerate()
@@ -182,10 +239,13 @@ def slice_wav_bytes(wav_path: Path, start_ms: int, end_ms: int) -> bytes:
         if (sr, nch, sw) != (16000, 1, 2):
             raise ValueError(f"Expected 16kHz mono 16-bit WAV, got ({sr}, {nch}, {sw})")
         total = src.getnframes()
-        f0 = max(0, min(total, int(start_ms * sr // 1000)))
-        f1 = max(f0 + 1, min(total, int(end_ms * sr // 1000)))
+        f0, f1 = int(start_ms * 16), int(end_ms * 16)
+        if not 0 <= f0 < f1 <= total:
+            raise ValueError("Planned clip lies outside the WAV")
         src.setpos(f0)
         frames = src.readframes(f1 - f0)
+        if len(frames) != (f1 - f0) * sw:
+            raise ValueError("Incomplete WAV frame data for planned clip")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as dst:
         dst.setnchannels(1)
@@ -319,31 +379,67 @@ def group_segments_into_chunks(
     *,
     target_sec: float = 90.0,
     max_sec: float = 105.0,
+    gap_ms: int = 4000,
+    audio_end_ms: float | None = None,
 ) -> list[list[SegmentSlot]]:
-    """Group consecutive segments into ~75-105s blocks along natural segment boundaries."""
+    """Keep every draft intact and split at long uncovered gaps or the duration limit."""
+    cap_ms = _frame_ms(_max_frames(max_sec))
+    if not math.isfinite(target_sec) or target_sec <= 0:
+        raise ValueError("target_chunk_sec must be positive and finite")
     chunks: list[list[SegmentSlot]] = []
     cur: list[SegmentSlot] = []
+    end_ms = 0
+    last_start = 0
     for seg in segs:
-        if not cur:
-            cur = [seg]
-            continue
-        span_sec = (seg.end_ms - cur[0].start_ms) / 1000.0
-        cur_sec = (cur[-1].end_ms - cur[0].start_ms) / 1000.0
-        if span_sec > max_sec or (cur_sec >= target_sec and span_sec > target_sec + 5.0):
-            chunks.append(cur)
-            cur = [seg]
-        else:
-            cur.append(seg)
+        stop = seg.end_ms
+        if audio_end_ms is not None:
+            if stop > math.ceil(audio_end_ms):
+                raise ValueError(f"Segment ending at {stop} ms lies outside the WAV")
+            stop = min(stop, audio_end_ms)
+        if not last_start <= seg.start_ms < stop:
+            raise ValueError("Expected ordered, nonempty segment ranges within the WAV")
+        if stop - seg.start_ms > cap_ms:
+            raise ValueError(f"Segment at {seg.start_ms}–{seg.end_ms} ms exceeds max_chunk_sec={max_sec}")
+        if cur:
+            span_ms = max(end_ms, stop) - cur[0].start_ms
+            target_reached = end_ms - cur[0].start_ms >= target_sec * 1000
+            if (seg.start_ms - end_ms >= max(1, gap_ms) or span_ms > cap_ms
+                    or (target_reached and span_ms > (target_sec + 5) * 1000)):
+                chunks.append(cur)
+                cur = []
+        end_ms = max(end_ms, stop) if cur else stop
+        last_start = seg.start_ms
+        cur.append(seg)
     if cur:
-        if (
-            chunks
-            and ((cur[-1].end_ms - cur[0].start_ms) / 1000.0 < 25.0)
-            and ((cur[-1].end_ms - chunks[-1][0].start_ms) / 1000.0 <= 120.0)
-        ):
+        if (chunks and end_ms - cur[0].start_ms < 25000
+                and cur[0].start_ms - max(s.end_ms for s in chunks[-1]) < max(1, gap_ms)
+                and end_ms - chunks[-1][0].start_ms <= cap_ms):
             chunks[-1].extend(cur)
         else:
             chunks.append(cur)
     return chunks
+
+
+def _clip_windows(groups: list[list[SegmentSlot]], start_ms: float, end_ms: float,
+                  opts: EngineOptions) -> list[tuple[float, float]]:
+    """Allocate context in frame units, preserving each group's entire speech span."""
+    first, last = int(start_ms * 16), int(end_ms * 16)
+    cap = _max_frames(opts.max_chunk_sec)
+    context = max(0, opts.min_gap_ms * 8)  # At most half the uncovered-gap threshold per side.
+    spans = [(group[0].start_ms * 16, min(last, max(s.end_ms for s in group) * 16))
+             for group in groups]
+    windows = []
+    for i, (start, stop) in enumerate(spans):
+        room = cap - (stop - start)
+        if room < 0 or not first <= start < stop <= last:
+            raise ValueError("Segment span exceeds the planned clip bounds")
+        left = start - first if i == 0 else (start - spans[i - 1][1]) // 2
+        right = last - stop if i + 1 == len(spans) else (spans[i + 1][0] - stop + 1) // 2
+        left, right = max(0, min(left, context)), max(0, min(right, context))
+        left = min(left, max(room // 2, room - right))
+        right = min(right, room - left)
+        windows.append((_frame_ms(start - left), _frame_ms(stop + right)))
+    return windows
 
 
 def _clean_words(text: str) -> list[str]:
@@ -362,40 +458,99 @@ def boundary_overlap_words(prev_text: str, next_text: str, max_words: int = 8) -
     return best
 
 
-def _extract_modality_tokens(usage: dict[str, Any]) -> tuple[int, int]:
-    audio_tok = 0
-    text_tok = 0
-    for d in usage.get("promptTokensDetails") or []:
-        if not isinstance(d, dict):
-            continue
-        mod = str(d.get("modality") or "").upper()
-        cnt = int(d.get("tokenCount") or 0)
-        if mod == "AUDIO":
-            audio_tok += cnt
-        elif mod == "TEXT":
-            text_tok += cnt
-    return audio_tok, text_tok
 
 
-def calc_krw_2026(prompt_tok: int, out_tok: int, thk_tok: int, opts: EngineOptions) -> float:
-    in_krw_1m = opts.in_usd_per_1m * opts.usd_krw
-    out_krw_1m = opts.out_usd_per_1m * opts.usd_krw
-    return (prompt_tok * in_krw_1m + (out_tok + thk_tok) * out_krw_1m) / 1_000_000.0
-
-
-def _make_seg_payloads(segs: list[SegmentSlot], clip_start_ms: int) -> list[dict[str, Any]]:
+def _make_seg_payloads(segs: list[SegmentSlot], clip_start_ms: float, duration_ms: float) -> list[dict[str, Any]]:
     out = []
     for idx, s in enumerate(segs):
         item: dict[str, Any] = {
             "id": idx,
-            "rel_start_sec": round(max(0.0, (s.start_ms - clip_start_ms) / 1000.0), 2),
-            "rel_end_sec": round(max(0.0, (s.end_ms - clip_start_ms) / 1000.0), 2),
+            "rel_start_sec": max(0, s.start_ms - clip_start_ms) / 1000,
+            "rel_end_sec": min(duration_ms, s.end_ms - clip_start_ms) / 1000,
             "draft": s.local_text,
         }
         if s.is_gap:
             item["is_gap"] = True
         out.append(item)
     return out
+
+
+def _check_response(slots: list[SegmentSlot], rec: dict):
+    return validate_and_guard_segments_v3([s.local_text for s in slots], rec,
+                                          gap_flags=[s.is_gap for s in slots])
+
+
+def _resolve_response(slots: list[SegmentSlot], rec: dict):
+    ok, reason, texts = _check_response(slots, rec)
+    if texts is None:
+        return reason, None, [reason] * len(slots)
+    reasons = [None] * len(slots)
+    if not ok:
+        for i, slot in enumerate(slots):
+            if not slot.is_gap and slot.local_text.strip() and not texts[i]:
+                texts[i] = slot.local_text
+                reasons[i] = reason
+    return reason, texts, reasons
+
+
+def _invalid_shared_setting(body) -> bool:
+    """Only explicit model/generation field violations make a 400 fatal for every clip."""
+    error = body.get("error") if isinstance(body, dict) else None
+    details = error.get("details") if isinstance(error, dict) else None
+    if not isinstance(details, list):
+        return False
+    for detail in details:
+        violations = detail.get("fieldViolations") if isinstance(detail, dict) else None
+        if isinstance(violations, list):
+            for violation in violations:
+                field = violation.get("field") if isinstance(violation, dict) else None
+                if isinstance(field, str) and field.split(".", 1)[0] in {"model", "generationConfig", "generation_config"}:
+                    return True
+    return False
+
+
+def _decode_vertex_response(env, rec: dict) -> None:
+    # Start with a recoverable rejection. Only validated envelope fields can replace it.
+    rec["finish_reason"] = "RESPONSE_ERROR"
+    rec["parse_error"] = "response_json:invalid_shape"
+    if not isinstance(env, dict):
+        return
+    feedback = env.get("promptFeedback")
+    if feedback is not None and not isinstance(feedback, dict):
+        return
+    if feedback and isinstance(feedback.get("blockReason"), str) and feedback["blockReason"]:
+        rec.update(block_reason=feedback["blockReason"], finish_reason=None, parse_error=None)
+        return
+    candidates = env.get("candidates")
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        return
+    candidate = candidates[0]
+    finish = candidate.get("finishReason")
+    if not isinstance(finish, str) or not finish:
+        return
+    if finish != "STOP":
+        rec.update(finish_reason=finish, parse_error=None, block_reason="SAFETY" if finish == "SAFETY" else None)
+        return
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list) or not all(isinstance(p, dict) for p in parts):
+        return
+    texts = [p["text"] for p in parts if "text" in p and not p.get("thought")]
+    if not texts or not all(isinstance(t, str) for t in texts):
+        return
+    rec["finish_reason"] = finish
+    try:
+        obj = json.loads("".join(texts))
+    except (ValueError, RecursionError):
+        rec["parse_error"] = "model_json:invalid_json"
+        return
+    segments = obj.get("segments") if isinstance(obj, dict) else None
+    if not isinstance(segments, list):
+        rec["parse_error"] = "model_json:missing_segments_array"
+        return
+    rec.update(segments=segments, parse_error=None,
+               out_alnum_len=sum(len(normalize_alnum(s["text"])) for s in segments
+                                 if isinstance(s, dict) and isinstance(s.get("text"), str)))
 
 
 def call_gemini_chunk(
@@ -406,34 +561,52 @@ def call_gemini_chunk(
     cache_key: str,
     wav_bytes: bytes,
     ch_segs: list[SegmentSlot],
-    clip_start_ms: int,
-    duration_ms: int,
+    clip_start_ms: float,
+    duration_ms: float,
     ctx_before: str,
     ctx_after: str,
     opts: EngineOptions,
     max_output_tokens: int,
     bypass_cache: bool = False,
+    run: _VertexRun | None = None,
 ) -> dict[str, Any]:
-    """Call Vertex Gemini once for a chunk; only cache clean `finish_reason == 'STOP'` responses."""
-    import httpx
-
-    cpath = (cache_dir / f"{cache_key}.json") if cache_dir else None
-    if cpath and not bypass_cache and cpath.exists():
-        cached = json.loads(cpath.read_text(encoding="utf-8"))
-        if (
-            not cached.get("block_reason")
-            and not cached.get("parse_error")
-            and cached.get("finish_reason") == "STOP"
-        ):
-            return cached
-
+    """Reuse a guarded response only for the same audio and verification request."""
+    run = run or _VertexRun()
+    run.check()
     system_prompt = SYSTEM_PROMPT_V3_GAP if any(s.is_gap for s in ch_segs) else SYSTEM_PROMPT_V2
     payload = {
-        "clip_duration_sec": round(duration_ms / 1000.0, 2),
+        "clip_duration_sec": duration_ms / 1000,
         "context_before": ctx_before,
-        "segments": _make_seg_payloads(ch_segs, clip_start_ms),
+        "segments": _make_seg_payloads(ch_segs, clip_start_ms, duration_ms),
         "context_after": ctx_after,
     }
+    generation = {
+        "temperature": opts.temperature,
+        "candidateCount": 1,
+        "maxOutputTokens": max_output_tokens,
+        "responseMimeType": "application/json",
+        "responseSchema": SEGMENTS_SCHEMA,
+        "thinkingConfig": {"thinkingBudget": opts.thinking_budget},
+    }
+    cpath = None
+    if cache_dir is not None:
+        key = fingerprint({
+            "version": "vertex-wav-v1", "endpoint": cfg.endpoint,
+            "audio": hashlib.sha256(wav_bytes).hexdigest(), "clip_ms": [clip_start_ms, duration_ms],
+            "segment_ms": [(s.start_ms, s.end_ms) for s in ch_segs],
+            "system": system_prompt, "payload": payload, "generation": generation,
+        })
+        cpath = cache_dir / f"{key}.json"
+        if not bypass_cache:
+            cached = read_entry(cpath)
+            if cached is not None and _check_response(ch_segs, cached)[0]:
+                run.cached()
+                return dict(cached, cache_key=cache_key, cache_hit=True, elapsed_ms=0,
+                            duration_ms=duration_ms, n_segs=len(ch_segs), block_reason=None, parse_error=None,
+                            prompt_tokens=0, audio_tokens=0, text_tokens=0, output_tokens=0, thoughts_tokens=0)
+
+    import httpx
+
     body = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [
@@ -445,131 +618,90 @@ def call_gemini_chunk(
                 ],
             }
         ],
-        "generationConfig": {
-            "temperature": opts.temperature,
-            "candidateCount": 1,
-            "maxOutputTokens": max_output_tokens,
-            "responseMimeType": "application/json",
-            "responseSchema": SEGMENTS_SCHEMA,
-            "thinkingConfig": {"thinkingBudget": opts.thinking_budget},
-        },
+        "generationConfig": generation,
     }
 
     req_timeout = httpx.Timeout(opts.timeout_sec, connect=15.0)
     t0 = time.perf_counter()
     resp = None
     last_err: str | None = None
+    attempts = []
+    env = None
     with httpx.Client(trust_env=False, follow_redirects=False) as client:
         for attempt in range(1, max(1, opts.http_retries) + 1):
-            headers = headers_factory(cfg.endpoint, cfg.project_id)
+            run.check()
+            try:
+                headers = headers_factory(cfg.endpoint, cfg.project_id)
+            except Exception:
+                run.abort("Vertex credentials unavailable. Check application-default credentials.")
+            run.check()
+            started = time.perf_counter()
             try:
                 resp = client.post(cfg.endpoint, headers=headers, json=body, timeout=req_timeout)
+                elapsed = round((time.perf_counter() - started) * 1000, 2)
+                try:
+                    env = resp.json()
+                    invalid_json = False
+                except (ValueError, RecursionError):
+                    env = None
+                    invalid_json = True
+                issue = "invalid_response_json" if invalid_json else None
+                entry = http_attempt(resp.status_code, env, elapsed, issue)
+                attempts.append(entry)
+                run.record(entry)
                 if resp.status_code in {401, 403}:
-                    resp.raise_for_status()
+                    run.abort(f"Vertex HTTP {resp.status_code}. Check credentials and project permissions.")
+                if resp.status_code in {404, 405} or (resp.status_code == 400 and _invalid_shared_setting(env)):
+                    run.abort(f"Vertex HTTP {resp.status_code}. Check model, location and request configuration.")
                 if resp.status_code in {429, 500, 502, 503, 504}:
                     last_err = f"http_status:{resp.status_code}"
                     if attempt < opts.http_retries:
-                        time.sleep(2.0 * attempt)
+                        run.backoff(2.0 * attempt)
                         resp = None
                         continue
                     resp = None
                     break
-                if resp.status_code >= 400:
+                if not 200 <= resp.status_code < 300:
                     last_err = f"http_status:{resp.status_code}"
                     resp = None
                     break
                 break
-            except httpx.HTTPStatusError:
-                raise
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
+            except (httpx.InvalidURL, httpx.UnsupportedProtocol):
+                run.abort("Invalid Vertex endpoint. Check project, model and location.")
+            except (httpx.TransportError, httpx.DecodingError) as exc:
                 last_err = f"http_exc:{type(exc).__name__}"
+                elapsed = round((time.perf_counter() - started) * 1000, 2)
+                entry = http_attempt(None, None, elapsed, type(exc).__name__)
+                attempts.append(entry)
+                run.record(entry)
                 resp = None
                 if attempt < opts.http_retries:
-                    time.sleep(2.0 * attempt)
+                    run.backoff(2.0 * attempt)
                     continue
                 break
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     draft_alnum = sum(len(normalize_alnum(s.local_text)) for s in ch_segs)
 
-    if resp is None:
-        return {
-            "cache_key": cache_key,
-            "duration_ms": duration_ms,
-            "elapsed_ms": elapsed_ms,
-            "block_reason": None,
-            "finish_reason": "HTTP_ERROR",
-            "parse_error": last_err or "http_unknown_error",
-            "prompt_tokens": 0,
-            "audio_tokens": 0,
-            "text_tokens": 0,
-            "output_tokens": 0,
-            "thoughts_tokens": 0,
-            "n_segs": len(ch_segs),
-            "draft_alnum_len": draft_alnum,
-            "out_alnum_len": 0,
-            "segments": None,
-        }
-
-    env = resp.json()
-    usage = env.get("usageMetadata") or {}
-    audio_tok, text_tok = _extract_modality_tokens(usage)
-    p_tok = int(usage.get("promptTokenCount") or 0)
-    o_tok = int(usage.get("candidatesTokenCount") or 0)
-    thk_tok = int(usage.get("thoughtsTokenCount") or 0)
-
-    pf = env.get("promptFeedback") or {}
-    block_reason = pf.get("blockReason")
-
-    cands = env.get("candidates") or []
-    cand0 = cands[0] if cands else {}
-    finish_reason = cand0.get("finishReason")
-    raw_text = "".join(
-        str(p["text"])
-        for p in ((cand0.get("content") or {}).get("parts") or [])
-        if isinstance(p, dict) and "text" in p
-    )
-
-    parsed_segs = None
-    parse_error = None
-    if not block_reason:
-        try:
-            obj = json.loads(raw_text)
-            if isinstance(obj, dict) and isinstance(obj.get("segments"), list):
-                parsed_segs = obj["segments"]
-            else:
-                parse_error = "missing_segments_array"
-        except Exception as exc:
-            parse_error = f"json_error:{type(exc).__name__}"
-
-    out_alnum = (
-        sum(len(normalize_alnum(str(s.get("text", "")))) for s in parsed_segs if isinstance(s, dict))
-        if parsed_segs
-        else 0
-    )
-
     rec = {
-        "cache_key": cache_key,
-        "duration_ms": duration_ms,
-        "elapsed_ms": elapsed_ms,
-        "block_reason": block_reason,
-        "finish_reason": finish_reason,
-        "parse_error": parse_error,
-        "prompt_tokens": p_tok,
-        "audio_tokens": audio_tok,
-        "text_tokens": text_tok,
-        "output_tokens": o_tok,
-        "thoughts_tokens": thk_tok,
-        "n_segs": len(ch_segs),
-        "draft_alnum_len": draft_alnum,
-        "out_alnum_len": out_alnum,
-        "segments": parsed_segs,
+        "cache_key": cache_key, "duration_ms": duration_ms, "elapsed_ms": elapsed_ms,
+        "finish_reason": "HTTP_ERROR", "parse_error": last_err, "block_reason": None,
+        "prompt_tokens": 0, "audio_tokens": 0, "text_tokens": 0, "output_tokens": 0, "thoughts_tokens": 0,
+        "n_segs": len(ch_segs), "draft_alnum_len": draft_alnum, "out_alnum_len": 0, "segments": None,
+        "http_attempts": attempts,
     }
-    if cpath and not block_reason and not parse_error and finish_reason == "STOP":
-        cpath.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cpath.with_suffix(".tmp")
-        tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(cpath)
+    for field in TOKEN_FIELDS:
+        counts = [a[field] for a in attempts if a[field] is not None]
+        rec[field] = sum(counts) if counts else None
+    if resp is not None:
+        _decode_vertex_response(env, rec)
+        if invalid_json:
+            rec["parse_error"] = "response_json:invalid_json"
+    if cpath and _check_response(ch_segs, rec)[0]:
+        fields = ("segments", "finish_reason", "draft_alnum_len", "out_alnum_len")
+        cached = {field: rec[field] for field in fields}
+        cached["original_request"] = {"elapsed_ms": elapsed_ms, "http_attempts": attempts}
+        write_entry(cpath, cached)
     return rec
 
 
@@ -581,18 +713,25 @@ def process_chunk_with_recovery(
     ci: int,
     ch_segs: list[SegmentSlot],
     wav_path: Path,
-    s_ms: int,
-    e_ms: int,
+    s_ms: float,
+    e_ms: float,
     ctx_before: str,
     ctx_after: str,
     cache_dir: Path | None,
     opts: EngineOptions,
     call_fn: Callable[..., dict[str, Any]] = call_gemini_chunk,
+    run: _VertexRun | None = None,
 ) -> dict[str, Any]:
     """Run primary 90s call; on rejection, run parallel 45s half-split (+ optional 1x retry
     if a half hits stochastic `prompt_blocked:SAFETY`), then fall back failed halves to draft.
     """
+    run = run or _VertexRun()
+    run.check()
+    if call_fn is call_gemini_chunk:
+        call_fn = partial(call_fn, run=run)
     draft_texts = [s.local_text for s in ch_segs]
+    if (e_ms - s_ms) * 16 > _max_frames(opts.max_chunk_sec):
+        raise ValueError("Planned WAV exceeds max_chunk_sec")
     wb = slice_wav_bytes(wav_path, s_ms, e_ms)
     primary_rec = call_fn(
         cfg,
@@ -608,7 +747,7 @@ def process_chunk_with_recovery(
         opts=opts,
         max_output_tokens=opts.max_output_tokens,
     )
-    ok, reason, out_texts = validate_and_guard_segments_v3(draft_texts, primary_rec)
+    reason, out_texts, fallback_reasons = _resolve_response(ch_segs, primary_rec)
 
     all_recs = [primary_rec]
     retry_used = False
@@ -616,30 +755,34 @@ def process_chunk_with_recovery(
     retry_failed_halves = 0
     retry_reasons: list[str] = []
 
-    if ok and out_texts is not None:
+    if out_texts is not None:
         final_texts = out_texts
         final_status = "primary_ok"
+        if reason == "empty_speech":
+            final_status = "fallback_draft" if all(fallback_reasons) else "primary_partial_ok"
     elif len(ch_segs) >= 2:
         retry_used = True
-        mid = len(ch_segs) // 2
+        # Score legal draft boundaries by audio time, including overlapping word timestamps.
+        latest_end = ch_segs[0].end_ms
+        distances = []
+        for idx in range(1, len(ch_segs)):
+            latest_end = max(latest_end, ch_segs[idx - 1].end_ms)
+            distances.append(abs(latest_end + ch_segs[idx].start_ms - (s_ms + e_ms)))
+        mid = 1 + distances.index(min(distances))
         left_segs = ch_segs[:mid]
         right_segs = ch_segs[mid:]
-        split_ms = (left_segs[-1].end_ms + right_segs[0].start_ms) // 2
-        split_ms = max(s_ms + 500, min(e_ms - 500, split_ms))
+        left, right = _clip_windows([left_segs, right_segs], s_ms, e_ms, opts)
 
         halves = [
-            (0, left_segs, s_ms, split_ms, ctx_before, right_segs[0].local_text),
-            (1, right_segs, split_ms, e_ms, left_segs[-1].local_text, ctx_after),
+            (0, left_segs, *left, ctx_before, right_segs[0].local_text),
+            (1, right_segs, *right, left_segs[-1].local_text, ctx_after),
         ]
 
         def _run_half(h_tuple):
+            run.check()
             hi, h_segs, hs_ms, he_ms, h_cb, h_ca = h_tuple
             h_wb = slice_wav_bytes(wav_path, hs_ms, he_ms)
-            h_drafts = [s.local_text for s in h_segs]
             h_recs = []
-            h_ok = False
-            h_reason = ""
-            h_out = None
             attempts = 1 + max(0, opts.safety_half_retries)
             for try_idx in range(attempts):
                 h_rec = call_fn(
@@ -658,28 +801,30 @@ def process_chunk_with_recovery(
                     bypass_cache=(try_idx > 0),
                 )
                 h_recs.append(h_rec)
-                h_ok, h_reason, h_out = validate_and_guard_segments_v3(h_drafts, h_rec)
-                if h_ok or not h_reason.startswith("prompt_blocked:"):
+                h_reason, h_out, h_fallbacks = _resolve_response(h_segs, h_rec)
+                if not h_reason.startswith("prompt_blocked:"):
                     break
-            return hi, h_segs, h_recs, h_ok, h_reason, h_out
+            return hi, h_segs, h_recs, h_reason, h_out, h_fallbacks
 
         with ThreadPoolExecutor(max_workers=2) as hpool:
             half_results = list(hpool.map(_run_half, halves))
 
         final_texts = []
-        for hi, h_segs, h_recs, h_ok, h_reason, h_out in half_results:
+        fallback_reasons = []
+        for hi, h_segs, h_recs, h_reason, h_out, h_fallbacks in half_results:
             all_recs.extend(h_recs)
-            if h_ok and h_out is not None:
-                final_texts.extend(h_out)
-                retry_recovered_halves += 1
-            else:
-                final_texts.extend([s.local_text for s in h_segs])
+            final_texts.extend(h_out if h_out is not None else [s.local_text for s in h_segs])
+            fallback_reasons.extend(h_fallbacks)
+            if all(h_fallbacks):
                 retry_failed_halves += 1
+            else:
+                retry_recovered_halves += 1
+            if any(h_fallbacks):
                 retry_reasons.append(f"h{hi}:{h_reason}")
 
         final_status = (
             "retry_full_ok"
-            if retry_failed_halves == 0
+            if not any(fallback_reasons)
             else ("retry_partial_ok" if retry_recovered_halves > 0 else "retry_fallback_draft")
         )
     else:
@@ -692,7 +837,7 @@ def process_chunk_with_recovery(
         "clip_end_ms": e_ms,
         "dur_ms": e_ms - s_ms,
         "n_segs": len(ch_segs),
-        "primary_ok": ok,
+        "primary_ok": reason == "ok",
         "primary_reason": reason,
         "retry_used": retry_used,
         "retry_recovered_halves": retry_recovered_halves,
@@ -701,6 +846,7 @@ def process_chunk_with_recovery(
         "final_status": final_status,
         "draft_texts": draft_texts,
         "final_texts": final_texts,
+        "fallback_reasons": fallback_reasons,
         "recs": all_recs,
     }
 
@@ -709,6 +855,43 @@ def _pct(sorted_vals: list[float], q: float) -> float:
     if not sorted_vals:
         return 0.0
     return round(sorted_vals[min(len(sorted_vals) - 1, int(len(sorted_vals) * q))], 2)
+
+
+def _realign_empty_neighbors(segs, texts, reasons, max_gap_ms):
+    """Remove a moved phrase only if the adjacent draft independently confirms the remainder."""
+    notes = [None] * len(segs)
+
+    def words(text):
+        return [word.rstrip(".,!?。！？").casefold() for word in text.split()]
+
+    for i, reason in enumerate(reasons):
+        if reason != "empty_speech":
+            continue
+        moved = words(segs[i].local_text)
+        if not any(moved):
+            continue
+        for j in (i - 1, i + 1):
+            if not 0 <= j < len(segs) or reasons[j] is not None:
+                continue
+            if segs[max(i, j)].start_ms - segs[min(i, j)].end_ms > max_gap_ms:
+                continue
+            original = words(segs[j].local_text)
+            current = words(texts[j])
+            n = len(moved)
+            edge = slice(-n, None) if j < i else slice(0, n)
+            if current[edge] != moved or original[edge] == moved:
+                continue
+            rest = slice(None, -n) if j < i else slice(n, None)
+            if original and current[rest] == original:
+                # Keep the provider's spelling, punctuation and internal whitespace.
+                tokens = list(re.finditer(r"\S+", texts[j]))
+                texts[j] = (texts[j][:tokens[-n].start()].rstrip() if j < i
+                            else texts[j][tokens[n - 1].end():].lstrip())
+                if notes[j] is None:
+                    notes[j] = "boundary_realigned"
+            else:
+                notes[j] = "boundary_review"
+    return notes
 
 
 def run_long90_pipeline(
@@ -728,27 +911,29 @@ def run_long90_pipeline(
     dur_ms = wav_duration_ms(wav_path)
     dur_min = round(dur_ms / 60000.0, 2)
     segs = (
-        insert_gap_slots(base_segs, dur_ms, min_gap_ms=opts.min_gap_ms, max_slot_ms=opts.max_gap_slot_ms)
+        insert_gap_slots(base_segs, round(dur_ms), min_gap_ms=opts.min_gap_ms,
+                         max_slot_ms=max(1, min(opts.max_gap_slot_ms, _max_frames(opts.max_chunk_sec) // 16)))
         if opts.enable_gap_slots
         else list(base_segs)
     )
-    chunks = group_segments_into_chunks(segs, target_sec=opts.target_chunk_sec, max_sec=opts.max_chunk_sec)
+    chunks = group_segments_into_chunks(segs, target_sec=opts.target_chunk_sec, max_sec=opts.max_chunk_sec,
+                                       gap_ms=opts.min_gap_ms, audio_end_ms=dur_ms)
+    windows = _clip_windows(chunks, 0, dur_ms, opts)
     n_gaps = sum(1 for s in segs if s.is_gap)
 
-    clova_units = max(1, (dur_ms + CLOVA_UNIT_MS - 1) // CLOVA_UNIT_MS)
+    clova_units = max(1, math.ceil(dur_ms / CLOVA_UNIT_MS))
     clova_ref_krw = round(clova_units * DEFAULT_CLOVA_KRW_PER_15S, 1)
-    est_krw_2026 = round(dur_min * 4.0, 1)
+    planned_clip_ms = sum(end - start for start, end in windows)
+    est_krw_2026 = round(planned_clip_ms / 60000 * 4.0, 1)
 
     plan_chunks = []
-    for ci, ch in enumerate(chunks):
-        s_ms = 0 if ci == 0 else (chunks[ci - 1][-1].end_ms + ch[0].start_ms) // 2
-        e_ms = dur_ms if ci == len(chunks) - 1 else (ch[-1].end_ms + chunks[ci + 1][0].start_ms) // 2
+    for ci, (ch, (s_ms, e_ms)) in enumerate(zip(chunks, windows, strict=True)):
         plan_chunks.append(
             {
                 "chunk": ci,
-                "clip_start_s": round(s_ms / 1000.0, 2),
-                "clip_end_s": round(e_ms / 1000.0, 2),
-                "dur_s": round((e_ms - s_ms) / 1000.0, 2),
+                "clip_start_s": s_ms / 1000,
+                "clip_end_s": e_ms / 1000,
+                "dur_s": (e_ms - s_ms) / 1000,
                 "n_segs": len(ch),
                 "n_gaps": sum(1 for s in ch if s.is_gap),
                 "draft_chars": sum(len(normalize_alnum(s.local_text)) for s in ch),
@@ -766,6 +951,7 @@ def run_long90_pipeline(
             "n_total_segs": len(segs),
             "primary_chunks": len(chunks),
             "est_krw_2026": est_krw_2026,
+            "planned_primary_audio_s": planned_clip_ms / 1000,
             "est_krw_2027_ref": round(est_krw_2026 * 2.0, 1),
             "clova_full_ref_krw": clova_ref_krw,
             "chunks": plan_chunks,
@@ -776,9 +962,6 @@ def run_long90_pipeline(
 
     silence_http_logs()
     hf = headers_factory or AdcHeaderFactory()
-    if headers_factory is None:
-        # Warm up ADC once on main thread before fan-out
-        _ = hf(cfg.endpoint, cfg.project_id)
 
     log(
         f"[long90] start: dur={dur_min}min | segs={len(segs)} (gaps={n_gaps}) | "
@@ -787,11 +970,12 @@ def run_long90_pipeline(
 
     t0 = time.perf_counter()
     results_by_ci: dict[int, dict[str, Any]] = {}
+    run = _VertexRun()
     with ThreadPoolExecutor(max_workers=max(1, opts.workers)) as pool:
         futs = {}
-        for ci, ch in enumerate(chunks):
-            s_ms = 0 if ci == 0 else (chunks[ci - 1][-1].end_ms + ch[0].start_ms) // 2
-            e_ms = dur_ms if ci == len(chunks) - 1 else (ch[-1].end_ms + chunks[ci + 1][0].start_ms) // 2
+        for ci, (ch, (s_ms, e_ms)) in enumerate(zip(chunks, windows, strict=True)):
+            if run.stopped.is_set():
+                break
             cb = chunks[ci - 1][-1].local_text if ci > 0 else ""
             ca = chunks[ci + 1][0].local_text if ci + 1 < len(chunks) else ""
             fut = pool.submit(
@@ -809,31 +993,58 @@ def run_long90_pipeline(
                 cache_dir=cache_dir,
                 opts=opts,
                 call_fn=call_fn,
+                run=run,
             )
             futs[fut] = ci
         for fut in as_completed(futs):
             ci = futs[fut]
-            res = fut.result()
+            try:
+                res = fut.result()
+            except VertexJobError as exc:
+                pool.shutdown(wait=True, cancel_futures=True)
+                exc.report = {"summary": {
+                    **cost_summary(run.attempts, opts, clova_ref_krw, dur_ms),
+                    "verification_status": "aborted", "cache_hits": run.cache_hits,
+                    "wall_s": round(time.perf_counter() - t0, 2),
+                }, "http_attempts": run.attempts}
+                raise
             results_by_ci[ci] = res
-            p_lat = round(res["recs"][0]["elapsed_ms"] / 1000.0, 2)
+            primary = res["recs"][0]
+            timing = "cache hit" if primary.get("cache_hit") else f"lat={primary['elapsed_ms'] / 1000:.2f}s"
             log(
                 f"  c{ci:02d}/{len(chunks)-1:02d} ({res['dur_ms']/1000:5.1f}s, {res['n_segs']}s) "
-                f"status={res['final_status']} reason={res['primary_reason']} lat={p_lat}s"
+                f"status={res['final_status']} reason={res['primary_reason']} {timing}"
             )
     wall_s = round(time.perf_counter() - t0, 1)
 
     aligned_segments: list[dict[str, Any]] = []
     chunk_summaries: list[dict[str, Any]] = []
     all_recs: list[dict[str, Any]] = []
+    all_attempts = []
     intra_dups = 0
     chunk_dups = 0
     prev_last = ""
 
     seg_id = 0
+    texts = [t for i in range(len(chunks)) for t in results_by_ci[i]["final_texts"]]
+    reasons = [v for i in range(len(chunks)) for v in results_by_ci[i]["fallback_reasons"]]
+    boundary_notes = _realign_empty_neighbors(segs, texts, reasons, opts.min_gap_ms)
     for ci, ch in enumerate(chunks):
         r = results_by_ci[ci]
-        all_recs.extend(r["recs"])
-        ft = r["final_texts"]
+        fresh_recs = [rec for rec in r["recs"] if not rec.get("cache_hit")]
+        all_recs.extend(fresh_recs)
+        attempts = []
+        for rec in fresh_recs:
+            if "http_attempts" in rec:
+                attempts.extend(rec["http_attempts"])
+            else:
+                # An injected single-call adapter reports one attempt using the original record contract.
+                entry = {field: rec.get(field) for field in TOKEN_FIELDS}
+                complete = all(entry[k] is not None for k in ("prompt_tokens", "output_tokens", "thoughts_tokens"))
+                attempts.append(dict(entry, elapsed_ms=rec.get("elapsed_ms"), http_status=None,
+                                     usage_issue=None if complete else "missing_usage_metadata"))
+        all_attempts.extend(attempts)
+        ft = texts[seg_id:seg_id + len(ch)]
         if ci > 0 and prev_last and ft and boundary_overlap_words(prev_last, ft[0]) >= 2:
             chunk_dups += 1
         for i in range(len(ft) - 1):
@@ -847,24 +1058,31 @@ def run_long90_pipeline(
         chunk_summaries.append(
             {
                 "chunk": ci,
-                "clip_start_s": round(r["clip_start_ms"] / 1000.0, 2),
-                "clip_end_s": round(r["clip_end_ms"] / 1000.0, 2),
-                "dur_s": round(r["dur_ms"] / 1000.0, 2),
+                "clip_start_s": r["clip_start_ms"] / 1000,
+                "clip_end_s": r["clip_end_ms"] / 1000,
+                "dur_s": r["dur_ms"] / 1000,
                 "n_segs": r["n_segs"],
                 "primary_ok": r["primary_ok"],
                 "primary_reason": r["primary_reason"],
                 "final_status": r["final_status"],
                 "retry_used": r["retry_used"],
                 "retry_reasons": r["retry_reasons"],
-                "calls": len(r["recs"]),
+                "calls": len(attempts),
+                "http_attempts": attempts,
+                "cached_original_requests": [rec.get("original_request") for rec in r["recs"] if rec.get("cache_hit")],
+                "cache_hits": len(r["recs"]) - len(fresh_recs),
+                "empty_speech_restored": r["fallback_reasons"].count("empty_speech"),
                 "draft_chars": d_alnum,
                 "out_chars": o_alnum,
                 "len_ratio": round(o_alnum / max(1, d_alnum), 3),
-                "primary_lat_s": round(r["recs"][0]["elapsed_ms"] / 1000.0, 2),
-                "thk_tokens": sum(int(x.get("thoughts_tokens") or 0) for x in r["recs"]),
+                "primary_lat_s": (None if r["recs"][0].get("cache_hit")
+                                  else round(r["recs"][0]["elapsed_ms"] / 1000.0, 2)),
+                "thk_tokens": sum(int(x.get("thoughts_tokens") or 0) for x in fresh_recs),
             }
         )
-        for seg_obj, out_txt in zip(ch, ft):
+        for seg_obj, out_txt in zip(ch, ft, strict=True):
+            fallback = reasons[seg_id]
+            boundary_note = boundary_notes[seg_id]
             seg_id += 1
             aligned_segments.append(
                 {
@@ -875,17 +1093,14 @@ def run_long90_pipeline(
                     "is_gap": seg_obj.is_gap,
                     "local_text": seg_obj.local_text,
                     "long90_text": out_txt,
+                    "source": "whisper" if fallback else "gemini",
+                    "fallback_reason": fallback,
+                    "boundary_note": boundary_note,
                     "delta_chars": len(normalize_alnum(out_txt)) - len(normalize_alnum(seg_obj.local_text)),
                 }
             )
 
-    ptok = sum(int(x.get("prompt_tokens") or 0) for x in all_recs)
-    atok = sum(int(x.get("audio_tokens") or 0) for x in all_recs)
-    ttok = sum(int(x.get("text_tokens") or 0) for x in all_recs)
-    otok = sum(int(x.get("output_tokens") or 0) for x in all_recs)
-    thk = sum(int(x.get("thoughts_tokens") or 0) for x in all_recs)
-    krw_2026 = round(calc_krw_2026(ptok, otok, thk, opts), 1)
-    lats = sorted(c["primary_lat_s"] for c in chunk_summaries)
+    lats = sorted(c["primary_lat_s"] for c in chunk_summaries if c["primary_lat_s"] is not None)
 
     summary = {
         "dry_run": False,
@@ -897,31 +1112,30 @@ def run_long90_pipeline(
         "n_base_segs": len(base_segs),
         "n_gap_slots": n_gaps,
         "n_total_segs": len(aligned_segments),
+        "verification_status": ("success" if not any(reasons) else "failed" if all(reasons) else "partial_success"),
         "primary_chunks": len(chunks),
-        "total_api_calls": len(all_recs),
+        **cost_summary(all_attempts, opts, clova_ref_krw, dur_ms),
+        "cache_hits": sum(c["cache_hits"] for c in chunk_summaries),
+        "empty_speech_restored": reasons.count("empty_speech"),
         "primary_rejected": sum(1 for c in chunk_summaries if not c["primary_ok"]),
         "safety_blocks": sum(1 for x in all_recs if x.get("block_reason") == "SAFETY"),
         "half_split_retries": sum(1 for c in chunk_summaries if c["retry_used"]),
         "retry_recovered_halves": sum(results_by_ci[i]["retry_recovered_halves"] for i in range(len(chunks))),
         "retry_failed_halves": sum(results_by_ci[i]["retry_failed_halves"] for i in range(len(chunks))),
-        "http_errors": sum(1 for x in all_recs if x.get("finish_reason") == "HTTP_ERROR"),
+        "http_errors": sum(1 for a in all_attempts if
+                           (a["http_status"] is not None and not 200 <= a["http_status"] < 300)
+                           or (a["http_status"] is None and a["usage_issue"] not in (None, "missing_usage_metadata"))),
         "thk_leaks": sum(1 for x in all_recs if int(x.get("thoughts_tokens") or 0) > 0),
         "intra_seg_dups_ge2w": intra_dups,
         "chunk_dups_ge2w": chunk_dups,
         "local_chars_norm": sum(len(normalize_alnum(s["local_text"])) for s in aligned_segments),
         "long90_chars_norm": sum(len(normalize_alnum(s["long90_text"])) for s in aligned_segments),
-        "tokens_prompt_audio_text_out_thk": [ptok, atok, ttok, otok, thk],
-        "krw_2026": krw_2026,
-        "krw_per_min_2026": round(krw_2026 / max(0.01, dur_min), 2),
-        "krw_2027_ref": round(krw_2026 * 2.0, 1),
-        "clova_full_ref_krw": clova_ref_krw,
-        "cost_ratio_vs_clova_2026_pct": round(krw_2026 / max(1.0, clova_ref_krw) * 100.0, 1),
         "lat_p50_p90_p95_max_s": [
-            round(statistics.median(lats), 2) if lats else 0.0,
+            round(statistics.median(lats), 2),
             _pct(lats, 0.90),
             _pct(lats, 0.95),
-            round(max(lats), 2) if lats else 0.0,
-        ],
+            round(max(lats), 2),
+        ] if lats else None,
         "chunks_lat_gt_20s": sum(1 for x in lats if x > 20.0),
         "wall_s": wall_s,
     }

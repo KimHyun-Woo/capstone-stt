@@ -26,9 +26,11 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from long90_cache import file_digest, file_stamp, fingerprint, read_entry, staged_path, write_entry, write_json
 from long90_engine import (
     EngineOptions,
     VertexConfig,
+    VertexJobError,
     load_segments_from_whisper_json,
     run_long90_pipeline,
 )
@@ -47,7 +49,12 @@ def is_16k_mono_pcm16_wav(path: Path) -> bool:
         return False
     try:
         with wave.open(str(path), "rb") as wf:
-            return (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) == (16000, 1, 2)
+            if (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) != (16000, 1, 2):
+                return False
+            if wf.getnframes():
+                wf.setpos(wf.getnframes() - 1)
+                return len(wf.readframes(1)) == 2
+            return True
     except Exception:
         return False
 
@@ -79,17 +86,28 @@ def resolve_ffmpeg(repo_root: Path, local_cfg: dict, cli_ffmpeg: str | None, cli
 def ensure_16k_wav(audio_path: Path, out_dir: Path, ffmpeg_exe: str | None) -> Path:
     if is_16k_mono_pcm16_wav(audio_path):
         return audio_path
-    dst = out_dir / "input_16k.wav"
-    if dst.is_file() and is_16k_mono_pcm16_wav(dst):
-        return dst
     if not ffmpeg_exe:
         raise RuntimeError(
             "ffmpeg not found. Pass --ffmpeg <path> or --ffmpeg-dir <dir>, or supply a 16kHz mono 16-bit WAV."
         )
-    cmd = [ffmpeg_exe, "-y", "-i", str(audio_path), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(dst)]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 or not dst.is_file():
-        raise RuntimeError(f"ffmpeg conversion failed (exit={proc.returncode}): {proc.stderr[-300:]}")
+    original = file_stamp(audio_path)
+    ffmpeg_exe = shutil.which(ffmpeg_exe) or ffmpeg_exe
+    flags = ["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"]
+    key = fingerprint(["wav-v1", file_digest(audio_path), audio_path.suffix.lower(),
+                       file_digest(Path(ffmpeg_exe)), flags])
+    dst = out_dir / "cache_wav" / f"{key}.wav"
+    if is_16k_mono_pcm16_wav(dst):
+        if file_stamp(audio_path) != original:
+            raise RuntimeError("Source audio changed during cache lookup. Run again with a stable file.")
+        return dst
+    with staged_path(dst) as temp:
+        cmd = [ffmpeg_exe, "-y", "-i", str(audio_path), *flags, str(temp)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        if proc.returncode != 0 or not is_16k_mono_pcm16_wav(temp):
+            raise RuntimeError(f"ffmpeg conversion failed (exit={proc.returncode}): {proc.stderr[-300:]}")
+        if file_stamp(audio_path) != original:
+            raise RuntimeError("Source audio changed during conversion. Run again with a stable file.")
+        temp.replace(dst)
     return dst
 
 
@@ -138,7 +156,44 @@ def resolve_whisper_runtime(
     env["HF_HUB_OFFLINE"] = "1"
     env["TRANSFORMERS_OFFLINE"] = "1"
     env["HF_HUB_DISABLE_TELEMETRY"] = "1"
-    return py_exe, env
+    return py_exe.absolute(), env
+
+
+def whisper_cache_key(engine_dir: Path, wav: Path, python: Path, env: dict, profile: dict) -> str:
+    # Query the actual inference interpreter without importing torch or loading a model.
+    probe = (
+        "import sys, json, importlib.metadata as m\n"
+        "names = ['torch', 'transformers', 'tokenizers', 'safetensors', 'numpy', 'scipy', 'soundfile']\n"
+        "versions = {}\n"
+        "for name in names:\n"
+        "    try: versions[name] = m.version(name)\n"
+        "    except m.PackageNotFoundError: pass\n"
+        "print(json.dumps([sys.version, versions], sort_keys=True))"
+    )
+    runtime = subprocess.run([str(python), "-c", probe], cwd=engine_dir, env=env,
+                             check=True, capture_output=True, text=True).stdout.strip()
+    root = engine_dir / (env.get("STTP_ASSET_ROOT") or "models")
+    sources = sorted((engine_dir / "transcription_pipeline").rglob("*.py"))
+    manifest = engine_dir / "assets-manifest.json"
+    if manifest.is_file():
+        sources.append(manifest)
+    # Hash each model file once per local stage, streaming even the large weight shards.
+    assets = [root / "pyannote-segmentation-3.0" / "model.pt"]
+    assets.extend(sorted((root / "whisper-large-v3-turbo").glob("*")))
+    tool_dirs = env.get("STTP_FFMPEG_DIR") or env.get("PATH")
+    audio_tools = {}
+    for name in ("ffmpeg", "ffprobe"):
+        path = shutil.which(name, path=tool_dirs)
+        if path:
+            audio_tools[name] = [path, file_stamp(Path(path))]
+    effective_env = {k: env.get(k) for k in ("PYTHONPATH", "CUDA_VISIBLE_DEVICES", "NVIDIA_TF32_OVERRIDE")}
+    return fingerprint({
+        "version": "whisper-v1", "audio": file_digest(wav), "python": str(python), "runtime": runtime,
+        "sources": [(str(p.relative_to(engine_dir)), file_digest(p)) for p in sources],
+        "asset_root": str(root.resolve()),
+        "assets": [(str(p.relative_to(root)), file_digest(p)) for p in assets if p.is_file()],
+        "profile": profile, "env": effective_env, "audio_tools": audio_tools,
+    })
 
 
 def run_local_whisper_v2(
@@ -151,34 +206,36 @@ def run_local_whisper_v2(
     cli_asset_root: str | None,
     cli_ffmpeg_dir: str | None,
 ) -> dict:
-    if out_json.is_file():
-        print(f"[whisper] reusing cached local draft: {out_json.name}", flush=True)
-        return json.loads(out_json.read_text(encoding="utf-8"))
-
     py_exe, env = resolve_whisper_runtime(repo_root, local_cfg, cli_python, cli_asset_root, cli_ffmpeg_dir)
-    tmp_out = out_json.with_suffix(".json.tmp")
-    if tmp_out.exists():
-        tmp_out.unlink()
-    cmd = [
-        str(py_exe),
-        "-X",
-        "utf8",
-        "-m",
-        "transcription_pipeline.cli",
-        "--audio-path",
-        str(wav_16k),
-        "--output-path",
-        str(tmp_out),
-    ]
+    engine_dir = repo_root / "speech2text-v2"
+    original = file_stamp(wav_16k)
+    key = whisper_cache_key(engine_dir, wav_16k, py_exe, env, local_cfg)
+    cache = out_json.parent / "cache_whisper" / f"{key}.json"
+    doc = read_entry(cache)
+    if doc is not None and isinstance(doc.get("segments"), list):
+        if file_stamp(wav_16k) != original:
+            raise RuntimeError("WAV changed during cache lookup. Run again with a stable file.")
+        write_json(out_json, doc)
+        print(f"[whisper] reusing cached local draft: {out_json.name}", flush=True)
+        return doc
     print("[whisper] running local speech2text-v2 (28s+FB2)...", flush=True)
     t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=str(repo_root / "speech2text-v2"), env=env)
-    dt = round(time.monotonic() - t0, 1)
-    if proc.returncode != 0 or not tmp_out.is_file():
-        raise RuntimeError(f"speech2text-v2 failed (exit={proc.returncode}) after {dt}s.")
-    tmp_out.replace(out_json)
+    with staged_path(out_json) as temp:
+        cmd = [str(py_exe), "-X", "utf8", "-m", "transcription_pipeline.cli",
+               "--audio-path", str(wav_16k), "--output-path", str(temp)]
+        proc = subprocess.run(cmd, cwd=engine_dir, env=env)
+        dt = round(time.monotonic() - t0, 1)
+        if proc.returncode != 0 or not temp.is_file():
+            raise RuntimeError(f"speech2text-v2 failed (exit={proc.returncode}) after {dt}s.")
+        doc = json.loads(temp.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not isinstance(doc.get("segments"), list):
+            raise ValueError("speech2text-v2 produced an invalid segments document.")
+        if file_stamp(wav_16k) != original:
+            raise RuntimeError("WAV changed during transcription. Run again with a stable file.")
+        write_entry(cache, doc)
+        temp.replace(out_json)
     print(f"[whisper] done in {dt}s -> {out_json.name}", flush=True)
-    return json.loads(out_json.read_text(encoding="utf-8"))
+    return doc
 
 
 def resolve_vertex_config(repo_root: Path, args: argparse.Namespace) -> VertexConfig | None:
@@ -219,14 +276,26 @@ def write_outputs(out_dir: Path, result: dict) -> None:
     (out_dir / "long90_transcript.txt").write_text(final_txt + "\n", encoding="utf-8")
 
     # 4. Side-by-side LOCAL vs LONG90 comparison
+    if summary.get("unknown_usage_attempts", 0):
+        known = summary["reported_krw_2026"]
+        cost_line = f"전체 비용 미확인 · 사용량 미확인 {summary['unknown_usage_attempts']}회"
+        if known is not None:
+            cost_line += f" · 보고된 토큰 기준 {known}원"
+    else:
+        cost_line = (f"예상 비용 {summary['krw_2026']}원 · 전체 CLOVA 예상 {summary['clova_full_ref_krw']}원"
+                     f" · 예상 절감률 {summary['savings_vs_clova_pct']}% · 2027년 참고 {summary['krw_2027_ref']}원")
     lines = [
         f"=== LONG90 COMPARISON ({summary['dur_min']} min, {summary['n_total_segs']} segs, {summary['primary_chunks']} chunks) ===",
-        f"Cost (2026-12-03): {summary['krw_2026']} KRW ({summary['cost_ratio_vs_clova_2026_pct']}% of CLOVA {summary['clova_full_ref_krw']} KRW) | 2027 ref: {summary['krw_2027_ref']} KRW",
-        f"Latency p50/p90/p95/max: {summary['lat_p50_p90_p95_max_s']}s | wall: {summary['wall_s']}s | safety_blocks: {summary['safety_blocks']}",
+        cost_line,
+        f"이번 HTTP 시도 {summary['total_api_calls']}회 · 캐시 재사용 {summary.get('cache_hits', 0)}회",
+        f"Primary latency p50/p90/p95/max (s): {summary['lat_p50_p90_p95_max_s'] or 'N/A'} | wall: {summary['wall_s']}s | safety_blocks: {summary['safety_blocks']}",
         "",
     ]
     for s in segs:
         gap_tag = " [GAP]" if s["is_gap"] else ""
+        detail = " ".join(str(v) for v in (s.get("fallback_reason"), s.get("boundary_note")) if v)
+        if detail:
+            gap_tag += f" [{detail}]"
         lines.append(
             f"[seg #{s['segment_id']:03d} | c{s['chunk']:02d} | {s['start_ms']/1000:6.1f}-{s['end_ms']/1000:6.1f}s{gap_tag} | dLen={s['delta_chars']:+d}]"
         )
@@ -303,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
             cli_ffmpeg_dir=args.ffmpeg_dir,
         )
 
-    base_segs = load_segments_from_whisper_json(wdoc, max_seg_sec=15.0)
+    base_segs = load_segments_from_whisper_json(wdoc, max_seg_sec=min(15.0, args.max_chunk_sec))
     if not base_segs:
         print("ERROR: no speech segments found in Whisper JSON.", file=sys.stderr)
         return 1
@@ -319,15 +388,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     vcfg = resolve_vertex_config(repo_root, args)
 
-    res = run_long90_pipeline(
-        run_id=run_id,
-        wav_path=wav_16k,
-        base_segs=base_segs,
-        cfg=vcfg,
-        opts=opts,
-        cache_dir=out_dir / "cache_gemini",
-        dry_run=args.dry_run,
-    )
+    try:
+        res = run_long90_pipeline(
+            run_id=run_id,
+            wav_path=wav_16k,
+            base_segs=base_segs,
+            cfg=vcfg,
+            opts=opts,
+            cache_dir=out_dir / "cache_gemini",
+            dry_run=args.dry_run,
+        )
+    except VertexJobError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        if exc.report is not None:
+            write_json(out_dir / "long90_aborted_report.json", exc.report)
+            print("중단 전 요청 비용 기록: long90_aborted_report.json", file=sys.stderr)
+        return 1
 
     if args.dry_run:
         print(json.dumps(res, ensure_ascii=False, indent=2))

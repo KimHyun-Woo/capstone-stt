@@ -264,7 +264,60 @@ def test_full_pipeline_mock_and_cli_dry_run() -> None:
         assert plan["dry_run"] is True and plan["n_gap_slots"] == 1 and plan["primary_chunks"] >= 1, plan
 
 
+def test_selective_empty_speech_recovery() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        wav = Path(td) / "test.wav"
+        _write_silence_wav(wav, dur_sec=8)
+        drafts = ["아닙니다", "30", "한지민", "", "파이프 라인", "오늘 마무리합니다"]
+        slots = [SegmentSlot(i * 1000, (i + 1) * 1000, t, is_gap=(i == 3)) for i, t in enumerate(drafts)]
+
+        def run(outputs, *, segments=slots, retry=False, **options):
+            def respond(cfg, hf, *, cache_key, ch_segs, **kw):
+                if retry and "_h" not in cache_key:
+                    return _fake_rec([], finish_reason=None, block_reason="SAFETY")
+                return _fake_rec([outputs[s.start_ms // 1000] for s in ch_segs])
+            return run_long90_pipeline(run_id="test", wav_path=wav, base_segs=segments,
+                                       cfg=VertexConfig("test"), opts=EngineOptions(**options),
+                                       headers_factory=lambda *_: {}, call_fn=respond, log=lambda _: None)
+
+        outputs = ["", " \t", "", "", "파이프라인", drafts[-1]]
+        for retry in (False, True):
+            r = run(outputs, retry=retry)
+            rows = r["segments"]
+            assert [s["long90_text"] for s in rows] == drafts[:4] + outputs[4:]
+            assert [s["fallback_reason"] for s in rows] == ["empty_speech"] * 3 + [None] * 3
+            assert [s["source"] for s in rows] == ["whisper"] * 3 + ["gemini"] * 3
+            assert r["summary"]["empty_speech_restored"] == 3
+            assert r["summary"]["total_api_calls"] == (3 if retry else 1)
+            assert r["chunks"][0]["final_status"] == ("retry_partial_ok" if retry else "primary_partial_ok")
+
+        # An isolated long omission must not discard an independently valid short edit.
+        long_draft = "이 구간은 확인한 원문으로 보존해야 하는 긴 발화입니다. " * 4
+        pair = [SegmentSlot(0, 1000, long_draft), SegmentSlot(1000, 2000, "설멍")]
+        r = run(["", "설명"], segments=pair)
+        assert [s["long90_text"] for s in r["segments"]] == [long_draft, "설명"]
+        assert r["summary"]["total_api_calls"] == 1
+
+        # Restore a shifted phrase to its original timestamp exactly once, even across chunks.
+        pair = [SegmentSlot(0, 1000, "금액은"), SegmentSlot(1000, 2000, "30")]
+        for texts, expected, note in [
+            (["금액은 30", ""], "금액은", "boundary_realigned"),
+            (["금액은 300", ""], "금액은 300", None),
+            (["예상액은 30", ""], "예상액은 30", "boundary_review"),
+        ]:
+            rows = run(texts, segments=pair, max_chunk_sec=1)["segments"]
+            assert [s["long90_text"] for s in rows] == [expected, "30"]
+            assert rows[0]["boundary_note"] == note
+        pair = [SegmentSlot(0, 1000, "30"), SegmentSlot(1000, 2000, "금액은")]
+        rows = run(["", "30 금액은"], segments=pair)["segments"]
+        assert [s["long90_text"] for s in rows] == ["30", "금액은"]
+        repeated = [SegmentSlot(0, 1000, "다시 30"), SegmentSlot(1000, 2000, "30")]
+        rows = run(["다시 30", ""], segments=repeated)["segments"]
+        assert [s["long90_text"] for s in rows] == ["다시 30", "30"]
+
+
 if __name__ == "__main__":
+    test_selective_empty_speech_recovery()
     test_whisper_json_loaders()
     test_recovery_safety_and_dedup()
     test_full_pipeline_mock_and_cli_dry_run()
