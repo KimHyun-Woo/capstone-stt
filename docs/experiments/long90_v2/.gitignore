@@ -1,0 +1,10 @@
+# Local run outputs, caches, and private audio recordings (NEVER commit)
+runs/
+**/cache_gemini/
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.ogg
+__pycache__/
+*.pyc
