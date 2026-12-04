@@ -205,6 +205,169 @@ class VertexFailureTests(unittest.TestCase):
                 self.pipeline(post, opts=replace(self.opts, workers=2, http_retries=2))
         self.assertCountEqual(calls, [["one", "two"], ["three"]])
 
+    def test_read_timeout_triggers_immediate_half_split_while_503_still_retries(self):
+        # 1) Primary ReadTimeout on splittable 2-seg chunk skips duplicate 90s retry -> immediate 45s half-split.
+        seen_timeout = []
+
+        def timeout_primary(url, **kwargs):
+            drafts = self.drafts(kwargs)
+            seen_timeout.append(drafts)
+            if len(drafts) == 2:
+                raise httpx.ReadTimeout("slow primary")
+            return httpx.Response(200, json={
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                    {"text": json.dumps({"segments": [{"id": 0, "text": drafts[0] + " ok"}]})}]}}],
+                "usageMetadata": {"promptTokenCount": 500, "candidatesTokenCount": 20, "totalTokenCount": 520},
+            })
+
+        res = self.pipeline(
+            timeout_primary,
+            slots=self.slots[:2],
+            opts=replace(self.opts, http_retries=2, timeout_half_split=True, hedge_after_sec=0.0),
+        )
+        self.assertEqual(sum(1 for d in seen_timeout if len(d) == 2), 1)
+        self.assertEqual(res["summary"]["total_api_calls"], 3)
+        self.assertEqual(res["summary"]["unknown_usage_attempts"], 1)
+        self.assertIsNone(res["summary"]["krw_2026"])
+        self.assertEqual(res["chunks"][0]["final_status"], "retry_full_ok")
+        self.assertEqual([s["long90_text"] for s in res["segments"]], ["one ok", "two ok"])
+
+        # 2) HTTP 503 on the same 2-seg chunk still retries primary once without unnecessary half-split.
+        seen_503 = []
+
+        def flaky_503(url, **kwargs):
+            drafts = self.drafts(kwargs)
+            seen_503.append(drafts)
+            if len(seen_503) == 1:
+                return httpx.Response(503)
+            return self.candidate(json.dumps({"segments": [
+                {"id": i, "text": t + " ok"} for i, t in enumerate(drafts)]}))
+
+        res_503 = self.pipeline(
+            flaky_503,
+            slots=self.slots[:2],
+            opts=replace(self.opts, http_retries=2, timeout_half_split=True, hedge_after_sec=0.0),
+        )
+        self.assertEqual(len(seen_503), 2)
+        self.assertFalse(res_503["chunks"][0]["retry_used"])
+        self.assertEqual(res_503["chunks"][0]["final_status"], "primary_ok")
+
+        # 3) Unsplittable 1-seg chunk still retries on ReadTimeout.
+        seen_single = []
+
+        def flaky_single_timeout(url, **kwargs):
+            seen_single.append(self.drafts(kwargs))
+            if len(seen_single) == 1:
+                raise httpx.ReadTimeout("single slow")
+            return self.candidate('{"segments":[{"id":0,"text":"one ok"}]}')
+
+        res_single = self.pipeline(
+            flaky_single_timeout,
+            slots=self.slots[:1],
+            opts=replace(self.opts, http_retries=2, timeout_half_split=True, hedge_after_sec=0.0),
+        )
+        self.assertEqual(len(seen_single), 2)
+        self.assertEqual(res_single["segments"][0]["long90_text"], "one ok")
+
+    def test_straggler_hedge_wins_and_records_unconfirmed_loser(self):
+        release_primary = threading.Event()
+        call_num = 0
+        lock = threading.Lock()
+
+        def slow_primary_fast_hedge(url, **kwargs):
+            nonlocal call_num
+            with lock:
+                call_num += 1
+                idx = call_num
+            if idx == 1:
+                release_primary.wait(5.0)
+                return self.candidate('{"segments":[{"id":0,"text":"late primary"}]}')
+            return httpx.Response(200, json={
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                    {"text": '{"segments":[{"id":0,"text":"hedge win"}]}'}]}}],
+                "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 50, "totalTokenCount": 1050},
+            })
+
+        try:
+            res = self.pipeline(
+                slow_primary_fast_hedge,
+                slots=self.slots[:1],
+                opts=replace(
+                    self.opts,
+                    workers=1,
+                    http_retries=1,
+                    timeout_sec=5.0,
+                    hedge_after_sec=0.05,
+                    hedge_max_calls=1,
+                    hedge_straggler_remaining=1,
+                ),
+            )
+        finally:
+            release_primary.set()
+
+        summary = res["summary"]
+        self.assertEqual(res["segments"][0]["long90_text"], "hedge win")
+        self.assertEqual(summary["hedges_started"], 1)
+        self.assertEqual(summary["hedges_won"], 1)
+        self.assertEqual(summary["unconfirmed_hedge_calls"], 1)
+        self.assertEqual(summary["total_api_calls"], 2)
+        self.assertEqual(summary["unknown_usage_attempts"], 1)
+        self.assertEqual(summary["http_errors"], 0)
+        self.assertIsNone(summary["krw_2026"])
+        self.assertGreater(summary["reported_krw_2026"], 0)
+        write_outputs(self.root, res)
+        compare = (self.root / "long90_compare.txt").read_text(encoding="utf-8")
+        self.assertIn("hedges: 1/1 (unconfirmed=1)", compare)
+
+    def test_hedge_waits_for_straggler_and_primary_beats_503_hedge(self):
+        # 3 chunks: chunk 0 and 1 finish immediately, chunk 2 stalls -> straggler threshold (<=1) fires hedge;
+        # hedge returns 503 quickly while primary finishes 200 -> primary wins with zero cancelled calls.
+        hedge_returned = threading.Event()
+        chunk2_calls = 0
+        lock = threading.Lock()
+
+        def post(url, **kwargs):
+            nonlocal chunk2_calls
+            drafts = self.drafts(kwargs)
+            if drafts == ["four"]:
+                with lock:
+                    chunk2_calls += 1
+                    idx = chunk2_calls
+                if idx == 1:
+                    self.assertTrue(hedge_returned.wait(5.0))
+                    return httpx.Response(200, json={
+                        "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                            {"text": '{"segments":[{"id":0,"text":"four primary"}]}'}]}}],
+                        "usageMetadata": {"promptTokenCount": 400, "candidatesTokenCount": 10, "totalTokenCount": 410},
+                    })
+                hedge_returned.set()
+                return httpx.Response(503)
+            return httpx.Response(200, json={
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                    {"text": json.dumps({"segments": [{"id": i, "text": t} for i, t in enumerate(drafts)]})}]}}],
+                "usageMetadata": {"promptTokenCount": 400, "candidatesTokenCount": 10, "totalTokenCount": 410},
+            })
+
+        res = self.pipeline(
+            post,
+            slots=self.slots,
+            opts=replace(
+                self.opts,
+                workers=3,
+                http_retries=1,
+                timeout_sec=5.0,
+                hedge_after_sec=0.05,
+                hedge_max_calls=1,
+                hedge_straggler_remaining=1,
+            ),
+        )
+        summary = res["summary"]
+        self.assertEqual(res["segments"][-1]["long90_text"], "four primary")
+        self.assertEqual(summary["hedges_started"], 1)
+        self.assertEqual(summary["hedges_won"], 0)
+        self.assertEqual(summary["unconfirmed_hedge_calls"], 0)
+        self.assertEqual(summary["total_api_calls"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

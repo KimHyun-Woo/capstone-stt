@@ -132,6 +132,10 @@ class EngineOptions:
     workers: int = 6
     timeout_sec: float = 45.0
     http_retries: int = 2
+    timeout_half_split: bool = True
+    hedge_after_sec: float = 25.0
+    hedge_max_calls: int = 2
+    hedge_straggler_remaining: int = 2
     safety_half_retries: int = 1
     enable_gap_slots: bool = False
     min_gap_ms: int = 4000
@@ -179,12 +183,25 @@ class VertexJobError(RuntimeError):
 
 
 class _VertexRun:
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        total_chunks: int = 1,
+        hedge_max_calls: int = 0,
+        hedge_straggler_remaining: int = 2,
+    ):
         self.stopped = threading.Event()
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._reason = ""
         self.attempts = []
         self.cache_hits = 0
+        self.remaining_chunks = max(0, total_chunks)
+        self.hedge_max_calls = max(0, hedge_max_calls)
+        self.hedge_straggler_remaining = max(0, hedge_straggler_remaining)
+        self.hedges_started = 0
+        self.hedges_won = 0
+        self.hedges_cancelled = 0
 
     def record(self, attempt):
         with self._lock:
@@ -194,15 +211,56 @@ class _VertexRun:
         with self._lock:
             self.cache_hits += 1
 
+    def chunk_done(self):
+        with self._cond:
+            if self.remaining_chunks > 0:
+                self.remaining_chunks -= 1
+            self._cond.notify_all()
+
+    def notify_waiters(self):
+        with self._cond:
+            self._cond.notify_all()
+
+    def can_ever_hedge(self) -> bool:
+        with self._lock:
+            return not self.stopped.is_set() and self.hedges_started < self.hedge_max_calls
+
+    def wait_for_hedge_slot(self, done_event: threading.Event) -> bool:
+        """Block until either this call finishes, hedging is no longer allowed, or a straggler hedge slot is reserved."""
+        with self._cond:
+            while True:
+                if done_event.is_set() or self.stopped.is_set():
+                    return False
+                if self.hedges_started >= self.hedge_max_calls:
+                    return False
+                if self.hedge_straggler_remaining == 0 or self.remaining_chunks <= self.hedge_straggler_remaining:
+                    self.hedges_started += 1
+                    return True
+                self._cond.wait(timeout=0.5)
+
+    def release_unused_hedge(self) -> None:
+        with self._cond:
+            if self.hedges_started > 0:
+                self.hedges_started -= 1
+            self._cond.notify_all()
+
+    def record_hedge_outcome(self, *, hedge_won: bool, cancelled_loser: bool) -> None:
+        with self._lock:
+            if hedge_won:
+                self.hedges_won += 1
+            if cancelled_loser:
+                self.hedges_cancelled += 1
+
     def check(self):
         if self.stopped.is_set():
             raise VertexJobError(self._reason)
 
     def abort(self, reason):
-        with self._lock:
+        with self._cond:
             if not self.stopped.is_set():
                 self._reason = reason
                 self.stopped.set()
+            self._cond.notify_all()
         raise VertexJobError(self._reason) from None
 
     def backoff(self, seconds):
@@ -558,6 +616,244 @@ def _decode_vertex_response(env, rec: dict) -> None:
                                  if isinstance(s, dict) and isinstance(s.get("text"), str)))
 
 
+def _single_http_post(
+    cfg: VertexConfig,
+    headers_factory: Callable[[str, str], dict[str, str]],
+    body: dict[str, Any],
+    req_timeout: Any,
+    run: _VertexRun,
+    *,
+    register_client: Callable[[Any], None] | None = None,
+) -> dict[str, Any]:
+    """Execute one Vertex HTTP POST inside its own httpx.Client context."""
+    import httpx
+
+    with httpx.Client(trust_env=False, follow_redirects=False) as client:
+        if register_client is not None:
+            register_client(client)
+        run.check()
+        try:
+            headers = headers_factory(cfg.endpoint, cfg.project_id)
+        except Exception:
+            run.abort("Vertex credentials unavailable. Check application-default credentials.")
+        run.check()
+        started = time.perf_counter()
+        try:
+            resp = client.post(cfg.endpoint, headers=headers, json=body, timeout=req_timeout)
+            elapsed = round((time.perf_counter() - started) * 1000, 2)
+            try:
+                env = resp.json()
+                invalid_json = False
+            except (ValueError, RecursionError):
+                env = None
+                invalid_json = True
+            issue = "invalid_response_json" if invalid_json else None
+            entry = http_attempt(resp.status_code, env, elapsed, issue)
+            if resp.status_code in {401, 403}:
+                run.record(entry)
+                run.abort(f"Vertex HTTP {resp.status_code}. Check credentials and project permissions.")
+            if resp.status_code in {404, 405} or (resp.status_code == 400 and _invalid_shared_setting(env)):
+                run.record(entry)
+                run.abort(f"Vertex HTTP {resp.status_code}. Check model, location and request configuration.")
+            if resp.status_code in {429, 500, 502, 503, 504}:
+                return {
+                    "kind": "retryable",
+                    "resp": None,
+                    "env": None,
+                    "invalid_json": False,
+                    "entry": entry,
+                    "last_err": f"http_status:{resp.status_code}",
+                    "is_read_timeout": False,
+                }
+            if not 200 <= resp.status_code < 300:
+                return {
+                    "kind": "non_retryable",
+                    "resp": None,
+                    "env": None,
+                    "invalid_json": False,
+                    "entry": entry,
+                    "last_err": f"http_status:{resp.status_code}",
+                    "is_read_timeout": False,
+                }
+            return {
+                "kind": "ok",
+                "resp": resp,
+                "env": env,
+                "invalid_json": invalid_json,
+                "entry": entry,
+                "last_err": None,
+                "is_read_timeout": False,
+            }
+        except (httpx.InvalidURL, httpx.UnsupportedProtocol):
+            run.abort("Invalid Vertex endpoint. Check project, model and location.")
+        except (httpx.TransportError, httpx.DecodingError) as exc:
+            elapsed = round((time.perf_counter() - started) * 1000, 2)
+            entry = http_attempt(None, None, elapsed, type(exc).__name__)
+            return {
+                "kind": "retryable",
+                "resp": None,
+                "env": None,
+                "invalid_json": False,
+                "entry": entry,
+                "last_err": f"http_exc:{type(exc).__name__}",
+                "is_read_timeout": isinstance(exc, httpx.ReadTimeout),
+            }
+
+
+def _execute_hedged_attempt(
+    cfg: VertexConfig,
+    headers_factory: Callable[[str, str], dict[str, str]],
+    body: dict[str, Any],
+    req_timeout: Any,
+    opts: EngineOptions,
+    run: _VertexRun,
+    attempts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Run attempt 1 with optional straggler hedging after `opts.hedge_after_sec`."""
+    state_lock = threading.Lock()
+    finalized = False
+    hedge_launched = False
+    results: dict[str, dict[str, Any]] = {}
+    clients: dict[str, Any] = {}
+    starts: dict[str, float] = {}
+    winner_key: str | None = None
+    fatal_exc: list[tuple[str, BaseException]] = []
+    done_event = threading.Event()
+
+    def _pick_winner() -> str:
+        for k in ("primary", "hedge"):
+            if k in results and results[k]["kind"] == "ok":
+                return k
+        for k in ("primary", "hedge"):
+            if k in results and results[k]["kind"] == "non_retryable":
+                return k
+        return "hedge" if "hedge" in results else "primary"
+
+    def _run_branch(branch: str) -> None:
+        nonlocal winner_key
+        starts[branch] = time.perf_counter()
+
+        def _reg(client: Any) -> None:
+            with state_lock:
+                clients[branch] = client
+                should_close = finalized
+            if should_close:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        try:
+            outcome = _single_http_post(cfg, headers_factory, body, req_timeout, run, register_client=_reg)
+        except BaseException as exc:
+            # Close-induced error after the sibling branch already won is expected and ignored.
+            with state_lock:
+                if finalized:
+                    return
+                fatal_exc.append((branch, exc))
+                done_event.set()
+            run.notify_waiters()
+            return
+
+        with state_lock:
+            if finalized:
+                return
+            results[branch] = outcome
+            other = "hedge" if branch == "primary" else "primary"
+            if outcome["kind"] in ("ok", "non_retryable") or not hedge_launched or other in results:
+                winner_key = branch if outcome["kind"] == "ok" else _pick_winner()
+                done_event.set()
+        run.notify_waiters()
+
+    primary_thread = threading.Thread(target=_run_branch, args=("primary",), daemon=True)
+    primary_thread.start()
+
+    # Wait up to hedge_after_sec for primary to finish normally.
+    deadline = time.perf_counter() + opts.hedge_after_sec
+    while not done_event.is_set() and not run.stopped.is_set():
+        rem = deadline - time.perf_counter()
+        if rem <= 0:
+            break
+        done_event.wait(min(rem, 0.25))
+
+    hedge_thread: threading.Thread | None = None
+    if not done_event.is_set() and not run.stopped.is_set():
+        if run.wait_for_hedge_slot(done_event):
+            with state_lock:
+                if not done_event.is_set() and not run.stopped.is_set():
+                    hedge_launched = True
+            if hedge_launched:
+                hedge_thread = threading.Thread(target=_run_branch, args=("hedge",), daemon=True)
+                hedge_thread.start()
+            else:
+                run.release_unused_hedge()
+
+    while not done_event.is_set() and not run.stopped.is_set():
+        done_event.wait(0.25)
+
+    with state_lock:
+        finalized = True
+        results_copy = dict(results)
+        chosen = winner_key
+        fatal_pair = fatal_exc[0] if fatal_exc else None
+        clients_copy = dict(clients)
+        launched = hedge_launched
+        starts_copy = dict(starts)
+
+    # Abort any in-flight loser client immediately so sockets are released promptly.
+    for branch, client in clients_copy.items():
+        if branch not in results_copy:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    if fatal_pair is not None:
+        fatal_branch, fatal = fatal_pair
+        if launched:
+            now = time.perf_counter()
+            for branch in ("primary", "hedge"):
+                if branch != fatal_branch and branch not in results_copy and branch in starts_copy:
+                    elapsed = round((now - starts_copy[branch]) * 1000, 2)
+                    run.record(http_attempt(None, None, elapsed, "HedgedCancelled"))
+                    run.record_hedge_outcome(hedge_won=False, cancelled_loser=True)
+        primary_thread.join(timeout=1.0)
+        if hedge_thread is not None:
+            hedge_thread.join(timeout=1.0)
+        raise fatal
+    if run.stopped.is_set() and (chosen is None or chosen not in results_copy):
+        primary_thread.join(timeout=1.0)
+        if hedge_thread is not None:
+            hedge_thread.join(timeout=1.0)
+        run.check()
+
+    if not launched:
+        primary_thread.join(timeout=1.0)
+        outcome = results_copy["primary"]
+        attempts.append(outcome["entry"])
+        run.record(outcome["entry"])
+        return outcome
+
+    # Hedged execution: record every completed branch and explicitly account for any cancelled in-flight loser.
+    cancelled_loser = False
+    now = time.perf_counter()
+    for branch in ("primary", "hedge"):
+        if branch in results_copy:
+            entry = results_copy[branch]["entry"]
+            attempts.append(entry)
+            run.record(entry)
+        else:
+            cancelled_loser = True
+            elapsed = round((now - starts_copy.get(branch, now)) * 1000, 2)
+            cancelled_entry = http_attempt(None, None, elapsed, "HedgedCancelled")
+            attempts.append(cancelled_entry)
+            run.record(cancelled_entry)
+
+    assert chosen is not None and chosen in results_copy
+    run.record_hedge_outcome(hedge_won=(chosen == "hedge"), cancelled_loser=cancelled_loser)
+    return results_copy[chosen]
+
+
 def call_gemini_chunk(
     cfg: VertexConfig,
     headers_factory: Callable[[str, str], dict[str, str]],
@@ -574,9 +870,14 @@ def call_gemini_chunk(
     max_output_tokens: int,
     bypass_cache: bool = False,
     run: _VertexRun | None = None,
+    retry_on_read_timeout: bool = True,
 ) -> dict[str, Any]:
     """Reuse a guarded response only for the same audio and verification request."""
-    run = run or _VertexRun()
+    run = run or _VertexRun(
+        total_chunks=1,
+        hedge_max_calls=opts.hedge_max_calls,
+        hedge_straggler_remaining=opts.hedge_straggler_remaining,
+    )
     run.check()
     system_prompt = SYSTEM_PROMPT_V3_GAP if any(s.is_gap for s in ch_segs) else SYSTEM_PROMPT_V2
     payload = {
@@ -630,60 +931,40 @@ def call_gemini_chunk(
     t0 = time.perf_counter()
     resp = None
     last_err: str | None = None
-    attempts = []
+    attempts: list[dict[str, Any]] = []
     env = None
-    with httpx.Client(trust_env=False, follow_redirects=False) as client:
-        for attempt in range(1, max(1, opts.http_retries) + 1):
-            run.check()
-            try:
-                headers = headers_factory(cfg.endpoint, cfg.project_id)
-            except Exception:
-                run.abort("Vertex credentials unavailable. Check application-default credentials.")
-            run.check()
-            started = time.perf_counter()
-            try:
-                resp = client.post(cfg.endpoint, headers=headers, json=body, timeout=req_timeout)
-                elapsed = round((time.perf_counter() - started) * 1000, 2)
-                try:
-                    env = resp.json()
-                    invalid_json = False
-                except (ValueError, RecursionError):
-                    env = None
-                    invalid_json = True
-                issue = "invalid_response_json" if invalid_json else None
-                entry = http_attempt(resp.status_code, env, elapsed, issue)
-                attempts.append(entry)
-                run.record(entry)
-                if resp.status_code in {401, 403}:
-                    run.abort(f"Vertex HTTP {resp.status_code}. Check credentials and project permissions.")
-                if resp.status_code in {404, 405} or (resp.status_code == 400 and _invalid_shared_setting(env)):
-                    run.abort(f"Vertex HTTP {resp.status_code}. Check model, location and request configuration.")
-                if resp.status_code in {429, 500, 502, 503, 504}:
-                    last_err = f"http_status:{resp.status_code}"
-                    if attempt < opts.http_retries:
-                        run.backoff(2.0 * attempt)
-                        resp = None
-                        continue
-                    resp = None
-                    break
-                if not 200 <= resp.status_code < 300:
-                    last_err = f"http_status:{resp.status_code}"
-                    resp = None
-                    break
+    invalid_json = False
+
+    for attempt in range(1, max(1, opts.http_retries) + 1):
+        run.check()
+        use_hedge = (
+            attempt == 1
+            and opts.hedge_after_sec > 0
+            and opts.hedge_max_calls > 0
+            and opts.hedge_after_sec < opts.timeout_sec
+            and run.can_ever_hedge()
+        )
+        if use_hedge:
+            outcome = _execute_hedged_attempt(cfg, headers_factory, body, req_timeout, opts, run, attempts)
+        else:
+            outcome = _single_http_post(cfg, headers_factory, body, req_timeout, run)
+            attempts.append(outcome["entry"])
+            run.record(outcome["entry"])
+
+        if outcome["kind"] == "ok":
+            resp = outcome["resp"]
+            env = outcome["env"]
+            invalid_json = outcome["invalid_json"]
+            break
+        last_err = outcome["last_err"]
+        resp = None
+        if outcome["kind"] == "retryable":
+            if outcome["is_read_timeout"] and not retry_on_read_timeout:
                 break
-            except (httpx.InvalidURL, httpx.UnsupportedProtocol):
-                run.abort("Invalid Vertex endpoint. Check project, model and location.")
-            except (httpx.TransportError, httpx.DecodingError) as exc:
-                last_err = f"http_exc:{type(exc).__name__}"
-                elapsed = round((time.perf_counter() - started) * 1000, 2)
-                entry = http_attempt(None, None, elapsed, type(exc).__name__)
-                attempts.append(entry)
-                run.record(entry)
-                resp = None
-                if attempt < opts.http_retries:
-                    run.backoff(2.0 * attempt)
-                    continue
-                break
+            if attempt < opts.http_retries:
+                run.backoff(2.0 * attempt)
+                continue
+        break
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     draft_alnum = sum(len(normalize_alnum(s.local_text)) for s in ch_segs)
@@ -730,15 +1011,26 @@ def process_chunk_with_recovery(
     """Run primary 90s call; on rejection, run parallel 45s half-split (+ optional 1x retry
     if a half hits stochastic `prompt_blocked:SAFETY`), then fall back failed halves to draft.
     """
-    run = run or _VertexRun()
+    run = run or _VertexRun(
+        total_chunks=1,
+        hedge_max_calls=opts.hedge_max_calls,
+        hedge_straggler_remaining=opts.hedge_straggler_remaining,
+    )
     run.check()
     if call_fn is call_gemini_chunk:
-        call_fn = partial(call_fn, run=run)
+        primary_call_fn = partial(
+            call_fn,
+            run=run,
+            retry_on_read_timeout=not (opts.timeout_half_split and len(ch_segs) >= 2),
+        )
+        half_call_fn = partial(call_fn, run=run, retry_on_read_timeout=True)
+    else:
+        primary_call_fn = half_call_fn = call_fn
     draft_texts = [s.local_text for s in ch_segs]
     if (e_ms - s_ms) * 16 > _max_frames(opts.max_chunk_sec):
         raise ValueError("Planned WAV exceeds max_chunk_sec")
     wb = slice_wav_bytes(wav_path, s_ms, e_ms)
-    primary_rec = call_fn(
+    primary_rec = primary_call_fn(
         cfg,
         headers_factory,
         cache_dir=cache_dir,
@@ -790,7 +1082,7 @@ def process_chunk_with_recovery(
             h_recs = []
             attempts = 1 + max(0, opts.safety_half_retries)
             for try_idx in range(attempts):
-                h_rec = call_fn(
+                h_rec = half_call_fn(
                     cfg,
                     headers_factory,
                     cache_dir=cache_dir,
@@ -876,6 +1168,12 @@ def _validate_options(opts: EngineOptions) -> None:
         raise ValueError("workers must be >= 1")
     if opts.http_retries < 1:
         raise ValueError("http_retries must be >= 1")
+    if not math.isfinite(opts.hedge_after_sec) or opts.hedge_after_sec < 0:
+        raise ValueError("hedge_after_sec must be non-negative and finite")
+    if opts.hedge_max_calls < 0:
+        raise ValueError("hedge_max_calls must be >= 0")
+    if opts.hedge_straggler_remaining < 0:
+        raise ValueError("hedge_straggler_remaining must be >= 0")
     if opts.safety_half_retries < 0:
         raise ValueError("safety_half_retries must be >= 0")
     if not math.isfinite(opts.usd_krw) or opts.usd_krw <= 0:
@@ -925,6 +1223,24 @@ def _realign_empty_neighbors(segs, texts, reasons, max_gap_ms):
             else:
                 notes[j] = _merge_note(notes[j], "boundary_review")
     return notes
+
+
+def _chunk_work_order(
+    chunks: list[list[SegmentSlot]],
+    windows: list[tuple[int | float, int | float]],
+) -> list[int]:
+    """Longest-Processing-Time-First order (heaviest chunks first) to reduce tail stragglers.
+
+    Uses actual speech span + draft char count (excluding edge clip-padding bias) with
+    deterministic chunk-index tie-breaking.
+    """
+    scored = []
+    for ci, ch in enumerate(chunks):
+        draft_chars = sum(len(normalize_alnum(s.local_text)) for s in ch)
+        speech_ms = max(0, ch[-1].end_ms - ch[0].start_ms) if ch else 0
+        scored.append((-(draft_chars + speech_ms / 100.0), -speech_ms, -draft_chars, ci))
+    scored.sort()
+    return [item[3] for item in scored]
 
 
 def run_long90_pipeline(
@@ -1008,16 +1324,16 @@ def run_long90_pipeline(
 
     t0 = time.perf_counter()
     results_by_ci: dict[int, dict[str, Any]] = {}
-    run = _VertexRun()
-    with ThreadPoolExecutor(max_workers=max(1, opts.workers)) as pool:
-        futs = {}
-        for ci, (ch, (s_ms, e_ms)) in enumerate(zip(chunks, windows, strict=True)):
-            if run.stopped.is_set():
-                break
-            cb = chunks[ci - 1][-1].local_text if ci > 0 else ""
-            ca = chunks[ci + 1][0].local_text if ci + 1 < len(chunks) else ""
-            fut = pool.submit(
-                process_chunk_with_recovery,
+    run = _VertexRun(
+        total_chunks=len(chunks),
+        hedge_max_calls=opts.hedge_max_calls,
+        hedge_straggler_remaining=opts.hedge_straggler_remaining,
+    )
+    submit_order = _chunk_work_order(chunks, windows) if opts.workers > 1 else list(range(len(chunks)))
+
+    def _run_chunk(ci: int, ch: list[SegmentSlot], s_ms: float, e_ms: float, cb: str, ca: str) -> dict[str, Any]:
+        try:
+            return process_chunk_with_recovery(
                 cfg,
                 hf,
                 run_id=run_id,
@@ -1033,6 +1349,19 @@ def run_long90_pipeline(
                 call_fn=call_fn,
                 run=run,
             )
+        finally:
+            run.chunk_done()
+
+    with ThreadPoolExecutor(max_workers=max(1, opts.workers)) as pool:
+        futs = {}
+        for ci in submit_order:
+            if run.stopped.is_set():
+                break
+            ch = chunks[ci]
+            s_ms, e_ms = windows[ci]
+            cb = chunks[ci - 1][-1].local_text if ci > 0 else ""
+            ca = chunks[ci + 1][0].local_text if ci + 1 < len(chunks) else ""
+            fut = pool.submit(_run_chunk, ci, ch, s_ms, e_ms, cb, ca)
             futs[fut] = ci
         for fut in as_completed(futs):
             ci = futs[fut]
@@ -1162,7 +1491,10 @@ def run_long90_pipeline(
         "retry_failed_halves": sum(results_by_ci[i]["retry_failed_halves"] for i in range(len(chunks))),
         "http_errors": sum(1 for a in all_attempts if
                            (a["http_status"] is not None and not 200 <= a["http_status"] < 300)
-                           or (a["http_status"] is None and a["usage_issue"] not in (None, "missing_usage_metadata"))),
+                           or (a["http_status"] is None and a["usage_issue"] not in (None, "missing_usage_metadata", "HedgedCancelled"))),
+        "hedges_started": run.hedges_started,
+        "hedges_won": run.hedges_won,
+        "unconfirmed_hedge_calls": run.hedges_cancelled,
         "thk_leaks": sum(1 for x in all_recs if int(x.get("thoughts_tokens") or 0) > 0),
         "intra_seg_dups_ge2w": intra_dups,
         "chunk_dups_ge2w": chunk_dups,

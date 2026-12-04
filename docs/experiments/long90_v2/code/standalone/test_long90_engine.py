@@ -371,6 +371,9 @@ def test_all_blank_retry_option_validation_and_dry_run_rates() -> None:
             EngineOptions(timeout_sec=0),
             EngineOptions(workers=0),
             EngineOptions(http_retries=0),
+            EngineOptions(hedge_after_sec=-1.0),
+            EngineOptions(hedge_max_calls=-1),
+            EngineOptions(hedge_straggler_remaining=-1),
             EngineOptions(safety_half_retries=-1),
         ]:
             try:
@@ -380,6 +383,30 @@ def test_all_blank_retry_option_validation_and_dry_run_rates() -> None:
                 raise AssertionError(f"Expected ValueError for {bad_opts}")
             except ValueError:
                 pass
+
+        # 2b) LPT scheduling orders heaviest speech chunk first while preserving chronological output
+        from long90_engine import _chunk_work_order
+
+        lpt_segs = [
+            SegmentSlot(0, 1000, "짧음"),
+            SegmentSlot(8000, 22000, "이 구간은 두 번째 청크이지만 오디오 길이와 글자 수가 훨씬 길어서 가장 무거운 작업입니다."),
+            SegmentSlot(30000, 35000, "중간 길이 세그먼트입니다."),
+        ]
+        lpt_chunks = group_segments_into_chunks(lpt_segs, target_sec=90.0, max_sec=105.0, gap_ms=4000, audio_end_ms=60000)
+        assert _chunk_work_order(lpt_chunks, [(0, 3500), (5500, 24500), (27500, 37500)]) == [1, 2, 0]
+
+        res_lpt = run_long90_pipeline(
+            run_id="lpt",
+            wav_path=wav,
+            base_segs=lpt_segs,
+            cfg=VertexConfig("test"),
+            opts=EngineOptions(workers=2, min_gap_ms=4000),
+            headers_factory=lambda *_: {},
+            call_fn=lambda cfg, hf, *, ch_segs, **kw: _fake_rec([s.local_text for s in ch_segs]),
+            log=lambda _: None,
+        )
+        assert [s["chunk"] for s in res_lpt["segments"]] == [0, 1, 2]
+        assert [c["chunk"] for c in res_lpt["chunks"]] == [0, 1, 2]
 
         # 3) Explicit nonexistent --ffmpeg raises FileNotFoundError instead of silent PATH fallback
         try:

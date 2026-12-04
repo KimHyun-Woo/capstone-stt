@@ -301,7 +301,12 @@ def write_outputs(out_dir: Path, result: dict) -> None:
         f"=== LONG90 COMPARISON ({summary['dur_min']} min, {summary['n_total_segs']} segs, {summary['primary_chunks']} chunks) ===",
         cost_line,
         f"이번 HTTP 시도 {summary['total_api_calls']}회 · 캐시 재사용 {summary.get('cache_hits', 0)}회",
-        f"Primary latency p50/p90/p95/max (s): {summary['lat_p50_p90_p95_max_s'] or 'N/A'} | wall: {summary['wall_s']}s | safety_blocks: {summary['safety_blocks']}",
+        f"Primary latency p50/p90/p95/max (s): {summary['lat_p50_p90_p95_max_s'] or 'N/A'} | wall: {summary['wall_s']}s | safety_blocks: {summary['safety_blocks']}"
+        + (
+            f" | hedges: {summary['hedges_started']}/{summary['hedges_won']} (unconfirmed={summary['unconfirmed_hedge_calls']})"
+            if summary.get("hedges_started", 0)
+            else ""
+        ),
         "",
     ]
     for s in segs:
@@ -345,6 +350,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-chunk-sec", type=float, default=105.0, help="Maximum long-chunk duration in seconds (default: 105)")
     p.add_argument("--workers", type=int, default=6, help="Parallel chunk worker threads (default: 6)")
     p.add_argument("--timeout", type=float, default=45.0, help="Per-request HTTP timeout seconds (default: 45)")
+    p.add_argument("--no-timeout-half-split", action="store_true", help="Retry same 90s chunk on ReadTimeout instead of immediate 45s half-split")
+    p.add_argument("--hedge-after", type=float, default=25.0, help="Launch capped straggler hedge after N seconds (0 disables; default: 25)")
+    p.add_argument("--hedge-max-calls", type=int, default=2, help="Max total hedge calls per run (0 disables; default: 2)")
+    p.add_argument("--hedge-straggler-remaining", type=int, default=2, help="Only hedge when <=N chunks remain unfinished (0=any; default: 2)")
     p.add_argument("--safety-half-retries", type=int, default=1, help="Extra retries on a SAFETY-blocked 45s half (default: 1)")
     return p
 
@@ -363,6 +372,10 @@ def main(argv: list[str] | None = None) -> int:
         max_chunk_sec=args.max_chunk_sec,
         workers=args.workers,
         timeout_sec=args.timeout,
+        timeout_half_split=not args.no_timeout_half_split,
+        hedge_after_sec=args.hedge_after,
+        hedge_max_calls=args.hedge_max_calls,
+        hedge_straggler_remaining=args.hedge_straggler_remaining,
         safety_half_retries=args.safety_half_retries,
         enable_gap_slots=args.enable_gap_slots,
         min_gap_ms=args.min_gap_ms,
