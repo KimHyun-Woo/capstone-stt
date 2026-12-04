@@ -43,7 +43,8 @@ git branch --show-current
 | :--- | :---: | :--- |
 | `--enable-gap-slots` | `OFF` | P1 `>=4초` Whisper 누락 공백에 빈 슬롯(`draft: ""`) 삽입 테스트 |
 | `--chunk-sec` / `--max-chunk-sec` | `90` / `105` | `60`초 축소 청킹 vs `90`초 테일 지연 비교 |
-| `--timeout` | `45` | 청크당 HTTP 타임아웃(초) 조정 |
+| `--timeout` | `45` | 청크당 HTTP 타임아웃(초) 조정 (`ReadTimeout` 시 45초 반분할) |
+| `--hedge-max-calls` | `0` (OFF) | 막판 지연 청크 복제 헤징 최대 호출 수 (선택 옵션, 미확인 과금 방지 위해 기본 꺼짐) |
 | `--workers` | `6` | 병렬 동시 호출 수 조정 (테일 지연 원인 분리) |
 | `--safety-half-retries` | `1` | `prompt_blocked:SAFETY` 걸린 45초 절반에 대한 추가 재시도 횟수 |
 

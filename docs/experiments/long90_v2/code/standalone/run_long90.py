@@ -351,8 +351,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--workers", type=int, default=6, help="Parallel chunk worker threads (default: 6)")
     p.add_argument("--timeout", type=float, default=45.0, help="Per-request HTTP timeout seconds (default: 45)")
     p.add_argument("--no-timeout-half-split", action="store_true", help="Retry same 90s chunk on ReadTimeout instead of immediate 45s half-split")
-    p.add_argument("--hedge-after", type=float, default=25.0, help="Launch capped straggler hedge after N seconds (0 disables; default: 25)")
-    p.add_argument("--hedge-max-calls", type=int, default=2, help="Max total hedge calls per run (0 disables; default: 2)")
+    p.add_argument("--hedge-after", type=float, default=25.0, help="Launch capped straggler hedge after N seconds when --hedge-max-calls > 0 (0 disables; default: 25)")
+    p.add_argument("--hedge-max-calls", type=int, default=0, help="Max total hedge calls per run (0 disables; default: 0)")
     p.add_argument("--hedge-straggler-remaining", type=int, default=2, help="Only hedge when <=N chunks remain unfinished (0=any; default: 2)")
     p.add_argument("--safety-half-retries", type=int, default=1, help="Extra retries on a SAFETY-blocked 45s half (default: 1)")
     return p

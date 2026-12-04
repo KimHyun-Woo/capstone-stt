@@ -134,7 +134,7 @@ class EngineOptions:
     http_retries: int = 2
     timeout_half_split: bool = True
     hedge_after_sec: float = 25.0
-    hedge_max_calls: int = 2
+    hedge_max_calls: int = 0
     hedge_straggler_remaining: int = 2
     safety_half_retries: int = 1
     enable_gap_slots: bool = False
