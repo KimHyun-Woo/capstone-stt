@@ -729,7 +729,7 @@ def _execute_hedged_attempt(
                 return k
         return "hedge" if "hedge" in results else "primary"
 
-    def _run_branch(branch: str) -> None:
+    def _run_branch(branch: str, branch_timeout: Any) -> None:
         nonlocal winner_key
         starts[branch] = time.perf_counter()
 
@@ -744,7 +744,7 @@ def _execute_hedged_attempt(
                     pass
 
         try:
-            outcome = _single_http_post(cfg, headers_factory, body, req_timeout, run, register_client=_reg)
+            outcome = _single_http_post(cfg, headers_factory, body, branch_timeout, run, register_client=_reg)
         except BaseException as exc:
             # Close-induced error after the sibling branch already won is expected and ignored.
             with state_lock:
@@ -765,11 +765,17 @@ def _execute_hedged_attempt(
                 done_event.set()
         run.notify_waiters()
 
-    primary_thread = threading.Thread(target=_run_branch, args=("primary",), daemon=True)
+    import httpx
+
+    attempt_start = time.perf_counter()
+    primary_deadline = attempt_start + opts.timeout_sec
+    min_hedge_window = min(10.0, max(0.0, opts.timeout_sec - opts.hedge_after_sec) * 0.5)
+
+    primary_thread = threading.Thread(target=_run_branch, args=("primary", req_timeout), daemon=True)
     primary_thread.start()
 
     # Wait up to hedge_after_sec for primary to finish normally.
-    deadline = time.perf_counter() + opts.hedge_after_sec
+    deadline = attempt_start + opts.hedge_after_sec
     while not done_event.is_set() and not run.stopped.is_set():
         rem = deadline - time.perf_counter()
         if rem <= 0:
@@ -779,11 +785,14 @@ def _execute_hedged_attempt(
     hedge_thread: threading.Thread | None = None
     if not done_event.is_set() and not run.stopped.is_set():
         if run.wait_for_hedge_slot(done_event):
-            with state_lock:
-                if not done_event.is_set() and not run.stopped.is_set():
-                    hedge_launched = True
+            rem_primary = primary_deadline - time.perf_counter()
+            if rem_primary >= min_hedge_window and rem_primary > 0:
+                with state_lock:
+                    if not done_event.is_set() and not run.stopped.is_set():
+                        hedge_launched = True
             if hedge_launched:
-                hedge_thread = threading.Thread(target=_run_branch, args=("hedge",), daemon=True)
+                hedge_timeout = httpx.Timeout(rem_primary, connect=min(15.0, rem_primary))
+                hedge_thread = threading.Thread(target=_run_branch, args=("hedge", hedge_timeout), daemon=True)
                 hedge_thread.start()
             else:
                 run.release_unused_hedge()
@@ -850,7 +859,8 @@ def _execute_hedged_attempt(
             run.record(cancelled_entry)
 
     assert chosen is not None and chosen in results_copy
-    run.record_hedge_outcome(hedge_won=(chosen == "hedge"), cancelled_loser=cancelled_loser)
+    hedge_won = chosen == "hedge" and results_copy[chosen]["kind"] == "ok"
+    run.record_hedge_outcome(hedge_won=hedge_won, cancelled_loser=cancelled_loser)
     return results_copy[chosen]
 
 

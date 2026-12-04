@@ -368,6 +368,86 @@ class VertexFailureTests(unittest.TestCase):
         self.assertEqual(summary["unconfirmed_hedge_calls"], 0)
         self.assertEqual(summary["total_api_calls"], 4)
 
+    def test_double_timeout_hedge_reports_zero_wins_and_caps_timeout(self):
+        hedge_seen = threading.Event()
+        primary_timeouts: list[float] = []
+        lock = threading.Lock()
+
+        def post(url, **kwargs):
+            drafts = self.drafts(kwargs)
+            if len(drafts) == 2:
+                with lock:
+                    idx = len(primary_timeouts)
+                    primary_timeouts.append(kwargs["timeout"].read)
+                if idx == 0:
+                    self.assertTrue(hedge_seen.wait(3.0))
+                    raise httpx.ReadTimeout("primary slow")
+                hedge_seen.set()
+                raise httpx.ReadTimeout("hedge slow")
+            return httpx.Response(200, json={
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                    {"text": json.dumps({"segments": [{"id": 0, "text": drafts[0] + " ok"}]})}]}}],
+                "usageMetadata": {"promptTokenCount": 400, "candidatesTokenCount": 15, "totalTokenCount": 415},
+            })
+
+        res = self.pipeline(
+            post,
+            slots=self.slots[:2],
+            opts=replace(
+                self.opts,
+                workers=1,
+                http_retries=2,
+                timeout_sec=1.0,
+                timeout_half_split=True,
+                hedge_after_sec=0.15,
+                hedge_max_calls=1,
+                hedge_straggler_remaining=1,
+            ),
+        )
+        summary = res["summary"]
+        self.assertEqual(len(primary_timeouts), 2)
+        self.assertAlmostEqual(primary_timeouts[0], 1.0, places=2)
+        self.assertLess(primary_timeouts[1], 0.90)
+        self.assertEqual(summary["hedges_started"], 1)
+        self.assertEqual(summary["hedges_won"], 0)
+        self.assertEqual(summary["unconfirmed_hedge_calls"], 0)
+        self.assertEqual(res["chunks"][0]["final_status"], "retry_full_ok")
+        self.assertEqual([s["long90_text"] for s in res["segments"]], ["one ok", "two ok"])
+
+    def test_late_straggler_skips_hedge_near_primary_deadline(self):
+        chunk0_started = threading.Event()
+        chunk1_done = threading.Event()
+
+        def post(url, **kwargs):
+            drafts = self.drafts(kwargs)
+            if drafts == ["one", "two"]:
+                chunk0_started.set()
+                self.assertTrue(chunk1_done.wait(3.0))
+                # Wait briefly so wait_for_hedge_slot wakes up with < min_hedge_window left, then finish.
+                threading.Event().wait(0.05)
+                return self.candidate('{"segments":[{"id":0,"text":"one"},{"id":1,"text":"two"}]}')
+            self.assertTrue(chunk0_started.wait(3.0))
+            # Hold chunk 1 until >0.42s of chunk 0's 0.60s timeout has elapsed (rem < 0.25s min window).
+            threading.Event().wait(0.42)
+            chunk1_done.set()
+            return self.candidate('{"segments":[{"id":0,"text":"three"}]}')
+
+        res = self.pipeline(
+            post,
+            slots=self.slots[:3],
+            opts=replace(
+                self.opts,
+                workers=2,
+                http_retries=1,
+                timeout_sec=0.60,
+                hedge_after_sec=0.10,
+                hedge_max_calls=1,
+                hedge_straggler_remaining=1,
+            ),
+        )
+        self.assertEqual(res["summary"]["hedges_started"], 0)
+        self.assertEqual(res["summary"]["total_api_calls"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
