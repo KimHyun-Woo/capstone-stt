@@ -113,7 +113,7 @@
       <label for="vertex-model">Gemini 모델 ID</label><input id="vertex-model" type="text" autocomplete="off" placeholder="Google Cloud 콘솔의 모델 ID">
       <label for="vertex-secret">새 API 키 (키 모드만)</label><input id="vertex-secret" type="password" autocomplete="new-password" spellcheck="false">
       <details class="connection-advanced"><summary>텍스트 판별 요청 수·출력 한도</summary><div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="12"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="16384"></div></div><p class="muted small">원본·재개 전체의 요청 한도와 요청별 출력 상한입니다. thinking 모델은 내부 추론 토큰도 출력 상한에 포함됩니다. 계정 전체 지출을 제한하는 기능은 아닙니다.</p></details>
-      <label for="vertex-audio-max">음성 검수 최대 요청 수 (원본·재개 합산)</label><input id="vertex-audio-max" type="number" min="1" max="10000" value="64">
+      <label for="vertex-audio-max">음성 검수 최대 요청 수 (원본·재개 합산)</label><input id="vertex-audio-max" type="number" min="1" max="10000" value="160">
       <details class="connection-advanced"><summary>느린 음성 요청 중복 전송</summary><label for="vertex-audio-hedges">전체 요청 한도 안에서 허용할 중복 요청 수</label><input id="vertex-audio-hedges" type="number" min="0" max="10000" value="0"><p class="muted small">기본 0회. 마지막 1~2개 청크에서 첫 요청이 25초를 넘기면 같은 음성을 한 번 더 보낼 수 있습니다. 두 시도 모두 과금될 수 있습니다.</p></details>
       <label class="connection-check"><input id="vertex-audio-export" type="checkbox">이 연결 버전에서 검수 구간의 음성·Whisper 초안·앞뒤 문맥 전송 허용</label>
       <label class="connection-check"><input id="vertex-export" type="checkbox">이 연결 버전에서 전사 텍스트·주변 문맥의 외부 전송 허용</label>

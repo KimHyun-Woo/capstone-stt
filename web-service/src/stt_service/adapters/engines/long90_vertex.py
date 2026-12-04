@@ -16,6 +16,7 @@ from requests.exceptions import RequestException
 from stt_service.domain.checkpoints import CheckpointStorageError, checkpoint
 from stt_service.domain.llm import ExternalLlmUsage, ExternalRequestUsage
 from stt_service.domain.long90_core import EngineOptions, _resolve_response, slice_wav_bytes
+from stt_service.domain.long90_guards import normalize_alnum
 from stt_service.domain.models import ServiceError
 from stt_service.domain.timing import pending_progress_deadline, report_progress
 
@@ -274,13 +275,31 @@ class Flight:
     dedicated: bool
 
 
+def _lpt_order_key(part: Chunk) -> tuple[float, int, int, int, int]:
+    """Longest-Processing-Time-First priority matching long90_engine.py at ad48368."""
+    draft_chars = sum(len(normalize_alnum(s.local_text)) for s in part.slots)
+    speech_ms = (
+        max(0, max(s.end_ms for s in part.slots) - part.slots[0].start_ms)
+        if part.slots
+        else 0
+    )
+    return (
+        -(draft_chars + speech_ms / 100.0),
+        -speech_ms,
+        -draft_chars,
+        part.index,
+        -1 if part.half is None else part.half,
+    )
+
+
 class AudioDispatch:
     """One owner manages six I/O slots, including retries and speculative duplicates."""
 
     def __init__(self, wav, layout, connections, sink, usage, limit, hedges):
         self.wav, self.layout, self.connections = wav, layout, connections
-        self.sink, self.usage, self.limit = sink, usage, limit
-        self.hedges = hedges
+        self.sink, self.usage = sink, usage
+        self.limit = max(0, limit)
+        self.hedges = max(0, hedges)
         self.queue = []
         self.sequence = itertools.count()
         self.flights = {}
@@ -291,9 +310,10 @@ class AudioDispatch:
         self.config = None
         self.auth = None
 
-    def enqueue(self, part, attempt=1, safety_retry=False, delay=0):
+    def enqueue(self, part, attempt=1, safety_retry=False, delay=0, *, ready_at=None):
         call = Call(part, attempt, safety_retry)
-        heapq.heappush(self.queue, (time.monotonic() + delay, next(self.sequence), call))
+        due = (time.monotonic() if ready_at is None else ready_at) + delay
+        heapq.heappush(self.queue, (due, next(self.sequence), call))
 
     def decide(self, part, texts, reasons):
         self.answers[part.unit] = (part, texts, reasons)
@@ -317,15 +337,21 @@ class AudioDispatch:
         else:
             checkpoint("audio_plan", "chunks", manifest)
         self.splits = {unit for stage, unit in cached if stage == "audio_split"}
+        pending = []
         for part in self.layout.frontier(cached):
             old = cached.get(("audio_piece", part.unit))
             if old is None:
-                self.enqueue(part)
+                pending.append(part)
             else:
                 self.layout.verify("audio_piece", part.unit, old)
                 _, texts, reasons = _resolve_response(part.slots, old["response"])
                 self.decide(part, texts, reasons)
                 runtime.notice("audio_piece", part.unit, "audio_review")
+        if self.layout.profile.workers > 1:
+            pending.sort(key=_lpt_order_key)
+        now = time.monotonic()
+        for part in pending:
+            self.enqueue(part, ready_at=now)
 
     def headers(self):
         profile = self.layout.profile
@@ -448,7 +474,7 @@ class AudioDispatch:
 
     def next_hedge(self):
         if (
-            not self.hedges
+            self.hedges <= 0
             or self.stop_reason
             or self.queue
             or len(self.usage.requests) >= self.limit
@@ -528,11 +554,14 @@ def review_live(wav, layout, connections, sink, runtime, usage: ExternalLlmUsage
     hedges = layout.profile.max_hedge_calls
     if runtime:
         limit = (
-            min(limit - runtime.plan.external_history_count, runtime.plan.max_external_requests)
+            max(
+                0,
+                min(limit - runtime.plan.external_history_count, runtime.plan.max_external_requests),
+            )
             if runtime.plan.external_confirmed
             else 0
         )
-        hedges -= runtime.plan.previous_audio_hedges
+        hedges = max(0, hedges - runtime.plan.previous_audio_hedges)
     dispatch = AudioDispatch(wav, layout, connections, sink, usage, limit, hedges)
     dispatch.restore(runtime)
     return dispatch.run()

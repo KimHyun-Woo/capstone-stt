@@ -28,7 +28,7 @@ export function initConnections() {
   function stored(prefix) {
     const row = version(prefix);
     if (!row) return false;
-    const config = prefix === "vertex" ? {allow_job_audio_export: false, audio_max_requests_per_job: 64, audio_max_hedge_calls: 0, ...row.config} : row.config;
+    const config = prefix === "vertex" ? {allow_job_audio_export: false, audio_max_requests_per_job: 160, audio_max_hedge_calls: 0, ...row.config} : row.config;
     return !row.revoked && row.credential_configured && !$(`${prefix}-secret`).value &&
       (prefix !== "clova" || !$("clova-url").value) &&
       Object.entries(inputConfig(prefix)).every(([key, value]) => config[key] === value);
@@ -82,7 +82,7 @@ export function initConnections() {
         $("vertex-location").value = config.location;
         $("vertex-model").value = config.model;
         $("vertex-audio-hedges").value = config.audio_max_hedge_calls ?? 0;
-        $("vertex-audio-max").value = config.audio_max_requests_per_job ?? 64;
+        $("vertex-audio-max").value = config.audio_max_requests_per_job ?? 160;
         $("vertex-audio-export").checked = !!config.allow_job_audio_export;
         $("vertex-max-requests").value = config.max_requests_per_job;
         $("vertex-max-output").value = config.max_output_tokens;

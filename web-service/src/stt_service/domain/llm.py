@@ -237,7 +237,7 @@ class VertexRiskConfig(BaseModel):
     model: str = Field(pattern=r"^gemini-[a-z0-9][a-z0-9._-]{0,126}$")
     allow_job_audio_export: bool = Field(default=False, strict=True)
     audio_max_hedge_calls: int = Field(default=0, ge=0, le=10000, strict=True)
-    audio_max_requests_per_job: int = Field(default=64, gt=0, le=10000, strict=True)
+    audio_max_requests_per_job: int = Field(default=160, gt=0, le=10000, strict=True)
     allow_text_export: bool = Field(default=False, strict=True)
     max_requests_per_job: int = Field(gt=0, le=10000, strict=True)
     max_output_tokens: int = Field(gt=0, le=65536, strict=True)

@@ -411,6 +411,93 @@ def test_opt_in_hedge_joins_same_chunk_and_counts_both_attempts(tmp_path, monkey
     assert all(s.text.endswith(".") for s in review.slots)
 
 
+def test_lpt_schedules_heaviest_chunks_first(tmp_path):
+    wav, layout = layout_for(tmp_path, "boundary", 2)
+    raw = V2Document.model_validate(raw_rows([(0, 2), (10, 20), (30, 50)]))
+    with wave.open(str(wav), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(bytes(55 * 32000))
+    layout = AudioPlan(
+        wav, raw, layout.profile, False, hashlib.sha256(wav.read_bytes()).hexdigest()
+    )
+    assert len(layout.chunks) == 3
+    review, attempts, _ = exercise(wav, layout, lambda req: echo(req, change=True))
+    assert [a.unit_id for a in attempts] == ["chunk-000002", "chunk-000001"]
+    assert [s.chunk for s in review.slots] == [0, 1, 2]
+    assert review.slots[0].fallback_reason == "request_limit"
+    assert review.slots[1].text.endswith(".") and review.slots[2].text.endswith(".")
+
+
+def test_negative_hedges_and_limit_never_send_or_hedge(tmp_path, monkeypatch):
+    import time as time_mod
+
+    from stt_service.adapters.engines import long90_vertex
+
+    monkeypatch.setattr(long90_vertex, "HEDGE_DELAY", 0.01)
+    wav, layout = layout_for(tmp_path, "boundary", 4)
+    layout.profile = layout.profile.model_copy(update={"max_hedge_calls": 1})
+    config = VertexRiskConfig.model_validate(
+        vertex_config()
+        | {
+            "model": layout.profile.model,
+            "allow_job_audio_export": True,
+            "audio_max_hedge_calls": layout.profile.max_hedge_calls,
+            "audio_max_requests_per_job": layout.profile.max_external_requests,
+        }
+    )
+
+    def slow_echo(req):
+        time_mod.sleep(0.05)
+        return echo(req, change=True)
+
+    con = SimpleNamespace(
+        transport=httpx.MockTransport(slow_echo), resolve_vertex=lambda _: (config, lambda *_: {})
+    )
+    # Case A: previous_audio_hedges exceeds profile cap -> must clamp to 0, never hedge.
+    runtime_neg_hedge = SimpleNamespace(
+        payloads={},
+        plan=SimpleNamespace(
+            external_confirmed=True,
+            external_history_count=0,
+            max_external_requests=4,
+            previous_audio_hedges=5,
+        ),
+        notice=lambda *_: None,
+    )
+    usage_a = ExternalLlmUsage(model=layout.profile.model)
+    with checkpoint_scope(lambda *_: None):
+        review_a = review_live(wav, layout, con, lambda _: None, runtime_neg_hedge, usage_a)
+    assert len(usage_a.requests) == 1 and not usage_a.requests[0].hedge
+    assert all(s.text.endswith(".") for s in review_a.slots)
+
+    # Case B: external_history_count exceeds profile cap -> must clamp limit to 0, zero requests.
+    runtime_neg_limit = SimpleNamespace(
+        payloads={},
+        plan=SimpleNamespace(
+            external_confirmed=True,
+            external_history_count=10,
+            max_external_requests=4,
+            previous_audio_hedges=0,
+        ),
+        notice=lambda *_: None,
+    )
+    usage_b = ExternalLlmUsage(model=layout.profile.model)
+    with checkpoint_scope(lambda *_: None):
+        review_b = review_live(wav, layout, con, lambda _: None, runtime_neg_limit, usage_b)
+    assert not usage_b.requests
+    assert all(s.fallback_reason == "request_limit" for s in review_b.slots)
+
+
+def test_default_audio_max_requests_covers_long_recordings():
+    cfg = VertexRiskConfig(
+        project_id="test-project",
+        model="gemini-test",
+        max_requests_per_job=8,
+        max_output_tokens=2048,
+    )
+    assert cfg.audio_max_requests_per_job == 160
+
+
 @media
 def test_resume_one_failed_half_keeps_correction_and_prices_each_run_once(tmp_path):
     calls = []
