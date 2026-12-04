@@ -944,6 +944,29 @@ dd {
   border-radius: 2px
 }
 
+.diff-del, .diff-ins {
+  text-decoration: none;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.diff-del {
+  background: #fce8e8;
+  color: #8c2626;
+  box-shadow: inset 0 -1px 0 rgba(180, 56, 56, 0.35);
+}
+
+.diff-ins {
+  background: #dce9ff;
+  color: #143f8f;
+  font-weight: 500;
+}
+
+.diff-minor {
+  border-bottom: 1px dotted #94a3b8;
+  border-radius: 2px;
+}
+
 .segment-comparison {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

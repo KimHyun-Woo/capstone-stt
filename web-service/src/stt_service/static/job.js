@@ -6,6 +6,7 @@ import { initComparison } from "./comparison.js";
 import { initLocalAudio } from "./local-audio.js";
 import { initTimeline } from "./timeline.js";
 import { initTranscriptReview } from "./transcript-review.js";
+import { renderTextDiff } from "./text-diff.js";
 
 const legacyExclusionLabels = {
   offset_not_integer: "위치 값이 정수가 아님",
@@ -321,10 +322,13 @@ export function initJob() {
       body.className = "segment-body"; item.append(body);
       if (window?.state === "replaced" || segment.text !== segment.local_text) {
         const comparison = document.createElement("div"); comparison.className = "segment-comparison";
-        const final = document.createElement("p"); final.textContent = segment.text;
+        const diff = renderTextDiff(segment.local_text, segment.text);
         comparison.append(
-          comparisonColumn(currentJob.pipeline_mode === "local" ? "Whisper 원문" : "로컬 원문", highlightOriginal(original, spans)),
-          comparisonColumn("최종문", final),
+          comparisonColumn(
+            currentJob.pipeline_mode === "local" ? "Whisper 원문" : "로컬 원문",
+            spans.length ? highlightOriginal(original, spans) : diff.left,
+          ),
+          comparisonColumn("최종문", diff.right),
         );
         body.append(comparison);
       } else {

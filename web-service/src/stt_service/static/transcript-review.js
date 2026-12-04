@@ -1,4 +1,5 @@
 import { $ } from "./common.js";
+import { renderTextDiff } from "./text-diff.js";
 
 // Align words, punctuation and whitespace separately. Bound the LCS table for long segments.
 function alignedRuns(original, final) {
@@ -117,10 +118,11 @@ export function initTranscriptReview() {
       else {
         const pair = document.createElement("dl");
         pair.className = "review-pair";
-        for (const [label,text] of [["로컬 원문", segment.local_text], ["최종문",segment.text]]) {
-          const column = document.createElement("div"), term = document.createElement("dt"), value = document.createElement("dd");
-          term.textContent = label; value.textContent = text;
-          column.append(term,value); pair.append(column);
+        const diff = renderTextDiff(segment.local_text, segment.text, "dd");
+        for (const [label, value] of [["로컬 원문", diff.left], ["최종문", diff.right]]) {
+          const column = document.createElement("div"), term = document.createElement("dt");
+          term.textContent = label;
+          column.append(term, value); pair.append(column);
         }
         alternative = pair;
       }

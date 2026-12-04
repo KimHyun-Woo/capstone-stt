@@ -1,4 +1,5 @@
 import { $, duration, json, money, showEstimatedCost, timecode } from "./common.js";
+import { renderTextDiff } from "./text-diff.js";
 
 const number = new Intl.NumberFormat("ko-KR", {maximumFractionDigits: 2});
 const ratio = value => number.format(value * 100) + "%";
@@ -77,9 +78,10 @@ export function initComparison(path, jobNow) {
       button.onclick = () => { back(); navigate(s.segment_id); };
       row.append(button);
       const pair = document.createElement("dl"); pair.className = "review-pair";
-      for (const [name,text] of [["로컬 원문", s.local_text], ["최종문", s.text]]) {
-        const col = document.createElement("div"), dt = document.createElement("dt"), dd = document.createElement("dd");
-        dt.textContent = name; dd.textContent = text; col.append(dt, dd); pair.append(col);
+      const diff = renderTextDiff(s.local_text, s.text, "dd");
+      for (const [name, dd] of [["로컬 원문", diff.left], ["최종문", diff.right]]) {
+        const col = document.createElement("div"), dt = document.createElement("dt");
+        dt.textContent = name; col.append(dt, dd); pair.append(col);
       }
       row.append(pair); items.append(row);
     }

@@ -769,3 +769,73 @@ def test_browser_review_progress_partial_cost_and_historical_result(tmp_path, br
                 release_first.set()
                 release_second.set()
                 page.close()
+
+
+@media
+@pytest.mark.browser
+def test_browser_word_diff_highlights_word_and_minor_changes(tmp_path, browser, monkeypatch):  # noqa: F811
+    def handler(req):
+        body = json.loads(req.content)
+        payload = json.loads(body["contents"][0]["parts"][1]["text"])
+        slots = payload["segments"]
+        # First chunk: real word change; second chunk: punctuation/spacing-only change
+        texts = []
+        for s in slots:
+            if payload["context_after"]:
+                texts.append({"id": s["id"], "text": s["draft"].replace("회의를", "안건을")})
+            else:
+                texts.append({"id": s["id"], "text": s["draft"].replace(" ", "")})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {"parts": [{"text": json.dumps({"segments": texts})}]},
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 10},
+            },
+        )
+
+    with service(tmp_path, handler) as (client, con, config, version):
+        path = submit(client, version).headers["location"]
+        with Worker(config, connections=con) as worker:
+            assert worker.run_once()
+        profile = tmp_path / "engine.json"
+        profile.write_text(config.local_engine.model_dump_json(), encoding="utf-8")
+        monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(profile))
+        monkeypatch.setenv("STT_FFMPEG", FFMPEG)
+        with socket.socket() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            port = candidate.getsockname()[1]
+        with live_server(config.data_dir, port) as api:
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            try:
+                page.goto(str(api.base_url) + path.removeprefix("/v1"))
+                page.locator("summary", has_text="구간 검수").click()
+                items = page.locator("#segments-list > li")
+                expect(items).to_have_count(2)
+                # First slot: word substitution uses diff-del and diff-ins
+                expect(items.nth(0).locator(".diff-del")).to_have_text("회의를")
+                expect(items.nth(0).locator(".diff-ins")).to_have_text("안건을")
+                expect(items.nth(0).locator(".segment-comparison p").nth(0)).to_have_text(
+                    "오늘 회의를"
+                )
+                expect(items.nth(0).locator(".segment-comparison p").nth(1)).to_have_text(
+                    "오늘 안건을"
+                )
+                # Second slot: spacing-only change uses diff-minor, not del/ins
+                expect(items.nth(1).locator(".diff-del")).to_have_count(0)
+                expect(items.nth(1).locator(".diff-ins")).to_have_count(0)
+                expect(items.nth(1).locator(".diff-minor")).to_have_count(2)
+                # Comparison page also highlights changed words
+                page.locator("#timings-heading").click()
+                page.locator("#open-comparison").click()
+                expect(page.locator("#comparison-changes .diff-del")).to_have_text("회의를")
+                expect(page.locator("#comparison-changes .diff-ins")).to_have_text("안건을")
+                assert not errors
+            finally:
+                page.close()
