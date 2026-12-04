@@ -38,9 +38,29 @@ export function initComparison(path, jobNow) {
       cost.effective_date ? "단가 기준 " + cost.effective_date : "",
       cost.source === "server" && cost.currency ? "서버 설정 단가" : cost.source === "job" ? "작업별 단가" : "",
     ].filter(Boolean).join(" · ");
-    const amounts = [["전체 CLOVA 예상액", amount(cost.full)], ["하이브리드 예상액", amount(cost.hybrid)],
+    const audio = data.audio;
+    const vertexAmount = usage => !cost.currency && usage.requests === 0 && Number(usage.amount) === 0 && usage.amount != null
+      ? "비용 없음 · 요청 0회" : amount(usage.amount);
+    const amounts = audio ? [["전체 CLOVA 예상액", amount(cost.full)],
+      ["이번 실행 Vertex 예상액", vertexAmount(audio.current)],
+      ["이전 시도 포함 누적 Vertex 예상액", vertexAmount(audio.cumulative)]]
+      : [["전체 CLOVA 예상액", amount(cost.full)], ["하이브리드 예상액", amount(cost.hybrid)],
       ["선택 구간 CLOVA", amount(cost.clova)], ["유료 LLM", amount(cost.llm)], ["원본 음성", duration(job.duration_ms)]];
-    if (job.metrics?.retranscription_ratio != null) amounts.push(["결과에 기록된 시도 구간", job.metrics.attempted_window_count + "개"]);
+    if (audio) {
+      const {current, cumulative} = audio;
+      const known = key => {
+        const value = cumulative[key];
+        return value == null ? "미보고" : value.toLocaleString("ko-KR") + (cumulative.partial_token_fields?.includes(key) ? " (일부 응답)" : "");
+      };
+      const reuse = audio.reused_pieces == null ? "미기록" : `${audio.reused_pieces}개`;
+      amounts.push(["이번 실행", `신규 요청 시도 ${current.requests}회 · 재사용 응답 ${reuse}${audio.reused_final ? " · 최종 결과 재사용" : ""}`],
+        ["누적 요청", `총 ${cumulative.requests}회 · 응답 미확인 ${cumulative.unknown_responses}회 · 토큰 사용량 미확인 ${cumulative.incomplete_usage}회`],
+        ["보고된 누적 입력 토큰", `${known("prompt_tokens")} · 이 중 오디오 ${known("audio_tokens")}`],
+        ["보고된 누적 출력·추론 토큰", `${known("output_tokens")} · 추론 ${known("thoughts_tokens")}`]);
+      if (cumulative.amount == null && cumulative.known_amount != null) amounts.push([cost.source === "job" ? "금액이 확인된 실행의 합계" : "확인된 토큰만의 예상액", amount(cumulative.known_amount)]);
+      if (cumulative.reason && cumulative.reason !== cost.reason) amounts.push(["누적 예상액 산정 근거", cumulative.reason]);
+    }
+    if (!audio && job.metrics?.retranscription_ratio != null) amounts.push(["결과에 기록된 시도 구간", job.metrics.attempted_window_count + "개"]);
     rows("comparison-amounts", amounts);
     const delta = quality.final_cer - quality.local_cer;
     $("comparison-quality").textContent = quality.reason || (delta === 0 ? "CER 변화 없음" :

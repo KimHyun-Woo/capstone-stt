@@ -1,4 +1,5 @@
 import { $, api, json, poll, message, badge, duration, llmLabel, localSttLabel, timestamp, timecode, percent, retranscriptionApplied, showEstimatedCost, workerAvailable, showMode } from "./common.js";
+import { audioProgress, audioScope, fallbackLabel, reviewLabel, reviewState } from "./audio-review.js";
 import { initResume } from "./resume.js";
 import { initHybridSummary } from "./hybrid-summary.js";
 import { initComparison } from "./comparison.js";
@@ -26,7 +27,7 @@ const clovaLabels = {
 };
 const stageLabels = {
   input_check: "입력 확인", audio_normalization: "음성 변환", local_transcription: "로컬 전사",
-  llm_risk: "LLM 위험도 판별", clova_retranscription: "CLOVA 구간 재전사", mock_pipeline: "Mock 처리",
+  audio_review: "Gemini 음성 검수", llm_risk: "LLM 위험도 판별", clova_retranscription: "CLOVA 구간 재전사", mock_pipeline: "Mock 처리",
   result_validation: "결과 검증", result_save: "결과 파일·DB 저장",
 };
 
@@ -49,6 +50,7 @@ function waitingForResponse(p) {
 
 function progressDetail(p, running = true) {
   if (!p) return "";
+  if (p.kind === "audio_review") return p.total ? `원래 청크 ${p.total}개 중 ${p.completed}개 검수 결과 확정` : "검수할 청크 없음";
   if (p.kind === "vad") return "말소리가 있는 구간을 찾고 있습니다.";
   const unit = p.kind === "clova" ? "묶음" : "구간";
   if (!p.total) return p.kind === "clova" ? "선택 구간 없음" : "처리할 대상 없음";
@@ -146,7 +148,7 @@ export function initJob() {
   const review = initTranscriptReview();
   const timeline = initTimeline(path);
   let currentJob, resultReady = false, downloading = false, timingRetries = 0, cancelling = false;
-  let refreshResults = true, segmentNote = "", segmentWarning = "", suppressResume = null;
+  let refreshResults = true, segmentNote = "", segmentWarning = "", suppressResume = false;
   const updateAudio = initLocalAudio(() => currentJob);
   const bindComparison = initComparison(path, () => currentJob);
   function elapsed(ms) {
@@ -202,12 +204,11 @@ export function initJob() {
   window.addEventListener("worker-status-change", waiting);
   function renderPartial(job) {
     const warning = job.warnings?.find(item => item.stage === "llm_risk");
-    const awaitingLocalResult = job.pipeline_mode === "local" && job.outcome === "partial_success" && !warning;
-    resumer.update(job, suppressResume ?? awaitingLocalResult);
-    $("job-partial").hidden = !segmentWarning && (job.outcome !== "partial_success" || awaitingLocalResult);
+    resumer.update(job, suppressResume);
+    $("job-partial").hidden = !segmentWarning && job.outcome !== "partial_success";
     $("job-partial-text").textContent = segmentWarning || (warning
       ? `LLM 판별에 실패해 로컬 전사문을 유지했습니다. 외부 재전사는 수행하지 않았습니다. ${warning.error.message}`
-      : "일부 구간의 재전사에 실패해 해당 구간의 로컬 원문을 유지했습니다. 구간 상세에서 확인할 수 있습니다.");
+      : "작업의 일부만 완료되었습니다. 저장된 전사문을 확인하거나 재개 계획을 조회할 수 있습니다.");
   }
   function renderJob(job) {
     currentJob = job;
@@ -219,7 +220,13 @@ export function initJob() {
     $("job-filename").textContent = job.original_filename;
     $("job-duration").textContent = duration(job.duration_ms);
     $("job-created").textContent = timestamp(job.created_at);
-    $("job-llm-mode").textContent = llmLabel(job.llm_provider || "none");
+    $("job-llm-mode").textContent = job.audio_review_mode
+      ? `Gemini 음성 검수 · ${job.audio_review_mode === "vertex_audio" ? "Vertex" : "모의 실행"} · 공백 검수 ${job.enable_gap_slots ? "켬" : "끔"}`
+      : llmLabel(job.llm_provider || "none");
+    const scope = job.audio_review_mode === "vertex_audio"
+      ? `접수 당시 전송 범위 · ${audioScope(job.enable_gap_slots)}(구간 안의 쉼과 앞뒤 최대 2초 포함), Whisper 초안과 앞뒤 문맥`
+      : job.audio_review_mode ? "모의 음성 검수 · 외부 전송 없음" : "";
+    message("job-audio-scope", scope);
     $("job-stt-mode").textContent = localSttLabel(job.local_stt_provider);
     $("job-lineage").hidden = !job.parent_job_id;
     if (job.parent_job_id) {
@@ -248,7 +255,7 @@ export function initJob() {
       const activeStage = job.timings?.stages?.findLast(stage => stage.status === "running");
       const p = activeStage?.progress;
       const phaseName = {vad: "말소리 탐지 중", whisper: "Whisper 로컬 전사 중", recheck: "누락 의심 구간 재검사 중"}[p?.kind];
-      const title = phaseName || (activeStage ? `${stageLabel(activeStage.stage, job.llm_provider)} 진행 중` : "작업을 처리하고 있습니다");
+      const title = audioProgress(p) || phaseName || (activeStage ? `${stageLabel(activeStage.stage, job.llm_provider)} 진행 중` : "작업을 처리하고 있습니다");
       const description = progressDetail(p) || "진행 상태를 자동으로 확인합니다. 이 페이지를 닫아도 서버의 작업은 계속됩니다.";
       if ($("processing-title").textContent !== title) $("processing-title").textContent = title;
       if ($("processing-description").textContent !== description) $("processing-description").textContent = description;
@@ -279,7 +286,10 @@ export function initJob() {
   function renderSegments(segments, exclusions, clovaWindows, qualityBySegment, exclusionPolicyVersion = null) {
     const fragment = document.createDocumentFragment();
     const showHours = currentJob.duration_ms >= 3_600_000;
-    const sources = { local: ["로컬", ""], retranscribed: ["재전사", "working"], retranscription_failed: ["재전사 실패 · 원문 유지", "partial"] };
+    const sources = {
+      local: ["로컬", ""], retranscribed: ["재전사", "working"],
+      retranscription_failed: ["재전사 실패 · 원문 유지", "partial"],
+    };
     for (const segment of segments) {
       const item = document.createElement("li"); item.className = "segment";
       item.dataset.segmentId = segment.segment_id;
@@ -294,10 +304,17 @@ export function initJob() {
       const source = document.createElement("span");
       const display = window
         ? [clovaLabels[window.state], window.state === "replaced" ? "working" : window.error ? "partial" : ""]
+        : currentJob.audio_review_mode ? [reviewLabel(segment), {failed: "partial", changed: "working", verified: ""}[reviewState(segment)]]
         : sources[segment.source] || ["출처 미확인", ""];
       source.className = `badge ${display[1]}`; source.textContent = display[0];
       header.append(time, source);
       item.append(header);
+      if (segment.fallback_reason || segment.boundary_note) {
+        const note = document.createElement("p"); note.className = "muted small";
+        const boundaries = {boundary_review: "인접 구간 경계 확인 필요", boundary_realigned: "인접 구간에서 중복 어구 정리", boundary_realigned_and_review: "중복 어구 정리 · 인접 구간 경계 확인 필요"};
+        note.textContent = [segment.fallback_reason && fallbackLabel(segment.fallback_reason), boundaries[segment.boundary_note]].filter(Boolean).join(" / ");
+        item.append(note);
+      }
       const spans = segment.llm_assessment?.spans || [];
       const original = Array.from(segment.local_text);
       const body = document.createElement("div");
@@ -341,11 +358,11 @@ export function initJob() {
           item.append(empty);
         }
       }
-      const quality = qualityBySegment.get(segment.segment_id);
+      const quality = qualityBySegment.get(segment.word_start === 0 ? segment.original_id : segment.segment_id);
       if (quality) {
         const details = document.createElement("details");
         const summary = document.createElement("summary");
-        summary.textContent = "구간 품질 지표 · 로컬 전사 기준";
+        summary.textContent = segment.original_id ? "원본 구간 전체 품질 · 로컬 전사 기준" : "구간 품질 지표 · 로컬 전사 기준";
         const values = document.createElement("dl");
         values.className = "quality-values";
         values.append(...qualityRows(quality));
@@ -387,6 +404,11 @@ export function initJob() {
     const clovaIncomplete = [...clovaWindows.values()].some(window => !!window.error);
     suppressResume = exclusions.size > 0 && !clovaIncomplete;
     const warnings = [];
+    if (collection.audio_review_error) warnings.push(`음성 검수 실패 · Whisper 원문 유지. ${collection.audio_review_error.message}`);
+    if (collection.review_slots) {
+      const failed = collection.review_slots.filter(s => s.fallback_reason).length;
+      if (failed) warnings.push(`검수 구간 ${failed}곳에서 응답을 적용하지 못했습니다. Whisper 초안이 있는 범위는 원문을 유지했습니다.`);
+    }
     const exclusionPolicyVersion = collection.llm?.position_filter?.policy_version || null;
     if (exclusions.size) {
       const kept = collection.segments.reduce((total, segment) => total + (segment.llm_assessment?.spans.length || 0), 0);
@@ -400,6 +422,8 @@ export function initJob() {
     }
     if (clovaIncomplete) {
       warnings.push("일부 CLOVA 구간의 Whisper 원문을 유지했습니다. 구간 상세에서 사유를 확인할 수 있습니다.");
+    } else if (job.pipeline_mode === "mock" && collection.segments.some(s => s.source === "retranscription_failed")) {
+      warnings.push("일부 구간의 재전사에 실패해 해당 구간의 로컬 원문을 유지했습니다. 구간 상세에서 확인할 수 있습니다.");
     }
     segmentWarning = warnings.join(" ");
     renderPartial(job);
@@ -408,6 +432,10 @@ export function initJob() {
       ? `Whisper v2 원본 · VAD 구간 ${summary.vad_region_count.toLocaleString("ko-KR")}개 · 단어 ${summary.word_count.toLocaleString("ko-KR")}개`
       : "");
     segmentNote = job.pipeline_mode === "local" ? "로컬 전사 원문입니다." : "Mock 예시 구간으로 생성한 결과이며 전체 음성을 인식한 전사문이 아닙니다.";
+    if (collection.audio_review_mode === "vertex_audio") segmentNote = "Vertex Gemini 음성 검수 결과입니다. 구간별로 Whisper 원문과 최종문을 비교할 수 있습니다.";
+    if (collection.audio_review_mode === "recorded_response" && !collection.audio_review_error) {
+      segmentNote = "모의 Gemini 음성 검수 결과입니다. 구간별로 Whisper 원문과 최종문을 비교할 수 있습니다.";
+    }
     if (collection.llm) segmentNote = `로컬 전사 원문입니다. ${collection.llm.model}의 의심 위치·위험도를 구간 상세에서 확인할 수 있습니다. 문장 교정·외부 재전사는 적용하지 않았습니다.`;
     if (collection.llm?.reused_batch_count) segmentNote += ` 이전에 성공한 판별 ${collection.llm.reused_batch_count}개 배치를 재사용했습니다.`;
     if (clova) {
@@ -421,11 +449,17 @@ export function initJob() {
     const qualityBySegment = new Map(
       (collection.quality?.segment_metrics || []).map(({ segment_id, metrics }) => [segment_id, metrics]),
     );
-    renderSegments(collection.segments, exclusions, clovaWindows, qualityBySegment, exclusionPolicyVersion);
-    const navigate = showHybridSummary(job, collection);
+    // Keep the original v2 rows in the API. Review, playback, filters and TXT use slot time order.
+    const segments = collection.review_slots?.map(s => ({
+      ...s, original_id: s.segment_id, segment_id: `slot-${s.chunk}-${s.slot_in_chunk}`,
+      source: s.fallback_reason ? "review_fallback" : s.segment_id === null ? "review_gap" : "gemini_reviewed",
+    })) ?? (collection.audio_review_error ? collection.segments.map(s => ({...s, fallback_reason: collection.audio_review_error.code})) : collection.segments);
+    const displayed = {...collection, segments};
+    renderSegments(segments, exclusions, clovaWindows, qualityBySegment, exclusionPolicyVersion);
+    const navigate = showHybridSummary(job, displayed);
     bindComparison(navigate);
-    timeline.load(job, collection, clovaWindows, navigate);
-    review.load(collection.segments);
+    timeline.load(job, displayed, clovaWindows, navigate);
+    review.load(segments, !!job.audio_review_mode);
   }
   function resultReader(resource, label, render) {
     const retry = $(`retry-${resource}`);
@@ -456,7 +490,8 @@ export function initJob() {
     if (job.status !== "completed") return;
     if (job.outcome === "failure") return timingPending(job) ? undefined : false;
     $("job-result").hidden = false;
-    $("result-mode-tag").textContent = job.pipeline_mode === "local" ? "LOCAL" : "MOCK";
+    $("job-clova-metrics").hidden = !!job.audio_review_mode;
+    $("result-mode-tag").textContent = job.audio_review_mode === "vertex_audio" ? "Whisper + Vertex" : job.audio_review_mode ? "음성 검수 · 모의" : job.pipeline_mode === "local" ? "LOCAL" : "MOCK";
     $("job-ratio").textContent = retranscriptionApplied(job);
     $("job-attempt-ratio").textContent = job.metrics.retranscription_ratio == null
       ? "기록 없음" : percent(job.metrics.retranscription_ratio);

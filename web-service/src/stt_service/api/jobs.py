@@ -41,6 +41,9 @@ router = APIRouter(prefix="/v1/jobs", tags=["jobs"], responses=ERROR_RESPONSES)
                         "properties": {
                             "file": {"type": "string", "format": "binary"},
                             "confirm_clova_audio": {"type": "boolean", "default": False},
+                            "confirm_vertex_version": {"type": "string", "format": "uuid"},
+                            "confirm_gemini_audio": {"type": "boolean", "default": False},
+                            "enable_gap_slots": {"type": "boolean", "default": False},
                             "duplicate_policy": {
                                 "type": "string",
                                 "enum": ["reject", "create"],
@@ -80,6 +83,9 @@ async def submit_job(
                 lease,
                 duplicate_policy=submission.duplicate_policy,
                 confirm_clova_audio=submission.confirm_clova_audio,
+                confirm_vertex_version=submission.confirm_vertex_version,
+                confirm_gemini_audio=submission.confirm_gemini_audio,
+                enable_gap_slots=submission.enable_gap_slots,
             )
     return JSONResponse(
         status_code=receipt.status_code,
@@ -153,7 +159,11 @@ def get_transcript(
             },
         )
     return Transcript(
-        job_id=job_id, pipeline_mode=result.pipeline_mode, outcome=result.outcome, text=result.text
+        job_id=job_id,
+        pipeline_mode=result.pipeline_mode,
+        outcome=result.outcome,
+        text=result.text,
+        audio_review_mode=result.audio_review.profile.mode if result.audio_review else None,
     )
 
 
@@ -165,6 +175,9 @@ def get_segments(request: Request, job_id: UUID) -> SegmentCollection:
         job_id=job_id,
         pipeline_mode=result.pipeline_mode,
         segments=result.segments,
+        audio_review_mode=result.audio_review.profile.mode if result.audio_review else None,
+        audio_review_error=result.audio_review.error if result.audio_review else None,
+        review_slots=result.audio_review.alignment.slots if result.audio_review and result.audio_review.alignment is not None else None,
         llm=result.llm,
         clova=ClovaRunView.from_run(result.clova) if result.clova else None,
         quality=result.quality,

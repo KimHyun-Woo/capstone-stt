@@ -1324,6 +1324,10 @@ footer {
   padding: 20px;
   overflow-wrap: anywhere
 }
+.recent-progress { display:block; width:7rem; height:.3rem; margin-top:.3rem; }
+.review-search { display:flex; align-items:center; gap:.5rem; margin-bottom:.75rem; }
+.review-search label { color:var(--muted); font-size:.82rem; }
+.review-search input { max-width:16rem; }
 .queue-position {
   display: block;
   margin-top: 4px
@@ -1496,6 +1500,8 @@ html:has(.connection-guide[open]) { overflow: hidden; scrollbar-gutter: stable }
 #timeline-vad span, .key-vad::before { background: #65aaa0; }
 #timeline-vad span { top: 3px; height: 21%; }
 .key-quiet::before { background: #e2e9f1; box-shadow: inset 0 0 0 1px #bac8d5; }
+.timeline-mark.verified, .key-verified::before { background: #91aabb; }
+.timeline-mark.boundary, .key-boundary::before { border-bottom: 3px solid #99601b; }
 .timeline-mark.risk, .key-risk::before { background: var(--risk-fill); }
 .timeline-mark.applied, .key-applied::before { background: #3879cc; }
 .timeline-mark.failed, .key-failed::before { background: var(--failed-fill); }

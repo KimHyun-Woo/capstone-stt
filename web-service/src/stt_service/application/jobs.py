@@ -45,7 +45,12 @@ class JobService:
         duplicate_policy="reject",
         request_key=None,
         confirm_clova_audio=False,
+        confirm_gemini_audio=False,
+        confirm_vertex_version=None,
+        enable_gap_slots=False,
     ) -> UploadReceipt:
+        if type(confirm_gemini_audio) is not bool or type(enable_gap_slots) is not bool:
+            raise ServiceError("INVALID_REQUEST", "잘못된 Gemini 음성 검수 옵션입니다.")
         if type(confirm_clova_audio) is not bool:
             raise ServiceError("INVALID_REQUEST", "잘못된 CLOVA 전송 확인 값입니다.")
         if duplicate_policy not in {"reject", "create"}:
@@ -66,6 +71,9 @@ class JobService:
                     reserved,
                     duplicate_policy=duplicate_policy,
                     confirm_clova_audio=confirm_clova_audio,
+                    confirm_gemini_audio=confirm_gemini_audio,
+                    confirm_vertex_version=confirm_vertex_version,
+                    enable_gap_slots=enable_gap_slots,
                 )
         job_id = str(uuid4())
         # Windows/POSIX path components are metadata only; never use them as a path.
@@ -94,6 +102,9 @@ class JobService:
                 extension,
                 duplicate_policy,
                 confirm_clova_audio=confirm_clova_audio,
+                confirm_gemini_audio=confirm_gemini_audio,
+                confirm_vertex_version=confirm_vertex_version,
+                enable_gap_slots=enable_gap_slots,
             )
             if lease.replaying:
                 return self.store.upload_replay(lease.reservation_id, fingerprint)
@@ -145,6 +156,12 @@ class JobService:
                 reservation_id=lease.reservation_id,
                 execution_resolver=self.execution_resolver,
                 confirm_clova_audio=confirm_clova_audio,
+                confirm_gemini_audio=confirm_gemini_audio,
+                confirm_vertex_version=confirm_vertex_version,
+                enable_gap_slots=enable_gap_slots,
+                audio_review_profile=self.config.audio_reviewer.profile
+                if self.config.audio_reviewer
+                else None,
             )
             return UploadReceipt.created(registered)
         except BaseException:

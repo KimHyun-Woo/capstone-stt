@@ -1,10 +1,12 @@
-import { $, duration, json, message } from "./common.js";
+import { $, duration, json, message, timecode } from "./common.js";
+
+import { audioScope } from "./audio-review.js";
 
 export function initResume(id) {
   const path = `/v1/jobs/${id}`, storage = `capstone.stt.resume.v1.${id}`;
   const validId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || "");
-  const names = { normalized_audio: "정규화 음성", local_baseline: "로컬 기준선", llm_batch: "성공한 LLM 배치", final_candidate: "검증된 최종 후보", local_transcription: "로컬 전사", llm_risk: "LLM 위험도 판별", result_save: "결과 검증·저장" };
-  Object.assign(names, {clova_selection: "CLOVA 구간 선택", clova_plan: "CLOVA 구간 계획", clova_mapping: "저장한 CLOVA 응답을 원본 구간에 배정", clova_attempt: "CLOVA 전송 기록", clova_result: "저장된 CLOVA 결과", clova_retranscription: "CLOVA 구간 재전사"});
+  const names = { normalized_audio: "정규화 음성", local_baseline: "로컬 기준선", llm_batch: "성공한 LLM 배치", final_candidate: "검증된 최종 후보", local_transcription: "로컬 전사", audio_review: "Gemini 음성 검수", llm_risk: "LLM 위험도 판별", result_save: "결과 검증·저장" };
+  Object.assign(names, {audio_plan: "음성 검수 계획", audio_split: "검수 반분할 기록", audio_piece: "검수 완료 구간", clova_selection: "CLOVA 구간 선택", clova_plan: "CLOVA 구간 계획", clova_mapping: "저장한 CLOVA 응답을 원본 구간에 배정", clova_attempt: "CLOVA 전송 기록", clova_result: "저장된 CLOVA 결과", clova_retranscription: "CLOVA 구간 재전사"});
   let plan = null, pending = null, busy = false;
   try {
     const saved = JSON.parse(sessionStorage.getItem(storage));
@@ -26,12 +28,18 @@ export function initResume(id) {
     $("reset-resume").disabled = busy;
   }
   function existing(id) { $("resume-existing").hidden = !validId(id); if (validId(id)) $("resume-existing").href = `/jobs/${id}`; }
-  function units(target, values) {
+  function units(target, values, ranges = []) {
+    const rangeByUnit = new Map(ranges.map(p => [p.unit_id, p]));
     const fragment = document.createDocumentFragment();
     for (const value of values) {
       const item = document.createElement("li");
       const unitNames = { after_transcription: "전사 완료 후 배치 확정", after_selection: "판별·선택 후 전송 구간 확정" };
       item.textContent = `${names[value.stage] || value.stage} · ${unitNames[value.unit_id] || value.unit_id}`;
+      const range = rangeByUnit.get(value.unit_id);
+      if (range) {
+        const showHours = range.end_ms >= 3600000;
+        item.append(` · ${timecode(range.start_ms, showHours)}–${timecode(range.end_ms, showHours)}`);
+      }
       fragment.append(item);
     }
     if (!values.length) { const item = document.createElement("li"); item.textContent = "없음"; fragment.append(item); }
@@ -49,7 +57,10 @@ export function initResume(id) {
       existing(plan.existing_job_id);
       if (plan.available) {
         $("resume-start-stage").textContent = `시작 단계: ${names[plan.from_stage] || plan.from_stage}`;
-        units("resume-reuse", plan.reused_units); units("resume-execute", plan.execute_units);
+        if (plan.enable_gap_slots != null) {
+          $("resume-start-stage").textContent += ` · 접수 당시 공백 검수 ${plan.enable_gap_slots ? "켬" : "끔"} (${audioScope(plan.enable_gap_slots)})`;
+        }
+        units("resume-reuse", plan.reused_units); units("resume-execute", plan.execute_units, plan.pending_audio || []);
         $("resume-consent").hidden = !plan.external_requests_required;
         $("confirm-resume-external").checked = false;
         $("resume-consent-text").textContent = plan.external_audio_ms != null
@@ -62,6 +73,10 @@ export function initResume(id) {
               : `${plan.external_scope} · 최대 ${plan.max_external_requests}회 · 대상 ${plan.external_segment_ids.length}구간(${duration(plan.external_audio_ms)}) · 이전 요청 ${plan.external_history_count}회 · 추가 금액 미확인`
             : `${plan.external_scope}. 음성은 보내지 않습니다. 추가 Vertex 시도 최대 ${plan.max_external_requests}회 · 계보의 이전 시도 ${plan.external_history_count}회 · ${plan.external_text_chars == null ? "전송 문자 수는 재전사 후 확정" : `전송 텍스트 ${plan.external_text_chars}문자(문맥·중복 포함), 대상 ${plan.external_segment_ids.length}구간`} · 추가 금액 미확인. 이전 응답이 불명확하면 중복 과금될 수 있습니다.`
           : "추가 외부 요청이 없습니다. 실행하지 않는 단계의 비용·시간을 새로 합산하지 않습니다.";
+        if (plan.unknown_audio_attempts != null) {
+          const scope = plan.external_requests_required ? `${plan.external_scope} · ${plan.pending_audio.length}개 범위(${duration(plan.external_audio_ms)})` : "추가 외부 전송 없음";
+          $("resume-external").textContent = `${scope} · 추가 최대 ${plan.max_external_requests}회 · 이전 ${plan.external_history_count}회 중 응답 미확인 ${plan.unknown_audio_attempts}회`;
+        }
       }
     } catch (error) { message("resume-error", error.message); $("resume-reason").textContent = "계획을 확인하지 못했습니다. 다시 확인할 수 있습니다."; }
     finally { busy = false; controls(); }

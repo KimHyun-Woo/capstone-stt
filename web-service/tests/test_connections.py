@@ -1,6 +1,5 @@
 """Provider management with fake secrets, synthetic media and HTTP doubles only."""
 
-import hashlib
 import json
 import os
 import sqlite3
@@ -25,7 +24,7 @@ from stt_service.adapters.db.models import ConnectionProbeRow, ConnectionVersion
 from stt_service.adapters.db.store import SCHEMA_VERSION, Store
 from stt_service.config import RuntimeConfig
 from stt_service.domain.connections import VersionAction
-from stt_service.domain.llm import RISK_PROMPT_VERSION, VertexRiskConfig
+from stt_service.domain.llm import VertexRiskConfig
 from stt_service.domain.models import ServiceError, utc_now
 from stt_service.main import create_app
 from stt_service.worker import Worker
@@ -169,13 +168,17 @@ def test_profile_validation_and_legacy_adc_fingerprint_stay_compatible(client):
         max_output_tokens=2048,
     )
     profile_value = VertexRiskConfig(**old)
-    legacy = profile_value.model_dump(exclude={"auth_mode"}) | {
-        "prompt_version": RISK_PROMPT_VERSION,
-        "provider": "vertex_gemini",
-    }
+    # Frozen from the pre-audio ADC profile at afad99d; new model fields must not change it.
+    expected = "df59e83dd62522cbadf172dce312a93e5aec54564162d01088114af924981d93"
+    assert profile_value.fingerprint == expected
     assert (
-        profile_value.fingerprint
-        == hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
+        VertexRiskConfig(
+            **old,
+            allow_job_audio_export=True,
+            audio_max_requests_per_job=4,
+            audio_max_hedge_calls=1,
+        ).fingerprint
+        == expected
     )
 
 

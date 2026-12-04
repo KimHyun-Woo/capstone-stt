@@ -162,6 +162,8 @@ class Store:
                 values["billing_policy_version"] = (
                     "clova-estimated-15s-v1"
                     if values["cloud_stt_provider"] == "clova"
+                    else "vertex-audio-v1"
+                    if values["audio_review_provider"] == "vertex_gemini_live"
                     else "vertex-llm-v1"
                     if values["llm_provider"] == "vertex_gemini"
                     else "no-external-v1"
@@ -195,6 +197,10 @@ class Store:
         reservation_id=None,
         execution_resolver=None,
         confirm_clova_audio=False,
+        confirm_gemini_audio=False,
+        confirm_vertex_version=None,
+        enable_gap_slots=False,
+        audio_review_profile=None,
     ) -> JobRow:
         with Session(self.engine, expire_on_commit=False) as session:
             session.exec(text("BEGIN IMMEDIATE"))
@@ -205,6 +211,43 @@ class Store:
             execution = ExecutionSettings.model_validate_json(settings.settings_json).for_new_jobs()
             if execution_resolver is not None:
                 execution = execution_resolver(session, execution)
+            live = execution.audio_review_provider == "vertex_gemini_live"
+            if live:
+                audio_review_profile = execution.audio_review_profile
+            if (live and not execution.vertex_connection_version) or confirm_vertex_version != (
+                execution.vertex_connection_version if live else None
+            ):
+                raise ServiceError(
+                    "EXTERNAL_CONFIRMATION_REQUIRED",
+                    "적용된 Vertex 연결·호출 한도를 확인한 뒤 다시 제출해 주세요.",
+                )
+            if execution.audio_review_provider != "none":
+                if confirm_clova_audio:
+                    raise ServiceError(
+                        "EXTERNAL_CONFIRMATION_REQUIRED",
+                        "Gemini 음성 검수 설정으로 변경되었습니다. 제출 설정을 다시 확인해 주세요.",
+                    )
+                if live and not confirm_gemini_audio:
+                    raise ServiceError(
+                        "EXTERNAL_CONFIRMATION_REQUIRED",
+                        "Gemini 음성·전사 문맥 전송 범위를 확인해 주세요.",
+                    )
+                if audio_review_profile is None:
+                    raise ServiceError(
+                        "ENGINE_UNAVAILABLE", "Gemini 음성 검수 실행체가 준비되지 않았습니다."
+                    )
+                execution = execution.model_copy(
+                    update={
+                        "audio_review_profile": audio_review_profile,
+                        "gemini_audio_confirmed": live,
+                        "enable_gap_slots": enable_gap_slots,
+                    }
+                )
+            elif confirm_gemini_audio or enable_gap_slots:
+                raise ServiceError(
+                    "EXTERNAL_CONFIRMATION_REQUIRED",
+                    "Gemini 음성 검수 설정이 변경되었습니다. 제출 설정을 다시 확인해 주세요.",
+                )
             if execution.cloud_stt_provider == "clova":
                 if execution.budget_ratio > 0 and not confirm_clova_audio:
                     raise ServiceError(

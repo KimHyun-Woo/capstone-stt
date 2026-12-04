@@ -12,6 +12,7 @@ class CheckpointWriter:
     def __init__(self, store, files, job, worker_id):
         self.store, self.files, self.job, self.worker_id = store, files, job, worker_id
         self.normalized = None
+        self.normalized_sha256 = None
 
     def ensure_capacity(self, additional_bytes):
         try:
@@ -43,6 +44,7 @@ class CheckpointWriter:
             )
             self.store.record_checkpoint(row, self.worker_id)
             if stage == "normalized_audio":
+                self.normalized_sha256 = artifact.sha256
                 self.normalized = self.files.resolve(self.job.job_id, artifact.relative_path)
         except Exception as exc:
             # A DB commit may be ambiguous: retain the immutable artifact for diagnosis.

@@ -19,6 +19,7 @@ from stt_service.adapters.engines.clova import ClovaClient
 from stt_service.adapters.engines.vertex import VertexRiskAssessor
 from stt_service.adapters.provider_probe import probe
 from stt_service.adapters.secrets import WindowsSecrets
+from stt_service.domain.audio_review import AudioReviewProfile
 from stt_service.domain.connections import ClovaProfile, clova_url, header_secret
 from stt_service.domain.intake import validate_key
 from stt_service.domain.llm import VertexRiskConfig
@@ -113,8 +114,28 @@ class ProviderConnections:
                 if head.active_version
                 else None
             )
+        live = None
+        if (
+            head
+            and head.managed
+            and head.active_version
+            and profile.allow_job_audio_export
+            and engine_provider(self.config.local_engine) == "v2"
+        ):
+            live = AudioReviewProfile(
+                connection_revision=head.active_version,
+                mode="vertex_audio",
+                model=profile.model,
+                location=profile.location,
+                billing_policy="vertex-audio-tokens",
+                max_external_requests=profile.audio_max_requests_per_job,
+                max_hedge_calls=profile.audio_max_hedge_calls,
+            )
         return replace(
-            self.config, vertex_llm=profile, clova_job_ready=self._active_clova(session) is not None
+            self.config,
+            live_audio_profile=live,
+            vertex_llm=profile,
+            clova_job_ready=self._active_clova(session) is not None,
         )
 
     def current_config(self):
@@ -122,6 +143,20 @@ class ProviderConnections:
             return self._config(session)
 
     def validate_selection(self, session, execution):
+        if (
+            execution.audio_review_provider == "vertex_gemini_live"
+            and not self._config(session).live_audio_profile
+        ):
+            raise ServiceError(
+                "ENGINE_UNAVAILABLE", "작업 음성 전송을 허용한 Vertex 연결 버전을 적용해 주세요."
+            )
+        if (
+            execution.audio_review_provider == "vertex_gemini"
+            and self.config.audio_reviewer is None
+        ):
+            raise ServiceError(
+                "ENGINE_UNAVAILABLE", "Gemini 음성 검수 실행체가 준비되지 않았습니다."
+            )
         if execution.pipeline_mode == "local" and execution.local_stt_provider != engine_provider(
             self.config.local_engine
         ):
@@ -145,6 +180,14 @@ class ProviderConnections:
         if execution.cloud_stt_provider == "clova":
             row = self._active_clova(session)
             execution = execution.model_copy(update={"clova_connection_version": row.version_id})
+        if execution.audio_review_provider == "vertex_gemini_live":
+            profile = self._config(session).live_audio_profile
+            return execution.model_copy(
+                update={
+                    "vertex_connection_version": profile.connection_revision,
+                    "audio_review_profile": profile,
+                }
+            )
         if execution.llm_provider != "vertex_gemini":
             return execution.model_copy(update={"vertex_connection_version": None})
         head = session.get(ConnectionHeadRow, "vertex_gemini")
@@ -345,6 +388,23 @@ class ProviderConnections:
                         else "no-external-v1"
                         if values["pipeline_mode"] == "local"
                         else "mock-15s-v1",
+                    )
+                    setting.settings_json = ExecutionSettings.model_validate(
+                        values
+                    ).model_dump_json()
+                    setting.revision += 1
+                    session.add(setting)
+            if provider == "vertex_gemini" and (
+                not head.active_version
+                or not self._profile(
+                    self.version(session, provider, head.active_version)
+                ).allow_job_audio_export
+            ):
+                setting = session.get(SettingsRow, 1)
+                values = ExecutionSettings.model_validate_json(setting.settings_json).model_dump()
+                if values["audio_review_provider"] == "vertex_gemini_live":
+                    values.update(
+                        audio_review_provider="none", billing_policy_version="no-external-v1"
                     )
                     setting.settings_json = ExecutionSettings.model_validate(
                         values

@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .audio_review import AudioReviewProfile, AudioReviewProvider
+
 SUPPORTED_EXTENSIONS = (".wav", ".flac", ".mp3", ".aac", ".m4a")
 JobStatus = Literal["queued", "running", "completed", "cancelled"]
 Outcome = Literal["success", "partial_success", "failure"]
@@ -60,9 +62,17 @@ class ExecutionSettings(BaseModel):
     budget_ratio: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
     budget_basis: Literal["cloud_stt_cost_ratio"] = "cloud_stt_cost_ratio"
     billing_policy_version: Literal[
-        "mock-15s-v1", "no-external-v1", "vertex-llm-v1", "clova-estimated-15s-v1"
+        "mock-15s-v1",
+        "no-external-v1",
+        "vertex-llm-v1",
+        "clova-estimated-15s-v1",
+        "vertex-audio-v1",
     ] = "mock-15s-v1"
     local_engine_revision: str | None = None
+    audio_review_provider: AudioReviewProvider = "none"
+    audio_review_profile: AudioReviewProfile | None = None
+    gemini_audio_confirmed: bool = Field(default=False, strict=True)
+    enable_gap_slots: bool = Field(default=False, strict=True)
 
     def for_new_jobs(self):
         if self.cloud_stt_provider == "clova":
@@ -71,6 +81,23 @@ class ExecutionSettings(BaseModel):
 
     @model_validator(mode="after")
     def consistent_mode(self):
+        if self.audio_review_provider != "none":
+            if self.audio_review_profile:
+                live = self.audio_review_provider == "vertex_gemini_live"
+                if live != (self.audio_review_profile.mode == "vertex_audio") or (
+                    live
+                    and self.vertex_connection_version
+                    != self.audio_review_profile.connection_revision
+                ):
+                    raise ValueError("Audio review profile differs from provider or version")
+            if (self.local_stt_provider, self.llm_provider, self.cloud_stt_provider) != (
+                "v2",
+                "none",
+                "none",
+            ):
+                raise ValueError("Gemini audio review requires a v2-only baseline")
+        elif self.audio_review_profile or self.gemini_audio_confirmed or self.enable_gap_slots:
+            raise ValueError("Audio review metadata requires the Gemini audio mode")
         expected = (
             (
                 "local",
@@ -80,6 +107,8 @@ class ExecutionSettings(BaseModel):
                 else "none",
                 "clova-estimated-15s-v1"
                 if self.cloud_stt_provider == "clova"
+                else "vertex-audio-v1"
+                if self.audio_review_provider == "vertex_gemini_live"
                 else "vertex-llm-v1"
                 if self.llm_provider == "vertex_gemini"
                 else "no-external-v1",
@@ -102,6 +131,7 @@ class ExecutionSettings(BaseModel):
 
 class SettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    audio_review_provider: AudioReviewProvider | None = None
     clova_transfer_mode: Literal["individual", "concatenated"] | None = None
     expected_revision: int = Field(ge=1, strict=True)
     budget_ratio: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, strict=True)

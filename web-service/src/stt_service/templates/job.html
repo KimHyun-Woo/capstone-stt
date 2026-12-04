@@ -19,7 +19,16 @@
 <p id="job-partial" class="alert warning" hidden><span id="job-partial-text"></span> <button type="button" id="review-warning" class="button quiet small" hidden>해당 구간 보기</button></p>
 <div id="job-result" hidden>
   <section class="panel transcript-panel" aria-labelledby="transcript-heading">
-    <div class="panel-heading"><h2 id="transcript-heading">최종 전사문</h2><div class="transcript-actions"><span class="mock-tag" id="result-mode-tag">확인 중</span><button id="open-review" type="button" class="button quiet small" aria-controls="job-review" hidden>검수하기</button><button id="download-txt" class="button primary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>TXT 저장</button><button id="copy-transcript" class="button secondary small" type="button" disabled>전사문 복사</button></div></div>
+    <div class="panel-heading">
+      <h2 id="transcript-heading">최종 전사문</h2>
+      <div class="transcript-actions">
+        <span class="mock-tag" id="result-mode-tag">확인 중</span>
+        <button id="open-review" type="button" class="button quiet small" aria-controls="job-review" hidden>검수하기</button>
+        <button id="open-comparison" type="button" class="button secondary small" aria-controls="comparison-view">비용·품질 비교</button>
+        <button id="download-txt" class="button primary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>TXT 저장</button>
+        <button id="copy-transcript" class="button secondary small" type="button" disabled>전사문 복사</button>
+      </div>
+    </div>
     <p id="transcript-error" class="alert error" role="alert" hidden></p>
     <button id="retry-transcript" type="button" class="button secondary small" hidden>전사문 다시 조회</button>
     <pre id="transcript-text" class="transcript" tabindex="0" hidden></pre>
@@ -36,7 +45,7 @@
       <div class="timeline-row"><span>음성·전사</span><div id="timeline-audio" class="timeline-track"><div id="timeline-vad" aria-hidden="true"></div><div id="timeline-local"></div></div></div>
       <div class="timeline-row"><span>검수 위치</span><div id="timeline-review" class="timeline-track"></div></div>
       </div>
-      <div class="timeline-legend small muted"><span class="key-local">전사 구간</span><span id="vad-key" class="key-vad" hidden>음성 감지</span><span id="quiet-key" class="key-quiet" hidden>음성 미감지</span><span class="key-risk">LLM 의심</span><span class="key-applied">CLOVA 반영</span><span class="key-failed">실패·미확정</span></div>
+      <div class="timeline-legend small muted"><span class="key-local">전사 구간</span><span id="vad-key" class="key-vad" hidden>음성 감지</span><span id="quiet-key" class="key-quiet" hidden>음성 미감지</span><span id="timeline-risk-key" class="key-risk">LLM 의심</span><span id="timeline-verified-key" class="key-verified" hidden>검수 후 동일</span><span id="timeline-boundary-key" class="key-boundary" hidden>경계 표시</span><span id="timeline-applied-key" class="key-applied">CLOVA 반영</span><span id="timeline-failed-key" class="key-failed">실패·미확정</span></div>
       <p id="timeline-info" class="muted small" role="status"></p>
       <button id="retry-vad" class="button quiet small" type="button" hidden>음성 감지 범위 다시 조회</button>
     </section>
@@ -49,8 +58,9 @@
       <span id="audio-file-warning" class="small" role="status"></span>
     </div>
     <label id="review-mode-label" hidden>보기 <select id="review-mode"><option value="final">구간 상세</option><option value="highlight">변경·의심 강조</option><option value="compare">로컬 vs 최종 비교</option></select></label>
+    <div class="review-search" id="review-search" hidden><label for="review-query">구간 검색</label><input id="review-query" type="search" placeholder="원문 또는 최종문"><span id="review-matches" class="muted small" role="status"></span></div>
     <div id="review-filters" role="group" aria-label="구간 필터" hidden>
-      {% for key, label in [('local','전체'), ('changed','문장 변경'), ('replaced','CLOVA 반영'), ('suspect','LLM 의심'), ('failed','실패·미확정')] %}
+      {% for key, label in [('local','전체'), ('changed','문장 변경'), ('replaced','CLOVA 반영'), ('suspect','LLM 의심'), ('failed','실패·미확정'), ('verified','검수 후 동일'), ('boundary','경계 확인')] %}
       <button {% if key == 'local' %}id="show-all-segments"{% endif %} type="button" data-filter="{{ key }}" aria-controls="segments-list"><span>{{ label }}</span> <strong></strong></button>
       {% endfor %}
     </div>
@@ -79,9 +89,9 @@
 <details class="panel timings-panel" aria-labelledby="timings-heading">
   <summary id="timings-heading">처리 기록</summary>
   <dl class="record-meta metadata"><div><dt>로컬 STT</dt><dd id="job-stt-mode">확인 중…</dd></div><div><dt>LLM</dt><dd id="job-llm-mode">확인 중…</dd></div><div class="job-id"><dt>작업 ID</dt><dd>{{ job_id }}</dd></div></dl>
+  <p id="job-audio-scope" class="muted small" hidden></p>
   <p id="job-llm-usage" class="muted small" hidden></p>
   <div id="job-record-results" hidden>
-    <button id="open-comparison" type="button" class="button secondary small">비용·품질 비교</button>
     <p id="result-note" class="muted small"></p>
     <section id="hybrid-summary" class="hybrid-summary" aria-labelledby="hybrid-heading" hidden>
       <h2 id="hybrid-heading">하이브리드 처리 요약</h2>
@@ -103,7 +113,7 @@
       <p id="quality-note" class="muted small">미측정</p>
       <dl id="quality-values" class="quality-values" hidden></dl>
     </section>
-    <dl class="metrics"><div><dt>재전사 반영 비율</dt><dd id="job-ratio">—</dd></div><div><dt>재전사 시도 비율</dt><dd id="job-attempt-ratio">—</dd><dt class="small muted">실패·미확정</dt><dd class="metric-note" id="job-failed-count">—</dd></div><div><dt>예상 비용</dt><dd id="job-cost">미설정</dd></div><div><dt>예상 과금 음성</dt><dd id="job-billing">—</dd></div></dl>
+    <dl class="metrics" id="job-clova-metrics"><div><dt>재전사 반영 비율</dt><dd id="job-ratio">—</dd></div><div><dt>재전사 시도 비율</dt><dd id="job-attempt-ratio">—</dd><dt class="small muted">실패·미확정</dt><dd class="metric-note" id="job-failed-count">—</dd></div><div><dt>예상 비용</dt><dd id="job-cost">미설정</dd></div><div><dt>예상 과금 음성</dt><dd id="job-billing">—</dd></div></dl>
   </div>
   <h2>단계별 소요 시간</h2>
   <button id="download-timings" type="button" class="button secondary small" disabled>시간 기록 저장</button>

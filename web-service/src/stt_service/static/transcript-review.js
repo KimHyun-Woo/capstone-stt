@@ -130,7 +130,9 @@ export function initTranscriptReview() {
   }
   mode.onchange = render;
   return {
-    load(items) {
+    load(items, audioReview) {
+      mode.querySelector('[value="highlight"]').textContent = audioReview ? "변경 강조" : "변경·의심 강조";
+      $("review-legend").textContent = audioReview ? "변경된 표현을 선택하면 Whisper 원문을 확인할 수 있습니다." : "파란색은 문장 변경, 점선 밑줄은 LLM 의심 위치입니다. 표현을 선택하면 원문과 판별 근거를 확인할 수 있습니다.";
       entry.hidden = !items.length;
       segments = items; $("review-mode-label").hidden = !items.length;
       if (!items.length) mode.value = "final";

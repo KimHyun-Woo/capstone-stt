@@ -10,6 +10,9 @@ CheckpointStage = Literal[
     "v2_output",
     "local_baseline",
     "llm_batch",
+    "audio_plan",
+    "audio_piece",
+    "audio_split",
     "clova_plan",
     "clova_attempt",
     "clova_result",
@@ -42,6 +45,11 @@ def checkpoint(stage: CheckpointStage, unit_id: str, data: dict | Path, **metada
 def saved_audio() -> Path | None:
     writer = _writer.get()
     return writer.normalized if writer is not None else None
+
+
+def saved_audio_sha256() -> str | None:
+    writer = _writer.get()
+    return writer.normalized_sha256 if writer is not None else None
 
 
 def checkpoint_active() -> bool:

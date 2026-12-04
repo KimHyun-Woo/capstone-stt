@@ -3,6 +3,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from stt_service.adapters.engines.recorded_review import load_recorded_reviewer
+from stt_service.domain.audio_review import AudioReviewer, AudioReviewProfile
 from stt_service.domain.llm import OllamaRiskConfig, VertexRiskConfig
 from stt_service.domain.local_engine import EngineConfig, load_engine_config
 
@@ -28,6 +30,8 @@ class RuntimeConfig:
     max_stored_bytes: int = 64 * 1024**3
     min_free_disk_bytes: int = 1024**3
     upload_idle_timeout_seconds: float = 60
+    audio_reviewer: AudioReviewer | None = None
+    live_audio_profile: AudioReviewProfile | None = None
 
     def __post_init__(self):
         if (
@@ -86,8 +90,10 @@ class RuntimeConfig:
         )
         if os.environ.get("STT_VERTEX_CONFIG") and not vertex_path.is_file():
             raise ValueError("STT_VERTEX_CONFIG file missing")
+        recorded_review = os.environ.get("STT_AUDIO_REVIEW_FIXTURE")
         return cls(
             data_dir=data_dir,
+            audio_reviewer=load_recorded_reviewer(Path(recorded_review)) if recorded_review else None,
             ffprobe=probe,
             ffmpeg=ffmpeg,
             local_engine=engine,

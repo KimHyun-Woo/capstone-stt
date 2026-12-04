@@ -1,8 +1,11 @@
 import { $, json, poll, message, bytes, timestamp, badge, retranscriptionApplied, showEstimatedCost, localSttLabel, llmLabel } from "./common.js";
+import { audioProgress } from "./audio-review.js";
 import { initUploads } from "./uploads.js";
 
 function engineBadges(job) {
   const labels = [localSttLabel(job.local_stt_provider)];
+  if (job.audio_review_mode === "vertex_audio") labels.push("Vertex Gemini 음성 검수");
+  if (job.audio_review_mode === "recorded_response") labels.push("Gemini 음성 검수 · 모의");
   if (job.llm_provider && job.llm_provider !== "none") labels.push(llmLabel(job.llm_provider));
   if (job.cloud_stt_provider === "clova") labels.push(job.budget_ratio === 0 ? "CLOVA · 예산 0%" : "CLOVA Speech");
   return labels.map(label => {
@@ -88,7 +91,18 @@ export function initJobs() {
       field("filename").href = `/jobs/${encodeURIComponent(job.job_id)}${search}${search ? "&" : "?"}from=recent`;
       field("created").textContent = timestamp(job.created_at);
       badge(field("status"), job);
-      field("position").textContent = job.queue_position ? `대기 ${job.queue_position}번째` : "";
+      const stage = job.status === "running" && job.timings?.stages?.findLast(s => s.status === "running");
+      const progress = stage?.progress;
+      const audioLabel = audioProgress(progress);
+      const bar = field("progress");
+      bar.hidden = !audioLabel;
+      if (audioLabel) {
+        bar.max = progress.total;
+        bar.value = progress.completed;
+        bar.setAttribute("aria-label", audioLabel);
+      }
+      const phase = job.audio_review_mode && stage && {local_transcription: "로컬 전사 중", audio_review: "Gemini 음성 검수 중", result_save: "저장 중"}[stage.stage];
+      field("position").textContent = audioLabel || phase || (job.queue_position ? `대기 ${job.queue_position}번째` : "");
       const cancel = field("cancel");
       cancel.hidden = job.status !== "queued";
       cancel.disabled = cancelling.has(job.job_id);

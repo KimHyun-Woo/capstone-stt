@@ -20,14 +20,18 @@ export function initConnections() {
     return prefix === "vertex" ? {
       auth_mode: $("vertex-auth").value, project_id: $("vertex-auth").value === "adc" ? $("vertex-project").value : null,
       location: $("vertex-auth").value === "adc" ? $("vertex-location").value : "global", model: $("vertex-model").value,
+      audio_max_hedge_calls: Number($("vertex-audio-hedges").value),
+      audio_max_requests_per_job: Number($("vertex-audio-max").value), allow_job_audio_export: $("vertex-audio-export").checked,
       max_requests_per_job: Number($("vertex-max-requests").value), max_output_tokens: Number($("vertex-max-output").value), allow_text_export: $("vertex-export").checked,
     } : { language: $("clova-language").value, allow_audio_export: $("clova-export").checked, allow_job_audio_export: $("clova-job-export").checked };
   }
   function stored(prefix) {
     const row = version(prefix);
-    return !!row && !row.revoked && row.credential_configured && !$(`${prefix}-secret`).value &&
+    if (!row) return false;
+    const config = prefix === "vertex" ? {allow_job_audio_export: false, audio_max_requests_per_job: 64, audio_max_hedge_calls: 0, ...row.config} : row.config;
+    return !row.revoked && row.credential_configured && !$(`${prefix}-secret`).value &&
       (prefix !== "clova" || !$("clova-url").value) &&
-      Object.entries(inputConfig(prefix)).every(([key, value]) => row.config[key] === value);
+      Object.entries(inputConfig(prefix)).every(([key, value]) => config[key] === value);
   }
   function controls() {
     for (const prefix of prefixes) {
@@ -48,7 +52,7 @@ export function initConnections() {
         const allowed = prefix === "vertex" ? config.allow_text_export : config.allow_job_audio_export;
         const model = prefix === "vertex" ? config.model : "CLOVA Speech";
         target = matchesVersion
-          ? `적용 대상 · ${row.version_id.slice(0, 8)} · ${model} · ${scope} 전송 ${allowed ? "허용" : "차단"}`
+          ? `적용 대상 · ${row.version_id.slice(0, 8)} · ${model} · ${scope} 전송 ${allowed ? "허용" : "차단"}${prefix === "vertex" ? " · 음성 검수 " + (config.allow_job_audio_export ? "허용" : "차단") : ""}`
           : "입력값이 등록한 버전과 다릅니다. ‘새 버전 등록’ 후 적용하세요.";
       }
       message(`${prefix}-apply-target`, target);
@@ -77,6 +81,9 @@ export function initConnections() {
         $("vertex-project").value = config.project_id || "";
         $("vertex-location").value = config.location;
         $("vertex-model").value = config.model;
+        $("vertex-audio-hedges").value = config.audio_max_hedge_calls ?? 0;
+        $("vertex-audio-max").value = config.audio_max_requests_per_job ?? 64;
+        $("vertex-audio-export").checked = !!config.allow_job_audio_export;
         $("vertex-max-requests").value = config.max_requests_per_job;
         $("vertex-max-output").value = config.max_output_tokens;
         $("vertex-export").checked = config.allow_text_export;
@@ -140,6 +147,7 @@ export function initConnections() {
       : `로컬 설정 검사에 실패했습니다. ${result.code ? `${result.code} · ` : ""}인증 준비와 입력값을 확인하세요.`;
     if (kind === "publish") {
       if (prefix === "clova") return `${label} 연결 버전을 적용했습니다. ${clovaAvailability(selected(prefix))}`;
+      if (version(prefix)?.config.allow_job_audio_export) return `${label} 연결 버전을 적용했습니다. 로컬 v2와 Vertex 음성 검수를 선택할 수 있습니다.`;
       if (!version(prefix)?.config.allow_text_export) return `${label} 연결 버전을 적용했습니다. 전사에 사용하려면 텍스트 전송을 허용한 버전을 등록하고 적용하세요.`;
       return `${label} 연결 버전을 적용했습니다. ${selected(prefix).pipeline_ready ? "전사 설정에서 Vertex Gemini를 선택하고 저장하세요." : "전사에 사용하려면 로컬 STT 실행체를 설정하세요."}`;
     }

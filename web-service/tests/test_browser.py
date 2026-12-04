@@ -15,6 +15,7 @@ from test_worker import LongInspector
 from test_worker_process import blocking_worker, wait_for, worker_command
 
 from stt_service.adapters.engines.mock import MockPipeline
+from stt_service.api.schemas import ResumePreview
 from stt_service.config import RuntimeConfig
 from stt_service.main import create_app
 from stt_service.worker import Worker
@@ -484,6 +485,28 @@ def test_browser_settings_conflict_and_new_job_only(web):
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     screenshot(page, "settings-narrow")
+
+
+def test_audio_resume_timecodes_in_long_recording(web):
+    page, api, data = web
+    job_id = seed(data, MockPipeline(failed_windows=frozenset({"w0001"})))
+    ranges = [
+        {"unit_id": "chunk-40", "start_ms": 3598000, "end_ms": 3601000},
+        {"unit_id": "chunk-41", "start_ms": 3625000, "end_ms": 3652000},
+    ]
+    preview = ResumePreview(
+        available=True, from_stage="audio_review", external_requests_required=True,
+        max_external_requests=2, unknown_audio_attempts=0, external_audio_ms=30000,
+        external_scope="남은 음성 검수 구간", pending_audio=ranges,
+        execute_units=[{"stage": "audio_review", "unit_id": r["unit_id"]} for r in ranges],
+    )
+    page.route("**/resume-plan", lambda route: route.fulfill(json=preview.model_dump(mode="json")))
+    page.goto(str(api.base_url) + f"/jobs/{job_id}")
+    page.locator("#check-resume").click()
+    units = page.locator("#resume-execute li")
+    expect(units.nth(0)).to_contain_text("00:59:58–01:00:01")
+    expect(units.nth(1)).to_contain_text("01:00:25–01:00:52")
+    expect(page.locator("#resume-external")).to_contain_text("2개 범위(30초)")
 
 
 def test_browser_partial_failure_safe_text_and_narrow_layout(web):

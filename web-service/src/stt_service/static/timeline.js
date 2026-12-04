@@ -1,3 +1,4 @@
+import { reviewState, reviewLabel } from "./audio-review.js";
 import { $, json, timecode } from "./common.js";
 
 export function initTimeline(path) {
@@ -87,12 +88,17 @@ export function initTimeline(path) {
       const state = model.windows.get(segment.segment_id)?.state;
       const labels = [], styles = [];
       if (state === "replaced") { labels.push("CLOVA 반영"); styles.push("applied"); }
+      if (model.collection.audio_review_mode) {
+        labels.push(reviewLabel(segment));
+        styles.push({changed: "applied", verified: "verified", failed: "failed"}[reviewState(segment)]);
+        if (segment.boundary_note) { labels.push("경계 표시"); styles.push("boundary"); }
+      }
       if (["failed", "mapping_failed", "unconfirmed"].includes(state) || (!state && segment.source === "retranscription_failed")) {
         labels.push("실패·미확정"); styles.push("failed");
       }
       if (segment.llm_assessment?.spans.length) { labels.push("LLM 의심"); styles.push("risk"); }
       const label = ["전사 구간", ...labels].join(" · ");
-      marker(audioMarks, segment, "local-mark", label);
+      if (segment.original_id !== null || segment.text) marker(audioMarks, segment, "local-mark", label);
       if (labels.length) marker(reviewMarks, segment, styles.join(" "), label);
     }
     local.replaceChildren(audioMarks);
@@ -118,6 +124,11 @@ export function initTimeline(path) {
   return {
     load(job, collection, windows, navigate) {
       model = {length: job.duration_ms, collection, windows, navigate};
+      const audio = !!collection.audio_review_mode;
+      $("timeline-applied-key").textContent = audio ? "Gemini 교정" : "CLOVA 반영";
+      $("timeline-failed-key").textContent = audio ? "원문 복구·공백 실패" : "실패·미확정";
+      $("timeline-risk-key").hidden = audio;
+      $("timeline-verified-key").hidden = $("timeline-boundary-key").hidden = !audio;
       dirty = true;
       panel.hidden = !(model.length > 0 && (collection.segments.length || collection.v2_summary));
       draw();

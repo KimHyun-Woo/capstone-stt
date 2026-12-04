@@ -74,7 +74,7 @@ export function scaleBudget(value, places) {
   return Number(`${digits}e${Number(exponent) + places}`);
 }
 export function retranscriptionApplied(job) {
-  if (job.status !== "completed") return "—";
+  if (job.status !== "completed" || job.audio_review_mode) return "—";
   const { attempted_window_count, retranscription_ratio, successful_retranscription_ratio } = job.metrics;
   if (successful_retranscription_ratio == null) return "기록 없음";
   if (successful_retranscription_ratio === 0 && !attempted_window_count && !retranscription_ratio) return "미시도";
@@ -156,6 +156,8 @@ export function showMode(settings) {
   $("mode-description").textContent = local
     ? `로컬 STT로 전사합니다.${external.length ? ` 외부 전송 가능 · ${external.join(" / ")}.` : ""}`
     : "모의 전사 모드 · 실제 음성 인식 결과가 아닙니다.";
+  if (settings.audio_review_provider === "vertex_gemini_live") $("mode-description").textContent = "Whisper v2 + Vertex Gemini 음성 검수 · 파일별 확인 후 외부 전송";
+  if (settings.audio_review_provider === "vertex_gemini") $("mode-description").textContent = "Whisper v2 + Gemini 음성 검수 · 모의 실행 · 외부 요청 0회";
 }
 export function initHealth() {
   poll(async (signal) => {

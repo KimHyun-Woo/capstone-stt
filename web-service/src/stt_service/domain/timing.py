@@ -15,6 +15,7 @@ StageName = Literal[
     "input_check",
     "audio_normalization",
     "local_transcription",
+    "audio_review",
     "llm_risk",
     "clova_retranscription",
     "mock_pipeline",
@@ -23,7 +24,7 @@ StageName = Literal[
 ]
 
 
-ProgressKind = Literal["vad", "whisper", "recheck", "llm", "clova"]
+ProgressKind = Literal["vad", "whisper", "recheck", "llm", "clova", "audio_review"]
 
 
 class StageProgress(BaseModel):
@@ -158,9 +159,11 @@ class TimingRecorder:
         self.report = report or JobTimings()
         self.sink = sink
         self.next_progress_flush = 0.0
+        self.progress_dirty = False
 
     def flush(self):
         self.sink(self.report.model_copy(deep=True))
+        self.progress_dirty = False
 
     @contextmanager
     def bind(self):
@@ -212,10 +215,24 @@ def report_progress(kind: ProgressKind, completed: int, total: int, **counts):
         return
     first = stage.progress is None or stage.progress.kind != kind
     stage.progress = StageProgress(kind=kind, completed=completed, total=total, **counts)
+    recorder.progress_dirty = True
     now = time.monotonic()
     if first or now >= recorder.next_progress_flush:
         recorder.flush()
         recorder.next_progress_flush = now + 1.0
+
+
+def pending_progress_deadline() -> float | None:
+    """Flush a coalesced update even when the last HTTP reply is taking a long time."""
+    recorder = _active.get()
+    if recorder is None or not recorder.progress_dirty:
+        return None
+    now = time.monotonic()
+    if now < recorder.next_progress_flush:
+        return recorder.next_progress_flush
+    recorder.flush()
+    recorder.next_progress_flush = now + 1.0
+    return None
 
 
 def timed(name: StageName):

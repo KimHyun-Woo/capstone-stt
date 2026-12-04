@@ -15,8 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from stt_service.adapters.db.models import JobFileRow
 from stt_service.domain.clova import CLOVA_UNIT_MS, ClovaRun
-from stt_service.domain.models import ServiceError
+from stt_service.domain.models import ExecutionSettings, ServiceError
 from stt_service.domain.results import Cost, Metrics, PipelineResult
+from stt_service.domain.timing import JobTimings
 
 Count = Annotated[int, Field(strict=True, ge=0, le=10**12)]
 Amount = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=8)]
@@ -139,10 +140,32 @@ class ChangedSegment(BaseModel):
     text: str
 
 
+class VertexUsageSummary(BaseModel):
+    requests: int = 0
+    unknown_responses: int = 0
+    incomplete_usage: int = 0
+    prompt_tokens: int | None = None
+    audio_tokens: int | None = None
+    output_tokens: int | None = None
+    thoughts_tokens: int | None = None
+    partial_token_fields: list[str] = Field(default_factory=list)
+    known_amount: Decimal | None = None
+    amount: Decimal | None = None
+    reason: str | None = None
+
+
+class AudioComparison(BaseModel):
+    current: VertexUsageSummary
+    cumulative: VertexUsageSummary
+    reused_pieces: int | None
+    reused_final: bool | None
+
+
 class JobComparison(BaseModel):
     cost: CostComparison
     quality: QualityComparison
     changes: list[ChangedSegment]
+    audio: AudioComparison | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def server_pricing_path(data_dir: Path) -> Path:
@@ -301,15 +324,88 @@ def _clova_charge(run: ClovaRun | None) -> tuple[bool, int | None]:
     return True, run.prior_units + run.new_units
 
 
+_OFFLINE_REVIEW_COST_REASON = "음성 검수 모의 실행 · 외부 요청 0회"
+
+
 def server_cost_comparison(
     pricing: ServerPricing, saved: PipelineResult, lineage_rows: list
 ) -> CostComparison:
     if saved.pipeline_mode == "mock":
         return CostComparison(reason="모의 작업 · 실제 외부 과금 없음", source="server")
+    if saved.audio_review and saved.audio_review.profile.billing_policy == "simulated-no-charge":
+        return CostComparison(reason=_OFFLINE_REVIEW_COST_REASON)
     ancestors = [row for row in lineage_rows if row.job_id != str(saved.job_id)]
     return _price_usage(
         pricing, saved.duration_ms, saved.cost, _clova_charge(saved.clova), ancestors
     )
+
+
+def _ancestor_costs(ancestors):
+    ancestor_costs = []
+    history_error = None
+    for row in ancestors:
+        if row.cost_json:
+            try:
+                ancestor_costs.append(Cost.model_validate_json(row.cost_json))
+            except ValidationError:
+                history_error = "이전 실행 사용량 읽기 오류"
+
+    return ancestor_costs, history_error
+
+
+def _vertex_usage(costs, pricing, history_error=None) -> VertexUsageSummary:
+    fields = ("prompt_tokens", "audio_tokens", "output_tokens", "thoughts_tokens")
+    totals, reports = dict.fromkeys(fields, 0), dict.fromkeys(fields, 0)
+    requests = unknown = incomplete = 0
+    for cost in costs:
+        if cost.llm_usage is None:
+            continue
+        for req in cost.llm_usage.requests:
+            requests += 1
+            unknown += req.http_status is None
+            incomplete += (
+                req.state != "response_received"
+                or req.prompt_tokens is None
+                or req.output_tokens is None
+            )
+            for key in fields:
+                value = getattr(req, key)
+                if value is not None:
+                    totals[key] += value
+                    reports[key] += 1
+    summary = VertexUsageSummary(
+        requests=requests,
+        unknown_responses=unknown,
+        incomplete_usage=incomplete,
+        partial_token_fields=[key for key in fields if 0 < reports[key] < requests],
+        **{key: totals[key] for key in fields if reports[key]},
+    )
+    if not summary.requests and not history_error:
+        summary.amount = summary.known_amount = Decimal(0)
+        return summary
+    if (
+        pricing
+        and pricing.vertex_input_per_1m is not None
+        and any(
+            value is not None
+            for value in (summary.prompt_tokens, summary.output_tokens, summary.thoughts_tokens)
+        )
+    ):
+        # Vertex includes audio in promptTokenCount, and prices thoughts as output.
+        summary.known_amount = (
+            (summary.prompt_tokens or 0) * pricing.vertex_input_per_1m
+            + ((summary.output_tokens or 0) + (summary.thoughts_tokens or 0))
+            * pricing.vertex_output_per_1m
+        ) / Decimal(1_000_000)
+    reasons = [
+        history_error,
+        "LLM 토큰 사용량 미확인" if summary.incomplete_usage else None,
+        "Vertex 토큰 단가 미설정" if not pricing or pricing.vertex_input_per_1m is None else None,
+    ]
+    summary.reason = " · ".join(filter(None, reasons)) or None
+    if summary.reason is None:
+        summary.amount = summary.known_amount
+    return summary
 
 
 def _price_usage(pricing, duration_ms, cost, clova_charge, ancestors) -> CostComparison:
@@ -321,15 +417,7 @@ def _price_usage(pricing, duration_ms, cost, clova_charge, ancestors) -> CostCom
     full_units = (duration_ms + pricing.clova_unit_ms - 1) // pricing.clova_unit_ms
     result.full = full_units * pricing.clova_unit_price
 
-    ancestor_costs = []
-    history_error = None
-    for row in ancestors:
-        if row.cost_json:
-            try:
-                ancestor_costs.append(Cost.model_validate_json(row.cost_json))
-            except ValidationError:
-                history_error = "이전 실행 사용량 읽기 오류"
-                break
+    ancestor_costs, history_error = _ancestor_costs(ancestors)
 
     clova_reason = None
     has_run, units = clova_charge
@@ -342,34 +430,9 @@ def _price_usage(pricing, duration_ms, cost, clova_charge, ancestors) -> CostCom
     else:
         result.clova = units * pricing.clova_unit_price
 
-    llm_reason = history_error
-    prompt_tokens = 0
-    output_tokens = 0
-    vertex_requests = 0
-    for row_cost in [cost, *ancestor_costs]:
-        usage = row_cost.llm_usage
-        if usage is None:
-            continue
-        for req in usage.requests:
-            vertex_requests += 1
-            if req.state == "prepared" or req.prompt_tokens is None or req.output_tokens is None:
-                llm_reason = "LLM 토큰 사용량 미확인"
-                break
-            prompt_tokens += req.prompt_tokens
-            output_tokens += req.output_tokens + (req.thoughts_tokens or 0)
-        if llm_reason is not None:
-            break
-
-    if llm_reason is None:
-        if vertex_requests == 0:
-            result.llm = Decimal(0)
-        elif pricing.vertex_input_per_1m is None or pricing.vertex_output_per_1m is None:
-            llm_reason = "Vertex 토큰 단가 미설정"
-        else:
-            result.llm = (
-                Decimal(prompt_tokens) * pricing.vertex_input_per_1m
-                + Decimal(output_tokens) * pricing.vertex_output_per_1m
-            ) / Decimal(1_000_000)
+    vertex = _vertex_usage([cost, *ancestor_costs], pricing, history_error)
+    result.llm = vertex.amount
+    llm_reason = vertex.reason
 
     if result.clova is None or result.llm is None:
         result.reason = clova_reason if result.clova is None else llm_reason
@@ -410,10 +473,17 @@ def _stored_clova_charge(files, owner, path, size, digest):
     return _clova_charge(record.clova)
 
 
-def _job_cost(results, row, manifest, server_rates, known_rows, *, saved=None) -> CostComparison:
-    job_id = row.job_id
+def _job_pricing(results, job_id, manifest):
     path = results.files.resolve(job_id, f"jobs/{job_id}/comparison-pricing.json")
-    basis, reason = read_evidence(path, PriceBasis, job_id, manifest.sha256, _MISSING_EVIDENCE)
+    return read_evidence(path, PriceBasis, job_id, manifest.sha256, _MISSING_EVIDENCE)
+
+
+def _job_cost(results, row, manifest, server_rates, known_rows, *, saved=None, evidence=None) -> CostComparison:
+    job_id = row.job_id
+    profile = ExecutionSettings.model_validate_json(row.settings_snapshot_json).audio_review_profile
+    if profile and profile.billing_policy == "simulated-no-charge":
+        return CostComparison(reason=_OFFLINE_REVIEW_COST_REASON)
+    basis, reason = evidence or _job_pricing(results, job_id, manifest)
     if basis is not None:
         lineage = _lineage_rows(results.store, row, known_rows)
         return cost_comparison(basis, row.duration_ms, {run.job_id for run in lineage})
@@ -466,9 +536,45 @@ def compare(results, job_id: str) -> JobComparison:
     saved = results.load(job_id)
     manifest = results.store.file(job_id, "result_json")
     row = results.store.get_job(job_id)
-    cost = _job_cost(
-        results, row, manifest, load_server_pricing(results.files.root), {}, saved=saved
-    )
+    rates = load_server_pricing(results.files.root)
+    known_rows = {}
+    evidence = _job_pricing(results, job_id, manifest)
+    cost = _job_cost(results, row, manifest, rates, known_rows, saved=saved, evidence=evidence)
+    audio = None
+    if saved.audio_review and saved.audio_review.profile.mode == "vertex_audio":
+        lineage = _lineage_rows(results.store, row, known_rows)
+        ancestors, error = _ancestor_costs(lineage[1:])
+        pricing = rates[0] if cost.source == "server" else None
+        current = _vertex_usage([saved.cost], pricing)
+        cumulative = _vertex_usage([saved.cost, *ancestors], pricing, error)
+        if cost.source == "job":
+            # An explicit, digest-bound report prices runs independently of today's server rates.
+            basis, _ = evidence
+            run = basis.runs.get(saved.job_id)
+            current.amount = current.known_amount = run.llm_amount if run else None
+            amounts = [
+                r.llm_amount
+                for item in lineage
+                if (r := basis.runs.get(UUID(item.job_id))) and r.llm_amount is not None
+            ]
+            cumulative.amount = cost.llm
+            cumulative.known_amount = sum(amounts, Decimal(0)) if amounts else None
+            current.reason = None if current.amount is not None else "작업별 Vertex 금액 미확인"
+            cumulative.reason = None if cumulative.amount is not None else cost.reason
+        timing = JobTimings.model_validate_json(row.timings_json) if row.timings_json else None
+        audio = AudioComparison(
+            current=current,
+            cumulative=cumulative,
+            reused_pieces=sum(u.stage == "audio_review" for u in timing.reused_units)
+            if timing
+            else None,
+            reused_final=any(
+                u.stage == "result_validation" and u.unit_id == "result"
+                for u in timing.reused_units
+            )
+            if timing
+            else None,
+        )
     path = results.files.resolve(job_id, f"jobs/{job_id}/comparison-cer.json")
     report, reason = read_evidence(
         path, CerEvidence, job_id, manifest.sha256, "정답 평가 자료 없음 · CER 미측정"
@@ -480,7 +586,13 @@ def compare(results, job_id: str) -> JobComparison:
             quality.final_cer = report.final_errors / report.reference_chars
         else:
             quality.reason = "정규화된 정답 문자 수 0"
-    return JobComparison(cost=cost, quality=quality, changes=[
-        ChangedSegment.model_validate(s, from_attributes=True)
-        for s in saved.segments if s.text != s.local_text
-    ])
+    if saved.audio_review and saved.audio_review.alignment is not None:
+        changes = [
+            ChangedSegment(segment_id=s.review_id, start_ms=s.start_ms, end_ms=s.end_ms,
+                           local_text=s.local_text, text=s.text)
+            for s in saved.audio_review.alignment.slots if s.text != s.local_text
+        ]
+    else:
+        changes = [ChangedSegment.model_validate(s, from_attributes=True)
+                   for s in saved.segments if s.text != s.local_text]
+    return JobComparison(cost=cost, quality=quality, changes=changes, audio=audio)

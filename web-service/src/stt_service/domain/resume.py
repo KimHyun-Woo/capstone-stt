@@ -73,13 +73,24 @@ class CheckpointRef(BaseModel):
     created_at: str
 
 
+class PendingAudioUnit(BaseModel):
+    unit_id: str
+    start_ms: float = Field(ge=0)
+    end_ms: float = Field(gt=0)
+
+
 class ResumePlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: Literal[1] = 1
     parent_job_id: str
     root_job_id: str
     from_stage: Literal[
-        "local_transcription", "llm_risk", "clova_selection", "clova_retranscription", "result_save"
+        "local_transcription",
+        "audio_review",
+        "llm_risk",
+        "clova_selection",
+        "clova_retranscription",
+        "result_save",
     ]
     input_duration_ms: int = Field(gt=0)
     state_revision: str
@@ -88,6 +99,11 @@ class ResumePlan(BaseModel):
     external_requests_required: bool
     max_external_requests: int = Field(ge=0)
     external_confirmed: bool = False
+    pending_audio: list[PendingAudioUnit] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    previous_audio_hedges: int = Field(default=0, ge=0, exclude_if=lambda v: not v)
+    unknown_audio_attempts: int | None = Field(default=None, ge=0, exclude_if=lambda v: v is None)
     clova_retry_units: list[str] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -149,7 +165,7 @@ class ResumeRuntime:
                     self.clova_windows[window.target.window_id] = window.model_copy(
                         update={"reused": True}
                     )
-            else:
+            elif ref.stage == "llm_batch":
                 self.batches[ref.unit_id] = value
 
     @property

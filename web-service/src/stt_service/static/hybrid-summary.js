@@ -1,3 +1,4 @@
+import { reviewState } from "./audio-review.js";
 import { $, percent } from "./common.js";
 
 // Count each instant on the original timeline once, including reused attempts.
@@ -20,12 +21,22 @@ export function initHybridSummary() {
   const buttons = panel.querySelectorAll("[data-summary-key]");
   const filters = $("review-filters");
   const chips = filters.querySelectorAll("[data-filter]");
-  let groups = {}, active = "local";
+  const query = $("review-query");
+  let groups = {}, active = "local", searchTexts = new Map();
+  query.oninput = () => filter(active, false);
 
   function filter(key, navigate, targetId) {
     active = key;
     const ids = groups[key];
-    for (const item of list.children) item.hidden = !ids.has(item.dataset.segmentId);
+    if (targetId != null && !searchTexts.get(String(targetId))?.includes(query.value.trim().toLocaleLowerCase())) query.value = "";
+    const term = query.value.trim().toLocaleLowerCase();
+    let matches = 0;
+    for (const item of list.children) {
+      const id = item.dataset.segmentId;
+      item.hidden = !ids.has(id) || (term && !searchTexts.get(id).includes(term));
+      if (!item.hidden) matches++;
+    }
+    $("review-matches").textContent = term ? `검색 결과 ${matches}개` : "";
     for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.summaryKey === key));
     for (const chip of chips) chip.setAttribute("aria-pressed", String(chip.dataset.filter === key));
     const selected = filters.querySelector('[aria-pressed="true"]') || panel.querySelector('[aria-pressed="true"]');
@@ -43,6 +54,9 @@ export function initHybridSummary() {
 
   return (job, collection) => {
     const { segments, clova, llm } = collection;
+    const audio = !!collection.audio_review_mode;
+    searchTexts = new Map(segments.map(s => [String(s.segment_id), `${s.local_text}\n${s.text}`.toLocaleLowerCase()]));
+    $("review-search").hidden = !segments.length;
     const windows = clova?.windows;
     const recorded = Array.isArray(windows);
     const attemptsKnown = recorded && windows.every(window => typeof window.attempted === "boolean");
@@ -61,7 +75,10 @@ export function initHybridSummary() {
     groups = {
       local: new Set(segments.map(segment => String(segment.segment_id))),
       changed: new Set(segments.filter(s => s.local_text !== s.text).map(s => String(s.segment_id))),
-      failed: recorded ? windowIds(windows.filter(w => ["failed", "mapping_failed", "unconfirmed"].includes(w.state))) : null,
+      failed: audio ? new Set(segments.filter(s => s.fallback_reason).map(s => String(s.segment_id))) :
+        recorded ? windowIds(windows.filter(w => ["failed", "mapping_failed", "unconfirmed"].includes(w.state))) : null,
+      verified: audio ? new Set(segments.filter(s => reviewState(s) === "verified").map(s => String(s.segment_id))) : null,
+      boundary: audio ? new Set(segments.filter(s => s.boundary_note).map(s => String(s.segment_id))) : null,
       selected: recorded ? windowIds(windows) : null,
       attempted: attemptsKnown ? windowIds(windows.filter(window => window.attempted)) : null,
       replaced: recorded ? windowIds(windows.filter(window => window.state === "replaced")) : null,
@@ -69,24 +86,28 @@ export function initHybridSummary() {
     };
     const brief = [];
     if (groups.changed.size) brief.push(`문장 변경 ${groups.changed.size}`);
+    if (audio && groups.failed.size) brief.push(`원문 복구·공백 실패 ${groups.failed.size}`);
     if (groups.suspect?.size) brief.push(`LLM 의심 ${groups.suspect.size}`);
     $("review-brief").textContent = brief.join(" · ");
     for (const button of buttons) {
       const key = button.dataset.summaryKey, ids = groups[key];
-      if (key === "local") button.querySelector("span").textContent = mock ? "모의 전사" : "로컬 전사";
+      if (key === "local") button.querySelector("span").textContent = collection.review_slots ? "검수 구간" : mock ? "모의 전사" : "로컬 전사";
       if (key === "suspect") button.querySelector("span").textContent = providerLabel ? `${providerLabel} 의심` : "LLM 의심";
       button.querySelector("strong").textContent = ids ? `${ids.size}구간` : key === "suspect" ? llmStatus : cloudStatus;
       button.disabled = !ids?.size;
     }
     for (const chip of chips) {
       const key = chip.dataset.filter, ids = groups[key];
+      chip.hidden = (audio ? ["replaced", "suspect"] : ["verified", "boundary"]).includes(key);
+      if (key === "failed") chip.querySelector("span").textContent = audio ? "원문 복구·공백 실패" : "실패·미확정";
+      if (key === "boundary") chip.querySelector("span").textContent = "경계 표시";
       chip.querySelector("strong").textContent = ids ? String(ids.size) : key === "suspect" ? llmStatus : cloudStatus;
       chip.disabled = !ids?.size;
     }
     filters.hidden = false;
     const warned = windowIds((windows || []).filter(w => ["failed", "mapping_failed", "unconfirmed", "not_sent"].includes(w.state)));
     for (const entry of llm?.position_filter?.segments || []) warned.add(String(entry.segment_id));
-    const firstWarning = segments.find(s => warned.has(String(s.segment_id)) || s.source === "retranscription_failed");
+    const firstWarning = segments.find(s => warned.has(String(s.segment_id)) || s.source === "retranscription_failed" || s.fallback_reason);
     const jump = $("review-warning");
     jump.hidden = !firstWarning;
     jump.onclick = firstWarning ? () => {
@@ -107,7 +128,7 @@ export function initHybridSummary() {
         : `이번 실행의 신규 CLOVA 시도 · ${count}`;
     }
     filter(groups[active]?.size ? active : "local", false);
-    panel.hidden = false;
+    panel.hidden = audio;
     return id => filter(groups[active].has(id) ? active : "local", true, id);
   };
 }

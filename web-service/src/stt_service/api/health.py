@@ -15,6 +15,7 @@ def health(request: Request) -> Health:
     report = Health(
         pipeline_mode=settings.pipeline_mode,
         llm_provider=settings.llm_provider,
+        audio_review_provider=settings.audio_review_provider,
         cloud_stt_provider=settings.cloud_stt_provider,
         budget_ratio=settings.budget_ratio,
     )

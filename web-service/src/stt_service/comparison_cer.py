@@ -59,7 +59,7 @@ def build_report(result_path: Path, reference: Path) -> CerEvidence:
     ref_bytes = reference.read_bytes()
     ref = normalize(ref_bytes.decode("utf-8-sig"))
     local = "".join(normalize(s.local_text) for s in result.segments)
-    final = "".join(normalize(s.text) for s in result.segments)
+    final = normalize(result.text)
     return CerEvidence(
         job_id=result.job_id,
         result_sha256=hashlib.sha256(raw).hexdigest(),

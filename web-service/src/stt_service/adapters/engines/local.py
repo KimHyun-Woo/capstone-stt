@@ -8,12 +8,22 @@ from uuid import uuid4
 
 from stt_service.adapters.transcript_v2 import project_v2
 from stt_service.config import RuntimeConfig
-from stt_service.domain.checkpoints import checkpoint, reserve_output
-from stt_service.domain.llm import RiskAssessor
+from stt_service.domain.audio_review import SlotReview
+from stt_service.domain.checkpoints import (
+    CheckpointStorageError,
+    checkpoint,
+    reserve_output,
+    saved_audio,
+    saved_audio_sha256,
+)
+from stt_service.domain.llm import ExternalLlmUsage, RiskAssessor
 from stt_service.domain.local_engine import ResidentEngineConfig, V2EngineConfig
 from stt_service.domain.models import ServiceError
 from stt_service.domain.results import (
+    AUDIO_REVIEW_RESULT_VERSION,
+    SLOT_REVIEW_RESULT_VERSION,
     V2_RESULT_VERSION,
+    AudioReviewRun,
     Confidence,
     Cost,
     LocalProvenance,
@@ -26,11 +36,12 @@ from stt_service.domain.results import (
     StageWarning,
 )
 from stt_service.domain.resume import current_resume, llm_inputs
-from stt_service.domain.timing import timed_call
+from stt_service.domain.timing import timed_call, timing_stage
 from stt_service.domain.transcript_v2 import V2Document
 
 from .clova_web import ClovaStage
 from .llm import OllamaRiskAssessor
+from .long90_vertex import AudioPlan, review_live
 from .mock import MockPipeline
 from .process import exchange
 from .resident import ResidentTranscriber
@@ -309,6 +320,7 @@ class ConfiguredPipeline:
         connections=None,
     ):
         self.mock, self.local = MockPipeline(), LocalPipeline(config)
+        self.audio_reviewer = config.audio_reviewer
         self.llm_profiles = config.llm_revisions
         self.external_usage_sink = external_usage_sink
         self.connections = connections
@@ -329,14 +341,119 @@ class ConfiguredPipeline:
         if runtime and runtime.clova_plan:
             return self.clova.process(context, runtime=runtime)
         baseline = self._baseline(context)
+        if context.settings.audio_review_provider != "none":
+            return self._review_audio(context.settings, baseline, runtime)
         if context.settings.cloud_stt_provider == "clova" and not baseline.warnings:
             return self.clova.process(context, baseline, runtime)
         return baseline
 
+    def _review_audio(self, settings, baseline, runtime):
+        if settings.audio_review_profile is None:
+            raise ServiceError("ENGINE_UNAVAILABLE", "접수 당시 음성 검수 설정이 없습니다.")
+        live = settings.audio_review_profile.mode == "vertex_audio"
+        if live and not settings.gemini_audio_confirmed:
+            raise ServiceError(
+                "EXTERNAL_CONFIRMATION_REQUIRED", "접수 당시 음성 검수 확인이 필요합니다."
+            )
+        wav = saved_audio() or (runtime.normalized if runtime else None)
+        if wav is None or not wav.is_file() or baseline.transcription_v2 is None:
+            raise ServiceError("STORAGE_ERROR", "음성 검수에 필요한 WAV 또는 v2 원본이 없습니다.")
+        run = AudioReviewRun(
+            profile=settings.audio_review_profile, enable_gap_slots=settings.enable_gap_slots
+        )
+        segments = baseline.segments
+        usage = ExternalLlmUsage(model=run.profile.model) if live else None
+
+        def record(value):
+            try:
+                self.external_usage_sink(str(baseline.job_id), value)
+            except Exception as exc:
+                raise CheckpointStorageError("Vertex 전송 사용량을 저장할 수 없습니다.") from exc
+
+        try:
+            with timing_stage("audio_review"):
+                if live:
+                    wav_sha = saved_audio_sha256() or (
+                        runtime.refs[("normalized_audio", "audio")].sha256 if runtime else None
+                    )
+                    if not wav_sha or self.connections is None or self.external_usage_sink is None:
+                        raise ServiceError(
+                            "STORAGE_ERROR", "음성 검수의 전송 기록 경로가 없습니다."
+                        )
+                    layout = AudioPlan(
+                        wav, baseline.transcription_v2, run.profile, run.enable_gap_slots, wav_sha
+                    )
+                    response = review_live(wav, layout, self.connections, record, runtime, usage)
+                elif self.audio_reviewer is None or self.audio_reviewer.profile != run.profile:
+                    raise ServiceError(
+                        "ENGINE_CONFIGURATION_CHANGED", "접수 당시의 음성 검수 실행체가 필요합니다."
+                    )
+                else:
+                    response = self.audio_reviewer.review(
+                        wav, baseline.transcription_v2, enable_gap_slots=run.enable_gap_slots
+                    )
+                verified_ids = {s.segment_id for s in segments}
+                if isinstance(response, SlotReview):
+                    try:
+                        response.validate_mapping(
+                            baseline.transcription_v2, baseline.duration_ms, run.enable_gap_slots
+                        )
+                    except ValueError as exc:
+                        raise ServiceError(
+                            "ENGINE_CONTRACT_INVALID", "검수 슬롯과 원본 단어가 일치하지 않습니다."
+                        ) from exc
+                    texts = response.row_texts()
+                    verified_ids = {
+                        s.segment_id
+                        for s in response.slots
+                        if s.segment_id and not s.fallback_reason
+                    }
+                else:
+                    texts = response
+                if (
+                    not isinstance(texts, dict)
+                    or texts.keys() != {s.segment_id for s in segments}
+                    or any(
+                        not isinstance(value, str) or not value.strip() for value in texts.values()
+                    )
+                ):
+                    raise ServiceError(
+                        "ENGINE_CONTRACT_INVALID",
+                        "검수 결과의 구간 또는 텍스트가 올바르지 않습니다.",
+                    )
+                if isinstance(response, SlotReview):
+                    run.alignment = response
+                segments = [
+                    s.model_copy(
+                        update={
+                            "source": "gemini_reviewed"
+                            if s.segment_id in verified_ids
+                            else "local",
+                            "text": texts[s.segment_id],
+                        }
+                    )
+                    for s in segments
+                ]
+        except ServiceError as exc:
+            if exc.info.code == "STORAGE_ERROR":
+                raise
+            run.error = exc.info
+        return baseline.model_copy(
+            update={
+                "schema_version": SLOT_REVIEW_RESULT_VERSION
+                if run.alignment is not None
+                else AUDIO_REVIEW_RESULT_VERSION,
+                "audio_review": run,
+                "cost": Cost.for_external_usage(usage) if live else baseline.cost,
+                "segments": segments,
+                "outcome": "partial_success" if run.partial else "success",
+            }
+        )
+
     def _baseline(self, context: PipelineContext) -> PipelineResult:
         provider = context.settings.llm_provider
         risk_providers, profiles = self.risk_providers, self.llm_profiles
-        if context.settings.vertex_connection_version:
+        if provider == "vertex_gemini" and context.settings.vertex_connection_version:
             if self.connections is None:
                 raise ServiceError(
                     "CREDENTIAL_UNAVAILABLE", "작업에 고정된 Vertex 연결 저장소가 필요합니다."
@@ -370,6 +487,10 @@ class ConfiguredPipeline:
                     "cloud_stt_provider": "none",
                     "clova_connection_version": None,
                     "clova_audio_confirmed": False,
+                    "audio_review_provider": "none",
+                    "audio_review_profile": None,
+                    "gemini_audio_confirmed": False,
+                    "enable_gap_slots": False,
                 }
             )
             result.validate_context(context.model_copy(update={"settings": baseline_settings}))

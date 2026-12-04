@@ -43,6 +43,27 @@ def document():
     }
 
 
+def internal_gap_document():
+    doc = document()
+    first = doc["segments"][0]
+    first["segment_id"] = 2
+    first["words"][0].update(start_sec=0.10049, end_sec=4.0, text="회의를")
+    first["words"][1].update(start_sec=4.0, end_sec=8.0, text="시작합니다.")
+    second = copy.deepcopy(first)
+    second["segment_id"] = 5
+    for word, start, end, text in zip(
+        second["words"], [25, 26], [26, 27], ["예산을", "확인합니다."]
+    ):
+        word.update(start_sec=start, end_sec=end, text=text)
+    for original, start, end, text in zip(
+        first["words"][:], [16, 18], [18, 23], ["첫째", "안건입니다."]
+    ):
+        first["words"].append(dict(original, start_sec=start, end_sec=end, text=text))
+    doc["segments"].append(second)
+    doc["vad_regions"] = [{"start_sec": a, "end_sec": b} for a, b in [(0.1, 8), (16, 23), (25, 27)]]
+    return doc
+
+
 def main():
     mode, marker = sys.argv[1], Path(sys.argv[2])
     count = 0
@@ -86,6 +107,18 @@ def main():
         if mode == "timeout":
             time.sleep(60)
         payload = document()
+        if mode == "internal_gap":
+            payload = internal_gap_document()
+        if mode == "audio_review":
+            first = payload["segments"][0]
+            first["segment_id"] = 2
+            second = copy.deepcopy(first)
+            second["segment_id"] = 5
+            for word in second["words"]:
+                word["start_sec"] += 9
+                word["end_sec"] += 9
+            payload["segments"].append(second)
+            payload["vad_regions"].append({"start_sec": 9.05, "end_sec": 9.95})
         if mode == "clova_many":
             first = payload["segments"][0]
             first["segment_id"] = 2

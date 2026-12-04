@@ -197,6 +197,14 @@ class ExternalRequestUsage(BaseModel):
     attempt: int = Field(gt=0, strict=True)
     state: Literal["prepared", "response_received", "failed"]
     http_status: int | None = Field(default=None, ge=100, le=599, strict=True)
+    hedge: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    unit_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    request_sha256: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda v: v is None
+    )
+    audio_tokens: int | None = Field(
+        default=None, ge=0, strict=True, exclude_if=lambda v: v is None
+    )
     response_id: str | None = Field(default=None, max_length=256)
     prompt_tokens: int | None = Field(default=None, ge=0, strict=True)
     output_tokens: int | None = Field(default=None, ge=0, strict=True)
@@ -227,6 +235,9 @@ class VertexRiskConfig(BaseModel):
     auth_mode: Literal["adc", "api_key"] = "adc"
     location: str = Field(default="global", pattern=r"^[a-z][a-z0-9-]{0,62}$")
     model: str = Field(pattern=r"^gemini-[a-z0-9][a-z0-9._-]{0,126}$")
+    allow_job_audio_export: bool = Field(default=False, strict=True)
+    audio_max_hedge_calls: int = Field(default=0, ge=0, le=10000, strict=True)
+    audio_max_requests_per_job: int = Field(default=64, gt=0, le=10000, strict=True)
     allow_text_export: bool = Field(default=False, strict=True)
     max_requests_per_job: int = Field(gt=0, le=10000, strict=True)
     max_output_tokens: int = Field(gt=0, le=65536, strict=True)
@@ -239,6 +250,8 @@ class VertexRiskConfig(BaseModel):
 
     @model_validator(mode="after")
     def authentication_scope(self):
+        if self.audio_max_hedge_calls > self.audio_max_requests_per_job:
+            raise ValueError("Audio hedge limit exceeds total request limit")
         if self.auth_mode == "adc" and self.project_id is None:
             raise ValueError("ADC requires a project")
         if self.auth_mode == "api_key" and (
@@ -249,7 +262,13 @@ class VertexRiskConfig(BaseModel):
 
     @property
     def fingerprint(self) -> str:
-        value = self.model_dump() | {
+        value = self.model_dump(
+            exclude={
+                "allow_job_audio_export",
+                "audio_max_requests_per_job",
+                "audio_max_hedge_calls",
+            }
+        ) | {
             "prompt_version": RISK_PROMPT_VERSION,
             "provider": "vertex_gemini",
         }

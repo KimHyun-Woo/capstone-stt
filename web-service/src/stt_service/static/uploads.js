@@ -1,10 +1,13 @@
 import { $, json, message, bytes, durationLimit, llmLabel, localSttLabel, scaleBudget } from "./common.js";
 
+import { audioScope } from "./audio-review.js";
+
 export function initUploads(onChange) {
   const storage = "capstone.stt.uploads.v2", legacy = "capstone.stt.pending-upload.v1";
   const validId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || "");
   const statuses = new Set(["ready", "needs_file", "validating", "invalid", "sending", "accepted", "inspection_failed", "duplicate", "failed", "uncertain", "blocked"]);
   let items = [], limits, queue, active = false, loading = false, stop = false, targetId = null, clovaRequired = false;
+  let geminiReview = false, liveProfile = null;
   try {
     const saved = JSON.parse(sessionStorage.getItem(storage));
     if (Array.isArray(saved)) items = saved.filter(x => validId(x.id) && validId(x.key) && typeof x.name === "string" && Number.isSafeInteger(x.size) && x.size >= 0 && ["reject", "create"].includes(x.policy) && statuses.has(x.status)).map(x => ({
@@ -13,6 +16,9 @@ export function initUploads(onChange) {
         : x.status === "accepted" && x.error ? "inspection_failed" : x.status,
       attempted: !!x.attempted, jobId: validId(x.jobId) ? x.jobId : null, existingId: validId(x.existingId) ? x.existingId : null,
       clovaConsent: x.clovaConsent === true,
+      vertexVersion: validId(x.vertexVersion) ? x.vertexVersion : null,
+      geminiConsent: x.geminiConsent === true, gapSlots: x.gapSlots === true,
+      audioReviewMode: x.audioReviewMode ?? (x.geminiConsent ? (x.vertexVersion ? "vertex_audio" : "recorded_response") : null),
       mode: ["mock", "local"].includes(x.mode) ? x.mode : null, llm: ["none", "ollama", "vertex_gemini"].includes(x.llm) ? x.llm : null, error: typeof x.error === "string" ? x.error : "", file: null,
     }));
     if (!items.length) {
@@ -22,7 +28,7 @@ export function initUploads(onChange) {
   } catch { /* In-memory requests still retain their keys. */ }
   function persist() {
     try {
-      sessionStorage.setItem(storage, JSON.stringify(items.map(({ id, key, name, size, policy, status, attempted, jobId, existingId, mode, llm, error, clovaConsent }) => ({ id, key, name, size, policy, status, attempted, jobId, existingId, mode, llm, error, clovaConsent }))));
+      sessionStorage.setItem(storage, JSON.stringify(items.map(({ file, ...record }) => record)));
       sessionStorage.removeItem(legacy);
     } catch { message("upload-error", "제출 기록을 브라우저에 저장하지 못했습니다. 확인할 때까지 이 페이지를 유지해 주세요."); }
   }
@@ -30,7 +36,8 @@ export function initUploads(onChange) {
   function controls() {
     const next = candidates()[0], single = items.length === 1;
     const requiresConsent = clovaRequired && next && !next.attempted;
-    $("submit-upload").disabled = active || loading || !limits || !next || (queue?.accepting_jobs === false && !next.attempted) || (requiresConsent && !$("confirm-clova-audio").checked);
+    const needsGeminiConsent = liveProfile && candidates().some(item => !item.attempted && !item.geminiConsent);
+    $("submit-upload").disabled = active || loading || !limits || !next || (queue?.accepting_jobs === false && !next.attempted) || (requiresConsent && !$("confirm-clova-audio").checked) || needsGeminiConsent;
     $("clova-upload-confirmation").hidden = !clovaRequired;
     $("confirm-clova-audio").disabled = active || loading;
     $("submit-upload").textContent = single && next?.attempted ? "같은 요청 확인·재전송" : single && next?.policy === "create" ? "처음부터 전사 시작 →" : "목록 순서로 제출 →";
@@ -49,7 +56,7 @@ export function initUploads(onChange) {
       if (action === "remove") items = items.filter(x => x !== item);
       if (action === "reselect") { targetId = item.id; $("audio-file").multiple = false; $("audio-file").value = ""; $("audio-file").click(); return; }
       if (action === "retry") { item.status = item.file ? "ready" : "needs_file"; item.error = ""; }
-      if (action === "rerun") { item.key = crypto.randomUUID(); item.policy = "create"; item.attempted = false; item.clovaConsent = false; item.existingId = null; item.error = ""; item.status = item.file ? "ready" : "needs_file"; }
+      if (action === "rerun") { item.key = crypto.randomUUID(); item.policy = "create"; item.attempted = false; item.clovaConsent = false; item.geminiConsent = false; item.gapSlots = false; item.vertexVersion = null; item.existingId = null; item.error = ""; item.status = item.file ? "ready" : "needs_file"; }
       persist(); render();
       if (action === "remove") {
         const remaining = $("upload-items").children;
@@ -58,6 +65,38 @@ export function initUploads(onChange) {
       }
     });
     row.append(node);
+  }
+  function reviewOptions(item, row) {
+    if (!geminiReview || item.attempted || !["ready", "blocked", "needs_file"].includes(item.status)) return;
+    function checkbox(labelText, field) {
+      const label = document.createElement("label"), box = document.createElement("input");
+      label.className = "connection-check";
+      box.type = "checkbox"; box.checked = item[field] === true;
+      box.disabled = active || !item.file;
+      box.addEventListener("change", () => { item[field] = box.checked; persist(); controls(); });
+      label.append(box, labelText); row.append(label);
+      return box;
+    }
+    const gaps = checkbox("전사가 비어 있는 구간도 Gemini로 검수", "gapSlots");
+    const hint = document.createElement("p");
+    hint.id = "gap-help-" + item.id; hint.className = "muted small";
+    hint.textContent = "마이크에서 멀리 녹음한 강의나 회의에 권장합니다. 발화 검수 구간 앞뒤나 사이에 4초 이상 빈 곳도 검수합니다.";
+    if (liveProfile) hint.textContent += " 외부 전송량과 비용이 늘 수 있습니다.";
+    gaps.setAttribute("aria-describedby", hint.id); row.append(hint);
+    if (!liveProfile) return;
+    function consentLabel() {
+      const scope = audioScope(item.gapSlots);
+      return `${scope}(구간 안의 쉼과 앞뒤 최대 2초 포함), Whisper 초안, 앞뒤 문맥을 Vertex ${liveProfile.model} (${liveProfile.location})로 전송합니다. 재시도·재개 포함 최대 ${liveProfile.max_external_requests}회${liveProfile.max_hedge_calls ? ` (느린 요청 중복 전송 최대 ${liveProfile.max_hedge_calls}회 포함)` : ""} 과금 가능성에 동의합니다.`;
+    }
+    const caption = document.createTextNode(consentLabel());
+    const consent = checkbox(caption, "geminiConsent");
+    consent.addEventListener("change", () => { item.vertexVersion = consent.checked ? liveProfile?.connection_revision ?? null : null; persist(); });
+    gaps.addEventListener("change", () => {
+      item.vertexVersion = null;
+      caption.textContent = consentLabel();
+      consent.checked = item.geminiConsent = false;
+      persist(); controls();
+    });
   }
   function render() {
     const labels = { ready: "제출 준비", needs_file: "파일 다시 선택 필요", validating: "업로드 설정 확인 대기", invalid: "선택 오류", sending: "파일 전송·접수 중", accepted: "접수 완료", inspection_failed: "접수됨 · 음성 검사 실패", duplicate: "기존 작업 있음", failed: "접수 실패", uncertain: "접수 여부 확인 필요", blocked: "접수 한도 대기" };
@@ -68,8 +107,11 @@ export function initUploads(onChange) {
       const name = document.createElement("strong"); name.className = "upload-item-name"; name.textContent = `${index + 1}. ${item.name}`;
       const state = document.createElement("span"); state.className = item.status === "inspection_failed" ? "badge failure" : "badge"; state.textContent = labels[item.status]; heading.append(name, state); row.append(heading);
       const meta = document.createElement("p"); meta.className = "muted small";
-      meta.textContent = `${bytes(item.size)} · ${item.mode ? `${item.mode.toUpperCase()} · LLM ${item.llm ? llmLabel(item.llm) : "확인 필요"}` : "실행 모드는 접수 시 확정"}${item.policy === "create" ? " · 처음부터 새 전사" : ""}`; row.append(meta);
+      const reviewLabel = item.audioReviewMode === "vertex_audio" ? "Vertex Gemini 음성 검수"
+        : item.audioReviewMode === "recorded_response" ? "Gemini 음성 검수 · 모의" : `LLM ${item.llm ? llmLabel(item.llm) : "확인 필요"}`;
+      meta.textContent = `${bytes(item.size)} · ${item.mode ? `${item.mode.toUpperCase()} · ${reviewLabel}` : "실행 모드는 접수 시 확정"}${item.policy === "create" ? " · 처음부터 새 전사" : ""}`; row.append(meta);
       if (item.error) { const error = document.createElement("p"); error.className = "small"; error.textContent = item.error; row.append(error); }
+      reviewOptions(item, row);
       if (item.status === "sending") {
         const progress = document.createElement("progress"); progress.max = 100; progress.setAttribute("aria-label", `${item.name} 전송 진행률`);
         row.append(progress);
@@ -80,7 +122,11 @@ export function initUploads(onChange) {
       if (["needs_file", "failed", "uncertain"].includes(item.status)) button(actions, "같은 파일 다시 선택", "reselect", item);
       if (["failed", "uncertain"].includes(item.status) && item.file) button(actions, "같은 요청 재시도 준비", "retry", item);
       if (item.status === "duplicate") {
-        const note = document.createElement("p"); note.className = "small"; note.textContent = "새 전사는 이전 결과를 보존합니다. 외부 LLM이나 CLOVA Speech를 다시 호출하면 추가 비용이 발생할 수 있습니다."; row.append(note);
+        const note = document.createElement("p"); note.className = "small";
+        note.textContent = geminiReview && !liveProfile
+          ? "새 전사는 이전 결과를 보존하고 저장된 검수 응답을 사용합니다."
+          : "새 전사는 이전 결과를 보존합니다. 외부 LLM이나 CLOVA Speech를 다시 호출하면 추가 비용이 발생할 수 있습니다.";
+        row.append(note);
         button(actions, "처음부터 다시 전사 선택", "rerun", item);
       }
       button(actions, "목록에서 제거", "remove", item); row.append(actions); fragment.append(row);
@@ -119,6 +165,7 @@ export function initUploads(onChange) {
         item = { id: crypto.randomUUID(), key: crypto.randomUUID(), name: file.name, size: file.size, policy: "reject", attempted: false };
         items.push(item);
       }
+      if (!item.attempted) { item.geminiConsent = false; item.vertexVersion = null; }
       item.file = file;
       validateItem(item);
     }
@@ -129,6 +176,20 @@ export function initUploads(onChange) {
     loading = true; controls();
     try {
       const settings = await json("/v1/admin/settings"); limits = settings.limits;
+      const profile = settings.audio_review_provider === "vertex_gemini_live" ? settings.live_audio_profile : null;
+      if (settings.audio_review_provider === "vertex_gemini_live" && !profile?.connection_revision) throw new Error("Vertex 음성 전송 설정을 확인할 수 없습니다. 다시 조회해 주세요.");
+      const reviewEnabled = settings.audio_review_provider === "vertex_gemini" || !!profile;
+      const modeChanged = geminiReview !== reviewEnabled || liveProfile?.connection_revision !== profile?.connection_revision;
+      liveProfile = profile;
+      geminiReview = reviewEnabled;
+      for (const item of items) {
+        if (item.attempted) continue;
+        if (!profile || item.vertexVersion !== profile.connection_revision) {
+          item.geminiConsent = false;
+          item.vertexVersion = null;
+        }
+        if (!reviewEnabled) item.gapSlots = false;
+      }
       clovaRequired = settings.cloud_stt_provider === "clova" && settings.budget_ratio > 0;
       if (!clovaRequired) $("confirm-clova-audio").checked = false;
       $("upload-limits").textContent = `${limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ")} / 파일당 최대 ${bytes(limits.max_file_bytes)} · 최대 ${durationLimit(limits.max_duration_ms)}`;
@@ -138,7 +199,9 @@ export function initUploads(onChange) {
       $("upload-llm").textContent = `신규 작업 · ${localSttLabel(settings.local_stt_provider)} · LLM: ${llmLabel(settings.llm_provider)} · ${clova} · 파일별 접수 시 확정`;
       $("audio-file").accept = limits.supported_extensions.join(","); $("retry-upload-config").hidden = true;
       message("upload-config-error");
-      if (items.some(item => item.status === "validating")) {
+      if (liveProfile) $("upload-llm").textContent = `Whisper v2 + Vertex ${liveProfile.model} · 음성 검수 · 작업당 최대 ${liveProfile.max_external_requests}회`;
+      else if (reviewEnabled) $("upload-llm").textContent = "Whisper v2 + Gemini 음성 검수 · 모의 실행 · 외부 요청 0회";
+      if (modeChanged || items.some(item => item.status === "validating")) {
         for (const item of items) if (item.status === "validating") validateItem(item);
         persist(); render();
       }
@@ -150,6 +213,9 @@ export function initUploads(onChange) {
       const xhr = new XMLHttpRequest(), form = new FormData();
       form.append("file", item.file); form.append("duplicate_policy", item.policy);
       if (item.clovaConsent) form.append("confirm_clova_audio", "true");
+      if (item.geminiConsent) form.append("confirm_gemini_audio", "true");
+      if (item.vertexVersion) form.append("confirm_vertex_version", item.vertexVersion);
+      if (item.gapSlots) form.append("enable_gap_slots", "true");
       xhr.open("POST", "/v1/jobs"); xhr.setRequestHeader("Idempotency-Key", item.key);
       xhr.upload.addEventListener("progress", event => {
         if (event.lengthComputable && event.total > 0) progress.value = Math.round(event.loaded / event.total * 100);
@@ -169,6 +235,7 @@ export function initUploads(onChange) {
       while (!stop) {
         const item = candidates()[0]; if (!item) break;
         if (!item.attempted) {
+          if (liveProfile && !item.geminiConsent) break;
           if (clovaRequired && !$("confirm-clova-audio").checked) break;
           item.clovaConsent = clovaRequired && $("confirm-clova-audio").checked;
         }
@@ -178,13 +245,17 @@ export function initUploads(onChange) {
         const { status, body } = await send(item, progress);
         if ([201, 202].includes(status) && validId(body?.job_id)) {
           item.status = status === 201 ? "inspection_failed" : "accepted"; item.jobId = body.job_id; item.mode = body.pipeline_mode; item.error = body.error?.message || "";
-          try { const job = await json(`/v1/jobs/${item.jobId}`); item.llm = job.llm_provider; } catch { /* The status link remains usable. */ }
+          try {
+            const job = await json(`/v1/jobs/${item.jobId}`);
+            item.llm = job.llm_provider; item.audioReviewMode = job.audio_review_mode ?? null;
+          } catch { /* The status link remains usable. */ }
           persist(); onChange();
           if (single && !stop) { items = []; persist(); window.location.assign(`/jobs/${item.jobId}`); return; }
         } else if (body?.error?.code === "DUPLICATE_FILE" && validId(body.existing_job_id)) {
           item.status = "duplicate"; item.existingId = body.existing_job_id; item.error = "같은 파일과 실행 설정의 작업이 있습니다.";
         } else if (body?.error?.code === "EXTERNAL_CONFIRMATION_REQUIRED") {
           item.status = "ready"; item.attempted = false; item.key = crypto.randomUUID(); item.error = body.error.message;
+          item.geminiConsent = false; item.gapSlots = false; item.vertexVersion = null;
           $("confirm-clova-audio").checked = false; stop = true;
           await loadLimits();
         } else if (["QUEUE_FULL", "REQUEST_LIMIT_EXCEEDED", "STORAGE_CAPACITY_EXCEEDED"].includes(body?.error?.code)) {

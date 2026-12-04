@@ -7,6 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from stt_service.adapters.db.models import JobRow
 from stt_service.application.comparison import CostComparison
 from stt_service.config import RuntimeConfig
+from stt_service.domain.audio_review import (
+    AudioReviewMode,
+    AudioReviewProfile,
+    AudioReviewProvider,
+    ReviewedSlot,
+)
 from stt_service.domain.clova import ClovaRun, ClovaTarget, ClovaWindowState
 from stt_service.domain.llm import RiskRun
 from stt_service.domain.local_engine import engine_provider
@@ -19,6 +25,7 @@ from stt_service.domain.models import (
 )
 from stt_service.domain.quality import QualityReport
 from stt_service.domain.results import Cost, Metrics, Segment, StageWarning
+from stt_service.domain.resume import PendingAudioUnit
 from stt_service.domain.timing import JobTimings, public_timings
 from stt_service.domain.transcript_v2 import V2Document
 
@@ -64,6 +71,9 @@ class ResumePreview(BaseModel):
     external_segment_ids: list[str] = Field(default_factory=list)
     external_text_chars: int | None = None
     external_audio_ms: int | None = None
+    enable_gap_slots: bool | None = None
+    pending_audio: list[PendingAudioUnit] | None = None
+    unknown_audio_attempts: int | None = None
     clova_after_requests: int | None = None
     external_scope: str | None = None
     estimated_extra_cost: float | None = None
@@ -79,6 +89,9 @@ class Job(BaseModel):
     pipeline_mode: Literal["mock", "local"]
     local_stt_provider: Literal["mock", "v1", "resident", "v2"] = "mock"
     llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"
+    audio_review_provider: AudioReviewProvider = "none"
+    audio_review_mode: AudioReviewMode | None = Field(default=None, exclude_if=lambda v: v is None)
+    enable_gap_slots: bool = False
     cloud_stt_provider: Literal["mock", "none", "clova"] = "mock"
     budget_ratio: float | None = None
     settings_revision: int
@@ -104,6 +117,9 @@ class Job(BaseModel):
             "estimated_cost",
             "error",
             "llm_provider",
+            "audio_review_provider",
+            "audio_review_mode",
+            "enable_gap_slots",
             "local_stt_provider",
             "cloud_stt_provider",
             "budget_ratio",
@@ -118,6 +134,11 @@ class Job(BaseModel):
             root_job_id=row.root_job_id or row.job_id,
             queue_position=queue_position if row.status == "queued" else None,
             llm_provider=settings.llm_provider,
+            audio_review_provider=settings.audio_review_provider,
+            audio_review_mode=settings.audio_review_profile.mode
+            if settings.audio_review_profile
+            else None,
+            enable_gap_slots=settings.enable_gap_slots,
             local_stt_provider=settings.local_stt_provider,
             cloud_stt_provider=settings.cloud_stt_provider,
             budget_ratio=settings.budget_ratio,
@@ -151,6 +172,7 @@ class JobCollection(BaseModel):
 class Transcript(BaseModel):
     job_id: UUID
     pipeline_mode: Literal["mock", "local"]
+    audio_review_mode: AudioReviewMode | None = Field(default=None, exclude_if=lambda v: v is None)
     outcome: Outcome
     text: str
 
@@ -206,7 +228,10 @@ class V2Summary(BaseModel):
 class SegmentCollection(BaseModel):
     job_id: UUID
     pipeline_mode: Literal["mock", "local"]
+    audio_review_mode: AudioReviewMode | None = Field(default=None, exclude_if=lambda v: v is None)
     segments: list[Segment]
+    audio_review_error: ErrorInfo | None = None
+    review_slots: list[ReviewedSlot] | None = Field(default=None, exclude_if=lambda v: v is None)
     llm: RiskRun | None = None
     clova: ClovaRunView | None = None
     quality: QualityReport | None = None
@@ -261,6 +286,8 @@ class LlmOption(BaseModel):
 
 class Settings(ExecutionSettings):
     revision: int
+    live_audio_profile: AudioReviewProfile | None = None
+    audio_review_ready: bool = False
     supported_providers: dict[str, list[str]]
     credentials_configured: dict[str, bool]
     limits: Limits
@@ -302,6 +329,9 @@ class Settings(ExecutionSettings):
         return cls(
             **value.for_new_jobs().model_dump(),
             revision=revision,
+            live_audio_profile=config.live_audio_profile,
+            audio_review_ready=config.audio_reviewer is not None
+            and engine_provider(config.local_engine) == "v2",
             supported_providers={
                 "local_stt": ["mock", engine_provider(config.local_engine)]
                 if config.local_engine
@@ -332,6 +362,7 @@ class Settings(ExecutionSettings):
 
 
 class Health(BaseModel):
+    audio_review_provider: AudioReviewProvider = "none"
     service: Literal["ok"] = "ok"
     pipeline_mode: Literal["mock", "local"] = "mock"
     llm_provider: Literal["none", "ollama", "vertex_gemini"] = "none"

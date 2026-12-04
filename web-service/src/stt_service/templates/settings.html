@@ -15,6 +15,14 @@
     <ul id="llm-availability" class="muted small" aria-label="LLM 모드 준비 상태"></ul>
     <details class="muted small"><summary>LLM 모드 준비 방법</summary><p>로컬 Ollama: 서버의 <code>var/llm.json</code>에 실행 주소와 설치한 모델을 설정하세요.</p><p>Vertex Gemini: 아래 외부 서비스 연결에서 새 버전을 등록·검사·적용하거나 기존 <code>var/vertex.json</code>을 사용합니다. ADC 인증과 크레딧 적용은 별도로 확인하세요.</p><p>서버 설정 파일을 변경하면 API·워커를 다시 실행합니다. 웹 연결 변경은 신규 작업부터 적용됩니다. 인증 JSON이나 access/refresh token을 브라우저에 입력하지 않습니다.</p></details>
     <div class="field-divider"></div>
+    <label for="audio-review-provider">Gemini 음성 검수</label>
+    <select id="audio-review-provider" name="audio_review_provider" aria-describedby="audio-review-help" disabled>
+      <option value="none">사용 안 함</option>
+      <option value="vertex_gemini_live">Whisper v2 + Vertex Gemini · 실제 음성 전송</option>
+      <option value="vertex_gemini">Whisper v2 + Gemini 음성 검수 · 모의 실행</option>
+    </select>
+    <p id="audio-review-help" class="muted small">실제 전송은 아래 Vertex 연결에서 작업 음성 전송을 허용해야 합니다. Long90 실험 설정은 gemini-3.8-flash · global입니다. 모의 실행은 서버에 저장된 검수 응답을 사용합니다.</p>
+    <div class="field-divider"></div>
     <label for="cloud-provider">외부 STT 제공사</label><select id="cloud-provider" name="cloud_stt_provider" aria-describedby="provider-note" disabled></select>
     <p class="muted small" id="provider-note">지원 제공사를 확인하고 있습니다.</p>
     <div class="field-divider"></div>
@@ -104,7 +112,10 @@
       <label for="vertex-location">지역 (ADC)</label><input id="vertex-location" type="text" value="asia-northeast3" autocomplete="off"><p class="muted small">기본은 서울 리전(asia-northeast3)입니다. 고른 모델이 이 지역에서 지원되는지 시험 호출로 확인하세요. API 키 모드는 global 고정이라 서울 리전 처리가 아닙니다.</p>
       <label for="vertex-model">Gemini 모델 ID</label><input id="vertex-model" type="text" autocomplete="off" placeholder="Google Cloud 콘솔의 모델 ID">
       <label for="vertex-secret">새 API 키 (키 모드만)</label><input id="vertex-secret" type="password" autocomplete="new-password" spellcheck="false">
-      <details class="connection-advanced"><summary>요청 수·출력 한도 — 처음에는 기본값을 사용하세요</summary><div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="12"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="16384"></div></div><p class="muted small">원본·재개 전체의 요청 한도와 요청별 출력 상한입니다. thinking 모델은 내부 추론 토큰도 출력 상한에 포함됩니다. 계정 전체 지출을 제한하는 기능은 아닙니다.</p></details>
+      <details class="connection-advanced"><summary>텍스트 판별 요청 수·출력 한도</summary><div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="12"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="16384"></div></div><p class="muted small">원본·재개 전체의 요청 한도와 요청별 출력 상한입니다. thinking 모델은 내부 추론 토큰도 출력 상한에 포함됩니다. 계정 전체 지출을 제한하는 기능은 아닙니다.</p></details>
+      <label for="vertex-audio-max">음성 검수 최대 요청 수 (원본·재개 합산)</label><input id="vertex-audio-max" type="number" min="1" max="10000" value="64">
+      <details class="connection-advanced"><summary>느린 음성 요청 중복 전송</summary><label for="vertex-audio-hedges">전체 요청 한도 안에서 허용할 중복 요청 수</label><input id="vertex-audio-hedges" type="number" min="0" max="10000" value="0"><p class="muted small">기본 0회. 마지막 1~2개 청크에서 첫 요청이 25초를 넘기면 같은 음성을 한 번 더 보낼 수 있습니다. 두 시도 모두 과금될 수 있습니다.</p></details>
+      <label class="connection-check"><input id="vertex-audio-export" type="checkbox">이 연결 버전에서 검수 구간의 음성·Whisper 초안·앞뒤 문맥 전송 허용</label>
       <label class="connection-check"><input id="vertex-export" type="checkbox">이 연결 버전에서 전사 텍스트·주변 문맥의 외부 전송 허용</label>
     {% else %}
       <p class="muted small">장문 인식 빌더의 Invoke URL과 Secret Key를 입력하세요. v2 또는 상주 워커에서 CLOVA 재전사를 사용하려면 작업 음성 전송을 허용한 버전을 적용하세요.</p>

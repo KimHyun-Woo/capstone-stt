@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .audio_review import AudioReviewProfile, SlotReview
 from .clova import CLOVA_UNIT_MS, ClovaRun, clova_target_range
 from .llm import ExternalLlmUsage, RiskAssessment, RiskRun
 from .models import ErrorInfo, ExecutionSettings, estimated_budget_units, mock_allowed_units
@@ -12,6 +13,8 @@ from .transcript_v2 import V2Document
 from .transcription import Transcript
 
 V2_RESULT_VERSION = "web-result-0.7"
+AUDIO_REVIEW_RESULT_VERSION = "web-result-0.8"
+SLOT_REVIEW_RESULT_VERSION = "web-result-0.9"
 
 
 class Metrics(BaseModel):
@@ -121,7 +124,7 @@ class Segment(BaseModel):
     local_text: str
     retranscribed_text: str | None
     text: str
-    source: Literal["local", "retranscribed", "retranscription_failed"]
+    source: Literal["local", "retranscribed", "retranscription_failed", "gemini_reviewed"]
     confidence: Confidence | None
     error: ErrorInfo | None
     review: Review | None = None
@@ -163,6 +166,21 @@ class StageWarning(BaseModel):
     error: ErrorInfo
 
 
+class AudioReviewRun(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile: AudioReviewProfile
+    enable_gap_slots: bool
+    error: ErrorInfo | None = None
+    alignment: SlotReview | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @property
+    def partial(self) -> bool:
+        return self.error is not None or (
+            self.alignment is not None
+            and any(slot.fallback_reason for slot in self.alignment.slots)
+        )
+
+
 class PipelineResult(BaseModel):
     """Persisted Mock or local-only output; hybrid mapping remains a separate contract."""
 
@@ -174,6 +192,8 @@ class PipelineResult(BaseModel):
         "web-result-0.5",
         "web-result-0.6",
         "web-result-0.7",
+        "web-result-0.8",
+        "web-result-0.9",
     ] = "web-result-0.1"
     job_id: UUID
     pipeline_mode: Literal["mock", "local"] = "mock"
@@ -193,6 +213,7 @@ class PipelineResult(BaseModel):
     local_engine: LocalProvenance | ResidentProvenance | None = None
     llm: RiskRun | None = None
     clova: ClovaRun | None = None
+    audio_review: AudioReviewRun | None = Field(default=None, exclude_if=lambda v: v is None)
     quality: QualityReport | None = Field(default=None, exclude_if=lambda value: value is None)
     warnings: list[StageWarning] = Field(default_factory=list)
     baseline_transcript_id: UUID | None = None
@@ -200,6 +221,8 @@ class PipelineResult(BaseModel):
 
     @property
     def text(self) -> str:
+        if self.audio_review and self.audio_review.alignment is not None:
+            return "\n".join(slot.text for slot in self.audio_review.alignment.slots if slot.text)
         return "\n".join(segment.text for segment in self.segments)
 
     @model_validator(mode="after")
@@ -211,6 +234,7 @@ class PipelineResult(BaseModel):
             or self.baseline_transcript_id is not None
             or self.llm is not None
             or self.clova is not None
+            or self.audio_review is not None
             or any(s.llm_assessment is not None for s in self.segments)
         ):
             raise ValueError("Mock jobs must not contain real LLM assessments")
@@ -301,11 +325,45 @@ class PipelineResult(BaseModel):
         fallback = bool(self.warnings)
         position_filter = self.llm.position_filter if self.llm else None
         cloud = self.clova
+        review = self.audio_review
+        if review and (not v2 or cloud or self.llm or fallback):
+            raise ValueError("Audio review requires an independent v2 baseline")
+        alignment = review.alignment if review else None
+        aligned_texts = {}
+        verified_rows = set()
+        if alignment is not None:
+            if review.error or self.transcription_v2 is None:
+                raise ValueError("Slot results require a valid v2 baseline")
+            alignment.validate_mapping(
+                self.transcription_v2, self.duration_ms, review.enable_gap_slots
+            )
+            aligned_texts = alignment.row_texts()
+            verified_rows = {
+                s.segment_id for s in alignment.slots if s.segment_id and not s.fallback_reason
+            }
         if fallback and (
             len(self.warnings) != 1 or self.outcome != "partial_success" or self.llm is not None
         ):
             raise ValueError("Invalid local fallback result")
-        usage = self.llm.external_usage if self.llm else self.cost.llm_usage if fallback else None
+        live = review and review.profile.mode == "vertex_audio"
+        usage = (
+            self.llm.external_usage
+            if self.llm
+            else self.cost.llm_usage
+            if fallback or live
+            else None
+        )
+        if live and (
+            usage is None
+            or usage.model != review.profile.model
+            or sum(r.hedge for r in usage.requests) > review.profile.max_hedge_calls
+            or len(usage.requests) > review.profile.max_external_requests
+            or any(
+                r.attempt != n or not r.unit_id or not r.request_sha256
+                for n, r in enumerate(usage.requests, 1)
+            )
+        ):
+            raise ValueError("Invalid Vertex audio usage")
         if (
             fallback
             and usage is not None
@@ -327,7 +385,7 @@ class PipelineResult(BaseModel):
                 for r in usage.requests
             ):
                 raise ValueError("Incomplete external LLM request in successful output")
-        elif usage is not None and not fallback:
+        elif usage is not None and not fallback and not live:
             raise ValueError("Unexpected external LLM usage")
         expected_cost = (
             Cost.for_external_usage(usage)
@@ -339,7 +397,11 @@ class PipelineResult(BaseModel):
                 raise ValueError("CLOVA requires a persistent baseline and completed LLM stage")
             expected_cost = expected_cost.with_clova(cloud)
         version = (
-            V2_RESULT_VERSION
+            SLOT_REVIEW_RESULT_VERSION
+            if alignment is not None
+            else AUDIO_REVIEW_RESULT_VERSION
+            if review
+            else V2_RESULT_VERSION
             if v2
             else "web-result-0.6"
             if cloud
@@ -354,7 +416,11 @@ class PipelineResult(BaseModel):
         # PR #7 produced 0.5 for pre-integration v2 results. The producer and
         # v2 document distinguish them from 0.5 Vertex-filtered results.
         legacy_v2 = (
-            v2 and self.schema_version == "web-result-0.5" and not cloud and not position_filter
+            v2
+            and self.schema_version == "web-result-0.5"
+            and not cloud
+            and not position_filter
+            and not review
         )
         if (
             (self.schema_version != version and not legacy_v2)
@@ -393,7 +459,11 @@ class PipelineResult(BaseModel):
         incomplete = any(w.state not in {"replaced", "empty"} for w in keep_local.values())
         if (
             self.outcome
-            != ("partial_success" if fallback or position_filter or incomplete else "success")
+            != (
+                "partial_success"
+                if fallback or position_filter or incomplete or (review and review.partial)
+                else "success"
+            )
             or self.windows
             or self.cost != expected_cost
         ):
@@ -445,7 +515,20 @@ class PipelineResult(BaseModel):
                     or (window.target.start_ms, window.target.end_ms) != expected_bounds
                 ):
                     raise ValueError("CLOVA target differs from local time range")
-            if window and window.state == "replaced":
+            if review and not review.error:
+                reviewed = alignment is None or segment.segment_id in verified_rows
+                if (
+                    segment.source != ("gemini_reviewed" if reviewed else "local")
+                    or (
+                        alignment is not None
+                        and segment.text != aligned_texts.get(segment.segment_id)
+                    )
+                    or not segment.text.strip()
+                    or segment.retranscribed_text is not None
+                    or segment.error is not None
+                ):
+                    raise ValueError("Invalid Gemini review result")
+            elif window and window.state == "replaced":
                 if (segment.source, segment.text, segment.retranscribed_text, segment.error) != (
                     "retranscribed",
                     window.retranscribed_text,
@@ -532,6 +615,19 @@ class PipelineResult(BaseModel):
             )
             if context.settings.local_stt_provider != expected_provider:
                 raise ValueError("Result engine protocol differs from job snapshot")
+            if context.settings.audio_review_provider != "none":
+                if (
+                    (
+                        context.settings.audio_review_provider == "vertex_gemini_live"
+                        and not context.settings.gemini_audio_confirmed
+                    )
+                    or self.audio_review is None
+                    or self.audio_review.profile != context.settings.audio_review_profile
+                    or self.audio_review.enable_gap_slots != context.settings.enable_gap_slots
+                ):
+                    raise ValueError("Audio review differs from job snapshot")
+            elif self.audio_review is not None:
+                raise ValueError("Unexpected audio review")
             if context.settings.cloud_stt_provider == "clova" and not self.warnings:
                 if (
                     self.clova is None

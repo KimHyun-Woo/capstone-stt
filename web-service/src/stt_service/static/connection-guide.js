@@ -39,6 +39,7 @@ export function initConnectionGuide(connections) {
       if (!s.head.pipeline_ready) return "연결 버전을 적용했습니다. 서버에 v2 또는 상주 워커 실행체를 설정한 뒤 전사 설정에서 CLOVA를 선택하세요.";
       return "연결 버전을 적용했습니다. 전사 설정에서 v2 또는 상주 워커와 CLOVA Speech를 선택하고 예산을 입력한 뒤 저장하세요.";
     }
+    if (s.row.config.allow_job_audio_export) return "연결을 적용했습니다. 음성 검수는 전사 설정에서 로컬 v2와 Vertex Gemini 실제 음성 전송을 선택하세요.";
     if (!s.row.config.allow_text_export) return "연결을 적용했습니다. 전사 작업에서 Vertex를 사용하려면 텍스트 전송을 허용한 버전을 등록하고 적용하세요.";
     if (!s.head.pipeline_ready) return "연결을 적용했습니다. 로컬 STT 실행체 설정이 필요합니다. 준비한 뒤 전사 설정에서 Vertex Gemini를 선택하세요.";
     return "연결을 적용했습니다. 전사 설정에서 로컬 STT와 Vertex Gemini를 선택하고 변경 사항을 저장하세요.";
@@ -64,6 +65,7 @@ export function initConnectionGuide(connections) {
     $("guide-check-result").textContent = !s.stored ? "입력 또는 인증 방식이 등록한 버전과 다릅니다. 이전 단계에서 새 버전으로 등록해 주세요." : s.local ? `로컬 검사 통과 · 제공사 권한은 미검증.${s.tested ? " 이 버전의 실제 응답 수신 기록이 있습니다. 현재 가용성·요금은 별도입니다." : s.probe ? ` 최근 실제 시험: ${s.probe.state}. 실패·응답 불명확은 성공으로 처리하지 않습니다.` : " 실제 API 시험 기록이 없습니다."}` : checkFailed ? "로컬 검사 실패. 서버 인증 준비·등록 정보를 확인하고 다시 검사하세요." : "아래 ‘설정 검사’를 눌러 등록한 버전을 확인하세요. 모델은 호출하지 않습니다.";
     $("guide-trouble-text").textContent = helpFor(s, lastAction);
     $("guide-review").textContent = provider === "clova" ? "CLOVA Speech · 일반 작업은 로컬 STT에서 v2 또는 상주 워커를 선택하고 제출할 때 음성 전송을 확인해야 합니다." : `Vertex Gemini · ${auth === "adc" ? "서버 ADC" : "Express API 키"} · ${s.row?.config.model || "모델 미설정"}. 전사 텍스트·주변 문맥 전송 ${s.row?.config.allow_text_export ? "허용" : "미허용"}.`;
+    if (provider === "vertex" && s.row?.config.allow_job_audio_export) $("guide-review").textContent += ` 음성 검수 허용 · 작업당 최대 ${s.row.config.audio_max_requests_per_job}회.`;
     $("guide-review").textContent += s.tested ? " 실제 API 시험: 이 버전의 과거 응답 수신 기록이며 현재 가용성·무료 사용은 보장하지 않습니다." : s.probe ? ` 실제 API 시험: ${s.probe.state}. 실제 호출 성공은 확인되지 않았습니다.` : " 이 버전의 실제 API 시험 기록 없음 · 제공사 권한·실제 호출 성공은 미확인입니다.";
     $("guide-apply-result").textContent = appliedHelp(s);
     $("guide-open-processing").hidden = !s.applied;

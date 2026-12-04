@@ -22,9 +22,23 @@ def validate_key(key):
 
 
 def request_fingerprint(
-    sha256, size_bytes, input_format, duplicate_policy, *, confirm_clova_audio=False
+    sha256,
+    size_bytes,
+    input_format,
+    duplicate_policy,
+    *,
+    confirm_clova_audio=False,
+    confirm_gemini_audio=False,
+    confirm_vertex_version=None,
+    enable_gap_slots=False,
 ):
     consent = {"confirm_clova_audio": True} if confirm_clova_audio else {}
+    if confirm_gemini_audio:
+        consent["confirm_gemini_audio"] = True
+    if confirm_vertex_version is not None:
+        consent["confirm_vertex_version"] = confirm_vertex_version
+    if enable_gap_slots:
+        consent["enable_gap_slots"] = True
     return hashlib.sha256(
         json.dumps(
             {
@@ -41,7 +55,11 @@ def request_fingerprint(
 
 def effective_settings(raw):
     try:
-        return ExecutionSettings.model_validate_json(raw).model_dump(mode="json")
+        settings = ExecutionSettings.model_validate_json(raw).model_dump(mode="json")
+        if settings["audio_review_provider"] == "vertex_gemini":
+            # Older recorded-response jobs required a checkbox without making an external call.
+            settings["gemini_audio_confirmed"] = False
+        return settings
     except ValueError as exc:
         raise ServiceError("STORAGE_ERROR", "기존 작업의 실행 설정을 확인할 수 없습니다.") from exc
 

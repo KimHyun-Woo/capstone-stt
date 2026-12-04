@@ -322,6 +322,9 @@ export function initSettings() {
   function changes() {
     const patch = {};
     if (!loaded) return patch;
+    if ($("audio-review-provider").value !== (loaded.audio_review_provider || "none")) {
+      patch.audio_review_provider = $("audio-review-provider").value;
+    }
     for (const [key, id] of Object.entries(providers)) if ($(id).value !== loaded[key]) patch[key] = $(id).value;
     const budgetPercent = $("budget-percent").valueAsNumber;
     if (Number.isFinite(budgetPercent) && budgetPercent !== baselinePercent) patch.budget_ratio = scaleBudget(budgetPercent, -2);
@@ -331,8 +334,16 @@ export function initSettings() {
     for (const id of [...Object.values(providers), "budget-percent"]) $(id).disabled = busy || !loaded;
     const local = ["v1", "resident", "v2"].includes($("local-provider").value);
     if (loaded) {
-      if (!local) $("llm-provider").value = "none";
-      $("llm-provider").disabled = busy || !local;
+      const audio = $("audio-review-provider");
+      const audioAvailable = $("local-provider").value === "v2" && loaded.audio_review_ready;
+      if ($("local-provider").value !== "v2") audio.value = "none";
+      const liveAvailable = $("local-provider").value === "v2" && !!loaded.live_audio_profile;
+      audio.querySelector('[value="vertex_gemini"]').disabled = !audioAvailable;
+      audio.querySelector('[value="vertex_gemini_live"]').disabled = !liveAvailable;
+      audio.disabled = busy || (!liveAvailable && !audioAvailable && audio.value === "none");
+      const audioSelected = audio.value !== "none";
+      if (!local || audioSelected) $("llm-provider").value = "none";
+      $("llm-provider").disabled = busy || !local || audioSelected;
       $("llm-mode-summary").textContent = `${$("llm-provider").value === loaded.llm_provider ? "새 작업 LLM" : "저장 후 적용할 LLM"}: ${llmLabel($("llm-provider").value)}`;
       $("llm-mode-help").textContent = !local
         ? "LLM 판별은 로컬 STT를 선택한 뒤 사용할 수 있습니다. Mock에서는 호출하지 않습니다."
@@ -344,7 +355,7 @@ export function initSettings() {
       const clovaEngineSelected = ["resident", "v2"].includes($("local-provider").value);
       const clovaEngineAvailable = loaded.supported_providers.local_stt.some(provider => ["resident", "v2"].includes(provider));
       const clovaConnectionReady = loaded.supported_providers.cloud_stt.includes("clova");
-      const clovaReady = clovaEngineSelected && clovaConnectionReady;
+      const clovaReady = clovaEngineSelected && clovaConnectionReady && !audioSelected;
       for (const option of cloud.options) {
         option.disabled = (option.value === "mock" && local) || (option.value === "clova" && !clovaReady);
       }
@@ -372,6 +383,7 @@ export function initSettings() {
   }
   function render(value) {
     loaded = value; conflict = false;
+    $("audio-review-provider").value = value.audio_review_provider || "none";
     for (const [key, id] of Object.entries(providers)) {
       const role = key.replace("_provider", "");
       const choices = role === "llm" && value.llm_options?.length
@@ -405,7 +417,7 @@ export function initSettings() {
     $("settings-formats").textContent = value.limits.supported_extensions.map(x => x.slice(1).toUpperCase()).join(" · ");
     $("settings-size").textContent = `최대 ${bytes(value.limits.max_file_bytes)}`;
     $("settings-duration").textContent = `최대 ${durationLimit(value.limits.max_duration_ms)}`;
-    pricing.syncActiveModel(value.llm_models?.vertex_gemini || "");
+    pricing.syncActiveModel(value.audio_review_provider === "vertex_gemini_live" ? value.live_audio_profile?.model || "" : value.llm_models?.vertex_gemini || "");
   }
   async function load() {
     if (busy) return;
