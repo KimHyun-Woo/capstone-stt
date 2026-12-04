@@ -161,6 +161,67 @@ def test_used_up_free_time_stops_all_calls():
     assert stop.value.error.code == "PROVIDER_QUOTA_EXCEEDED" and len(calls) == 1
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "월 무료 인식 한도에 도달했습니다.",
+        "Monthly QUOTA reached",
+        "Usage LIMIT reached",
+        "EXCEEDED monthly allowance",
+    ],
+)
+def test_korean_hando_and_case_insensitive_quota_messages_stop_calls(message):
+    client, calls = client_with([(200, {"result": "FAILED", "message": message})])
+    with pytest.raises(ClovaStopped) as stop:
+        client.transcribe(b"wav")
+    assert stop.value.error.code == "PROVIDER_QUOTA_EXCEEDED" and len(calls) == 1
+
+    once_client, once_calls = client_with([(200, {"result": "FAILED", "message": message})])
+    result = once_client.transcribe_once(b"wav")
+    assert result.text is None and result.attempts == 1 and len(once_calls) == 1
+    assert result.error is not None and result.error.code == "PROVIDER_QUOTA_EXCEEDED"
+
+
+def test_response_above_legacy_1mb_limit_succeeds_by_default():
+    big_text = "가" * 400_000  # ~1.2 MB UTF-8 JSON (> legacy 1 MiB limit)
+    client, calls = client_with([(200, {"result": "COMPLETED", "text": big_text, "segments": []})])
+    result = client.transcribe(b"wav")
+    assert result.error is None and result.attempts == 1 and len(calls) == 1
+    assert result.text == big_text
+
+
+def test_response_over_max_response_bytes_fails_without_retry():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"result": "COMPLETED", "text": "a" * 2048, "segments": []})
+
+    client = ClovaClient(
+        "https://example.test",
+        "k" * 20,
+        retry_delay_seconds=0,
+        max_response_bytes=1024,
+        transport=httpx.MockTransport(handler),
+    )
+    result = client.transcribe(b"wav")
+    assert result.text is None and result.attempts == 1 and len(calls) == 1
+    assert result.error is not None and result.error.code == "PROVIDER_RESPONSE_INVALID"
+    assert not result.error.retryable
+
+    calls.clear()
+    once = client.transcribe_once(b"wav")
+    assert once.text is None and once.attempts == 1 and len(calls) == 1
+    assert once.error is not None and once.error.code == "PROVIDER_RESPONSE_INVALID"
+    assert not once.error.retryable
+
+
+@pytest.mark.parametrize("bad_limit", [0, -1, 512, 1023, True, False, 1024.5])
+def test_invalid_max_response_bytes_raises_value_error(bad_limit):
+    with pytest.raises(ValueError):
+        ClovaClient("https://example.test", "k" * 20, max_response_bytes=bad_limit)
+
+
 def test_empty_recognition_is_empty_text_not_error():
     client, _ = client_with([(200, {"result": "COMPLETED", "segments": []})])
     result = client.transcribe(b"wav")

@@ -21,8 +21,8 @@ from stt_service.domain.clova_mapping import Recognition, TimedText
 from stt_service.domain.models import ErrorInfo, ServiceError
 
 SAMPLE_RATE = 16_000
-MAX_RESPONSE_BYTES = 1_048_576
-QUOTA_WORDS = ("초과", "exceed", "quota", "limit")
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+QUOTA_WORDS = ("초과", "한도", "exceed", "quota", "limit")
 
 
 def _clip_text(body: dict) -> str:
@@ -169,11 +169,15 @@ class ClovaClient:
         language: str = "ko-KR",
         timeout_seconds: float = 60,
         retry_delay_seconds: float = 1.0,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
         transport: httpx.BaseTransport | None = None,
     ):
+        if type(max_response_bytes) is not int or max_response_bytes < 1024:
+            raise ValueError("max_response_bytes must be an integer >= 1024")
         self.endpoint = invoke_url.rstrip("/") + "/recognizer/upload"
         self.key, self.language = key, language
         self.timeout, self.retry_delay = timeout_seconds, retry_delay_seconds
+        self.max_response_bytes = max_response_bytes
         self.transport = transport
 
     def _once(
@@ -200,7 +204,7 @@ class ClovaClient:
                 if 200 <= status < 300:
                     payload = bytearray()
                     for chunk in response.iter_bytes():
-                        if len(payload) + len(chunk) > MAX_RESPONSE_BYTES:
+                        if len(payload) + len(chunk) > self.max_response_bytes:
                             return (
                                 None,
                                 _error(
@@ -245,7 +249,8 @@ class ClovaClient:
                 status,
             )
         message = str(body.get("message", ""))
-        if body.get("result") == "FAILED" and any(w in message for w in QUOTA_WORDS):
+        message_lower = message.lower()
+        if body.get("result") == "FAILED" and any(w in message_lower for w in QUOTA_WORDS):
             # Every later clip would fail the same way (e.g. free recognition time used up).
             raise ClovaStopped(
                 _error("PROVIDER_QUOTA_EXCEEDED", "CLOVA 사용 한도를 초과했습니다.", False),
