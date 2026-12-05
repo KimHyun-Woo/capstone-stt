@@ -7,6 +7,7 @@ import { initLocalAudio } from "./local-audio.js";
 import { initTimeline } from "./timeline.js";
 import { initTranscriptReview } from "./transcript-review.js";
 import { renderTextDiff } from "./text-diff.js";
+import { filterPureFillers } from "./filler-filter.js";
 
 const legacyExclusionLabels = {
   offset_not_integer: "위치 값이 정수가 아님",
@@ -31,6 +32,18 @@ const stageLabels = {
   audio_review: "Gemini 음성 검수", llm_risk: "LLM 위험도 판별", clova_retranscription: "CLOVA 구간 재전사", mock_pipeline: "Mock 처리",
   result_validation: "결과 검증", result_save: "결과 파일·DB 저장",
 };
+
+const WINDOWS_RESERVED_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+function transcriptDownloadName(job, fallbackId, filtered = false) {
+  const raw = (job?.original_filename || "").split(/[\\/]/).pop().trim();
+  let stem = raw.replace(/\.(wav|flac|mp3|aac|m4a|ogg|opus|webm|mp4|wma|amr)$/i, "");
+  if (stem === raw) stem = raw.replace(/\.[a-z][a-z0-9]{1,7}$/i, "");
+  stem = stem.replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, "_").replace(/\s+/g, " ").replace(/^[ .]+|[ .]+$/g, "");
+  if (stem.length > 120) stem = stem.slice(0, 120).replace(/[ .]+$/, "");
+  if (stem && WINDOWS_RESERVED_NAME.test(stem.split(".")[0])) stem = `${stem}_transcript`;
+  return `${stem || fallbackId}${filtered ? "_망설임제외" : ""}.txt`;
+}
 
 function stageLabel(stage, llmProvider) {
   if (stage === "llm_risk" && llmProvider === "vertex_gemini") return "Vertex Gemini 판별";
@@ -150,6 +163,7 @@ export function initJob() {
   const timeline = initTimeline(path);
   let currentJob, resultReady = false, downloading = false, timingRetries = 0, cancelling = false;
   let refreshResults = true, segmentNote = "", segmentWarning = "", suppressResume = false;
+  let rawTranscriptText = "", filteredTranscript = { text: "", removedCount: 0, fallbackToRaw: false };
   const updateAudio = initLocalAudio(() => currentJob);
   const bindComparison = initComparison(path, () => currentJob);
   function elapsed(ms) {
@@ -222,7 +236,7 @@ export function initJob() {
     $("job-duration").textContent = duration(job.duration_ms);
     $("job-created").textContent = timestamp(job.created_at);
     $("job-llm-mode").textContent = job.audio_review_mode
-      ? `Gemini 음성 검수 · ${job.audio_review_mode === "vertex_audio" ? "Vertex" : "모의 실행"} · 공백 검수 ${job.enable_gap_slots ? "켬" : "끔"}`
+      ? `Gemini 음성 검수 · ${job.audio_review_mode === "vertex_audio" ? "Vertex" : "모의 실행"} · 누락 구간 추가 검수 ${job.enable_gap_slots ? "켬" : "끔"}`
       : llmLabel(job.llm_provider || "none");
     const scope = job.audio_review_mode === "vertex_audio"
       ? `접수 당시 전송 범위 · ${audioScope(job.enable_gap_slots)}(구간 안의 쉼과 앞뒤 최대 2초 포함), Whisper 초안과 앞뒤 문맥`
@@ -383,20 +397,40 @@ export function initJob() {
     updateAudio();
     $("segment-count").textContent = `${segments.length}개`;
   }
+  function fillersHidden() {
+    return !!$("hide-pure-fillers")?.checked && filteredTranscript.removedCount > 0;
+  }
   function showTranscriptNote() {
     if (!resultReady) return;
-    $("result-note").textContent = !$("transcript-text").textContent
+    $("result-note").textContent = !rawTranscriptText
       ? "전사 결과가 없습니다. 빈 결과만으로 음성 유무나 처리 중 제외된 구간을 판단할 수 없습니다."
       : segmentNote;
-    message("transcript-notice", !$("transcript-text").textContent || currentJob.pipeline_mode === "mock" ? $("result-note").textContent : "");
+    const baseNote = !rawTranscriptText || currentJob.pipeline_mode === "mock" ? $("result-note").textContent : "";
+    const filterNote = fillersHidden()
+      ? `순수 망설임 ${filteredTranscript.removedCount.toLocaleString("ko-KR")}개를 화면·복사·TXT 저장에서만 숨겼습니다. 원본과 구간 검수(Diff)는 변경되지 않습니다.`
+      : "";
+    message("transcript-notice", [baseNote, filterNote].filter(Boolean).join(" "));
+  }
+  function applyTranscriptView() {
+    const shown = fillersHidden() ? filteredTranscript.text : rawTranscriptText;
+    $("transcript-text").textContent = shown;
+    $("transcript-text").hidden = false;
+    $("copy-transcript").disabled = !shown;
+    showTranscriptNote();
   }
   function renderTranscript(transcript) {
-    $("transcript-text").textContent = transcript.text;
-    $("transcript-text").hidden = false;
-    $("copy-transcript").disabled = !transcript.text;
+    rawTranscriptText = transcript.text;
+    filteredTranscript = filterPureFillers(rawTranscriptText);
+    const bar = $("filler-filter-bar");
+    if (bar) {
+      bar.hidden = filteredTranscript.removedCount === 0;
+      $("filler-filter-count").textContent = filteredTranscript.removedCount
+        ? `(${filteredTranscript.removedCount.toLocaleString("ko-KR")}개 감지)`
+        : "";
+    }
     $("download-txt").hidden = false;
     resultReady = true;
-    showTranscriptNote();
+    applyTranscriptView();
   }
   function renderCollection(collection) {
     const job = currentJob;
@@ -534,12 +568,15 @@ export function initJob() {
     const link = document.createElement("a"); link.href = url; link.download = `${id}.timings.json`;
     document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
+  $("hide-pure-fillers")?.addEventListener("change", () => {
+    if (resultReady) applyTranscriptView();
+  });
   $("copy-transcript").addEventListener("click", async () => {
     const transcript = $("transcript-text");
     if (!resultReady || !transcript.textContent) return;
     try {
       await navigator.clipboard.writeText(transcript.textContent);
-      message("copy-transcript-status", "최종 전사문을 복사했습니다.");
+      message("copy-transcript-status", fillersHidden() ? "순수 망설임을 제외한 전사문을 복사했습니다." : "최종 전사문을 복사했습니다.");
     } catch {
       transcript.focus({ preventScroll: true });
       const selection = window.getSelection();
@@ -556,9 +593,17 @@ export function initJob() {
     if (!resultReady || downloading) return;
     downloading = true; $("download-txt").disabled = true;
     try {
-      const response = await api(`${path}/transcript?format=txt`), blob = await response.blob();
+      let blob, filename;
+      if (fillersHidden()) {
+        blob = new Blob([filteredTranscript.text], { type: "text/plain; charset=utf-8" });
+        filename = transcriptDownloadName(currentJob, id, true);
+      } else {
+        const response = await api(`${path}/transcript?format=txt`);
+        blob = await response.blob();
+        filename = transcriptDownloadName(currentJob, id, false);
+      }
       const url = URL.createObjectURL(blob), link = document.createElement("a");
-      link.href = url; link.download = `${id}.${currentJob.pipeline_mode}.txt`;
+      link.href = url; link.download = filename;
       document.body.append(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       message("job-fetch-error");

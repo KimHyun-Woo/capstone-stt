@@ -240,7 +240,7 @@ def test_browser_audio_review_per_recording_and_download(tmp_path, browser, monk
                     for i in range(2)
                 ]
             )
-            gaps = page.get_by_label("전사가 비어 있는 구간도 Gemini로 검수")
+            gaps = page.get_by_label("놓친 말소리 구간도 추가 검수")
             expect(gaps).to_have_count(2)
             expect(gaps.first).not_to_be_checked()
             expect(page.locator("#upload-items input[type=checkbox]")).to_have_count(2)
@@ -316,7 +316,7 @@ def test_long90_internal_gap_in_browser_txt_and_cer(tmp_path, browser, monkeypat
         try:
             page.goto(str(api.base_url))
             page.locator("#audio-file").set_input_files(str(wav))
-            page.get_by_label("전사가 비어 있는 구간도 Gemini로 검수").check()
+            page.get_by_label("놓친 말소리 구간도 추가 검수").check()
             page.locator("#submit-upload").click()
             page.wait_for_url("**/jobs/*")
             jid = page.url.rsplit("/", 1)[1]
@@ -359,10 +359,10 @@ def test_long90_internal_gap_in_browser_txt_and_cer(tmp_path, browser, monkeypat
             if fail_gap:
                 page.locator('[data-filter="failed"]').click()
                 expect(rows.nth(1)).to_be_visible()
-                expect(rows.nth(1)).to_contain_text("공백 검수 실패 · 초안 없음")
+                expect(rows.nth(1)).to_contain_text("누락 구간 추가 검수 실패 · 초안 없음")
                 expect(page.locator("#timeline-review .failed")).to_have_count(4)
             else:
-                expect(rows.nth(1)).to_contain_text("공백에서 추가된 전사")
+                expect(rows.nth(1)).to_contain_text("누락 구간에서 추가된 전사")
                 expect(rows.nth(2)).to_contain_text("empty_speech")
             page.locator('#timeline-review [data-segment-id="slot-0-1"]').click()
             expect(rows.nth(1)).to_be_focused()

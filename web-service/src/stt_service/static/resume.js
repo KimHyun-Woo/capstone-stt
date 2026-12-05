@@ -58,7 +58,7 @@ export function initResume(id) {
       if (plan.available) {
         $("resume-start-stage").textContent = `시작 단계: ${names[plan.from_stage] || plan.from_stage}`;
         if (plan.enable_gap_slots != null) {
-          $("resume-start-stage").textContent += ` · 접수 당시 공백 검수 ${plan.enable_gap_slots ? "켬" : "끔"} (${audioScope(plan.enable_gap_slots)})`;
+          $("resume-start-stage").textContent += ` · 접수 당시 누락 구간 추가 검수 ${plan.enable_gap_slots ? "켬" : "끔"} (${audioScope(plan.enable_gap_slots)})`;
         }
         units("resume-reuse", plan.reused_units); units("resume-execute", plan.execute_units, plan.pending_audio || []);
         $("resume-consent").hidden = !plan.external_requests_required;

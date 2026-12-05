@@ -173,11 +173,15 @@ def test_local_worker_persists_original_and_profile_snapshot(tmp_path):
         }
         assert all(t["elapsed_ms"] >= 0 and t["status"] == "completed" for t in timings)
         assert len(client.get(local + "/segments").json()["segments"]) == 6
+        from urllib.parse import quote
+
         transcript = client.get(local + "/transcript").json()
         txt = client.get(local + "/transcript?format=txt")
+        disposition = txt.headers["content-disposition"]
         assert (
             txt.content == transcript["text"].encode("utf-8")
-            and ".local.txt" in txt.headers["content-disposition"]
+            and "filename*=UTF-8''" in disposition
+            and quote("실제 아님.txt", safe="") in disposition
         )
         assert not list(config.data_dir.glob("jobs/*/normalized-*"))
         assert str(tmp_path) not in client.get(local).text + client.get(local + "/segments").text

@@ -1,4 +1,6 @@
+import re
 from typing import Annotated, Literal
+from urllib.parse import quote
 from uuid import UUID
 
 from asyncer import asyncify
@@ -22,6 +24,40 @@ from .schemas import (
 from .uploads import upload_bound, uploaded_file
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"], responses=ERROR_RESPONSES)
+
+_WINDOWS_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+_AUDIO_SUFFIX_RE = re.compile(
+    r"\.(wav|flac|mp3|aac|m4a|ogg|opus|webm|mp4|wma|amr)$", re.IGNORECASE
+)
+_ALPHA_SUFFIX_RE = re.compile(r"\.[a-z][a-z0-9]{1,7}$", re.IGNORECASE)
+_FORBIDDEN_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _transcript_download_name(original_filename: str | None, fallback_id: str) -> str:
+    raw = (original_filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1].strip()
+    stem = _AUDIO_SUFFIX_RE.sub("", raw)
+    if stem == raw:
+        stem = _ALPHA_SUFFIX_RE.sub("", raw)
+    stem = _FORBIDDEN_FILENAME_RE.sub("_", stem)
+    stem = _WHITESPACE_RE.sub(" ", stem).strip(" .")
+    if len(stem) > 120:
+        stem = stem[:120].rstrip(" .")
+    if stem and stem.split(".", 1)[0].upper() in _WINDOWS_RESERVED:
+        stem = f"{stem}_transcript"
+    return f"{stem or fallback_id}.txt"
+
+
+def _transcript_content_disposition(original_filename: str | None, fallback_id: str) -> str:
+    filename = _transcript_download_name(original_filename, fallback_id)
+    if filename.isascii() and not any(ch in filename for ch in '"\\;\r\n'):
+        return f'attachment; filename="{filename}"'
+    encoded = quote(filename, safe="")
+    return f'attachment; filename="{fallback_id}.txt"; filename*=UTF-8\'\'{encoded}'
 
 
 @router.post(
@@ -151,11 +187,14 @@ def get_transcript(
 ) -> Transcript | Response:
     result = request.app.state.results.load(str(job_id))
     if format == "txt":
+        row = request.app.state.store.get_job(str(job_id))
         return Response(
             content=result.text.encode("utf-8"),
             media_type="text/plain; charset=utf-8",
             headers={
-                "Content-Disposition": f'attachment; filename="{job_id}.{result.pipeline_mode}.txt"'
+                "Content-Disposition": _transcript_content_disposition(
+                    row.original_filename, str(job_id)
+                )
             },
         )
     return Transcript(

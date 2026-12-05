@@ -1,5 +1,5 @@
 export function audioScope(gaps) {
-  return gaps ? "발화와 4초 이상 전사가 빈 구간의 음성" : "전사된 발화의 음성";
+  return gaps ? "전사된 발화와 4초 이상 누락된 구간의 음성" : "전사된 발화의 음성";
 }
 
 export function audioProgress(progress) {
@@ -27,7 +27,7 @@ export function fallbackLabel(reason) {
 
 export function reviewLabel(slot) {
   const gap = slot.original_id === null;
-  if (slot.fallback_reason) return gap ? "공백 검수 실패 · 초안 없음" : "원문 복구";
-  if (gap) return slot.text ? "공백에서 추가된 전사" : "공백 검수 · 추가 발화 없음";
+  if (slot.fallback_reason) return gap ? "누락 구간 추가 검수 실패 · 초안 없음" : "원문 복구";
+  if (gap) return slot.text ? "누락 구간에서 추가된 전사" : "누락 구간 검수 · 추가 발화 없음";
   return slot.text === slot.local_text ? "검수 후 동일" : "Gemini 교정";
 }

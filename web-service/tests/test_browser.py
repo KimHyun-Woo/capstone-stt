@@ -309,7 +309,7 @@ def test_browser_upload_running_result_download_and_reload(web, tmp_path):
     with page.expect_download() as download:
         page.locator("#download-txt").click()
     result = download.value
-    assert result.suggested_filename == f"{job_id}.mock.txt"
+    assert result.suggested_filename == "회의 녹음.txt"
     assert (
         Path(result.path()).read_text(encoding="utf-8")
         == api.get(f"/v1/jobs/{job_id}/transcript").json()["text"]
@@ -765,7 +765,6 @@ def test_browser_local_mode_download_and_historical_mock(browser, tmp_path, monk
             select_audio(page, "local-fixture.wav")
             page.locator("#submit-upload").click()
             page.wait_for_url("**/jobs/*")
-            job_id = page.url.rsplit("/", 1)[1]
             assert worker_command(data, "--once").returncode == 0
             assert worker_command(data, "--once").returncode == 0
             expect(page.locator("#job-state")).to_have_text("성공", timeout=10000)
@@ -773,7 +772,7 @@ def test_browser_local_mode_download_and_historical_mock(browser, tmp_path, monk
             expect(page.locator("#result-note")).to_contain_text("로컬 전사 원문")
             with page.expect_download() as result:
                 page.locator("#download-txt").click()
-            assert result.value.suggested_filename == f"{job_id}.local.txt"
+            assert result.value.suggested_filename == "local-fixture.txt"
             screenshot(page, "p6-local-result")
             page.goto(str(api.base_url) + f"/jobs/{mock}")
             expect(page.locator("#result-mode-tag")).to_have_text("MOCK")

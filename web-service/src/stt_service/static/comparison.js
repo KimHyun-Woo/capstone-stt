@@ -31,17 +31,31 @@ export function initComparison(path, jobNow) {
     showEstimatedCost($("job-cost"), cost);
     const amount = value => money(value, cost.currency);
     const saving = Number(cost.savings);
-    $("comparison-cost").textContent = cost.savings == null ? cost.reason
-      : (saving < 0 ? "예상 추가 비용 " : "예상 절감액 ") + amount(Math.abs(saving));
+    const audio = data.audio;
+    const partialAmount = usage =>
+      cost.source === "server" && cost.currency && usage && usage.amount == null && usage.known_amount != null && usage.incomplete_usage > 0;
+    const hasPartialTotal = cost.savings == null && (partialAmount(audio?.cumulative) || (cost.known_hybrid != null && cost.currency));
+    $("comparison-cost").textContent = cost.savings != null
+      ? (saving < 0 ? "예상 추가 비용 " : "예상 절감액 ") + amount(Math.abs(saving))
+      : hasPartialTotal
+        ? "예상 비용 " + amount(cost.known_hybrid ?? audio.cumulative.known_amount) + " + α"
+        : cost.reason;
+    const partialNote = partialAmount(audio?.cumulative)
+      ? `토큰 미확인 ${audio.cumulative.incomplete_usage}/${audio.cumulative.requests}회`
+      : (hasPartialTotal ? cost.reason : "");
     $("comparison-cost-note").textContent = [
-      cost.savings_ratio == null ? (cost.savings != null ? cost.reason : "") :
+      cost.savings_ratio == null ? (cost.savings != null ? cost.reason : partialNote) :
         (saving < 0 ? "추가 비용률 " : "절감률 ") + ratio(Math.abs(cost.savings_ratio)),
       cost.effective_date ? "단가 기준 " + cost.effective_date : "",
       cost.source === "server" && cost.currency ? "서버 설정 단가" : cost.source === "job" ? "작업별 단가" : "",
     ].filter(Boolean).join(" · ");
-    const audio = data.audio;
-    const vertexAmount = usage => !cost.currency && usage.requests === 0 && Number(usage.amount) === 0 && usage.amount != null
-      ? "비용 없음 · 요청 0회" : amount(usage.amount);
+    const vertexAmount = usage => {
+      if (!cost.currency && usage.requests === 0 && Number(usage.amount) === 0 && usage.amount != null) {
+        return "비용 없음 · 요청 0회";
+      }
+      if (partialAmount(usage)) return amount(usage.known_amount) + " + α";
+      return amount(usage.amount);
+    };
     const amounts = audio ? [["전체 CLOVA 예상액", amount(cost.full)],
       ["이번 실행 Vertex 예상액", vertexAmount(audio.current)],
       ["이전 시도 포함 누적 Vertex 예상액", vertexAmount(audio.cumulative)]]

@@ -62,7 +62,7 @@ def test_worker_completes_and_result_apis_persist(worker_client, worker_app, con
     assert transcript["text"] == "\n".join(s["text"] for s in segments)
     txt = worker_client.get(location + "/transcript?format=txt")
     assert txt.status_code == 200 and txt.content == transcript["text"].encode("utf-8")
-    assert ".mock.txt" in txt.headers["content-disposition"]
+    assert 'filename="fixture.txt"' in txt.headers["content-disposition"]
     assert not txt.content.startswith(b"\xef\xbb\xbf")
     assert worker_client.get("/healthz").json()["worker_available"] is False
     assert str(config.data_dir) not in str(transcript) + str(segments)

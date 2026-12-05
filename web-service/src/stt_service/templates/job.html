@@ -29,11 +29,15 @@
         <button id="copy-transcript" class="button secondary small" type="button" disabled>전사문 복사</button>
       </div>
     </div>
+    <div id="filler-filter-bar" class="transcript-filter-bar" hidden>
+      <label class="small"><input id="hide-pure-fillers" type="checkbox"> 순수 망설임 숨기기 <span id="filler-filter-count" class="muted"></span></label>
+      <p class="muted fine">어·음·아·에·흠 단독 출현만 화면·복사·TXT 저장에서 제외합니다. 원본과 구간 검수 결과는 그대로 유지됩니다.</p>
+    </div>
     <p id="transcript-error" class="alert error" role="alert" hidden></p>
     <button id="retry-transcript" type="button" class="button secondary small" hidden>전사문 다시 조회</button>
-    <pre id="transcript-text" class="transcript" tabindex="0" hidden></pre>
     <p id="transcript-notice" class="result-note muted small" hidden></p>
     <p id="copy-transcript-status" class="result-note small" role="status" hidden></p>
+    <pre id="transcript-text" class="transcript" tabindex="0" hidden></pre>
   </section>
   <p id="segments-error" class="alert error" role="alert" hidden></p>
   <button id="retry-segments" type="button" class="button secondary small" hidden>구간 다시 조회</button>

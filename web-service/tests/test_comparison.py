@@ -506,7 +506,7 @@ def test_server_cost_comparison_edge_cases_and_resume_lineage():
     assert res_no_rate.savings is None
     assert res_no_rate.reason == "Vertex 토큰 단가 미설정"
 
-    # 3. Missing Vertex token counts -> LLM unknown.
+    # 3. Missing Vertex token counts -> LLM unknown (full vs partial).
     missing_tokens = _local_hybrid_result(
         uuid4(),
         duration_ms=30_000,
@@ -518,7 +518,41 @@ def test_server_cost_comparison_edge_cases_and_resume_lineage():
         pricing, missing_tokens, [SimpleNamespace(job_id=str(missing_tokens.job_id), cost_json=None)]
     )
     assert res_missing.llm is None
+    assert res_missing.known_hybrid is None
     assert res_missing.reason == "LLM 토큰 사용량 미확인"
+
+    partial_tokens = _local_hybrid_result(
+        uuid4(),
+        duration_ms=30_000,
+        llm_requests=[
+            ExternalRequestUsage(
+                attempt=1,
+                state="response_received",
+                http_status=200,
+                prompt_tokens=1000,
+                output_tokens=2000,
+            ),
+            ExternalRequestUsage(attempt=2, state="response_received", http_status=200),
+        ],
+    )
+    res_partial = server_cost_comparison(
+        pricing, partial_tokens, [SimpleNamespace(job_id=str(partial_tokens.job_id), cost_json=None)]
+    )
+    assert res_partial.llm is None
+    assert res_partial.known_hybrid == Decimal("5")
+    assert res_partial.reason == "일부 응답 토큰 사용량 미확인 (2회 중 1회만 확인)"
+
+    res_corrupt_ancestor = server_cost_comparison(
+        pricing,
+        partial_tokens,
+        [
+            SimpleNamespace(job_id=str(partial_tokens.job_id), cost_json=None),
+            SimpleNamespace(job_id=str(uuid4()), cost_json="{corrupt"),
+        ],
+    )
+    assert res_corrupt_ancestor.llm is None
+    assert res_corrupt_ancestor.known_hybrid is None
+    assert "이전 실행 사용량 읽기 오류" in (res_corrupt_ancestor.reason or "")
 
     # 4. Unconfirmed CLOVA attempt -> CLOVA unknown.
     unconfirmed = ClovaWindow(

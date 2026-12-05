@@ -7,7 +7,7 @@ export function initUploads(onChange) {
   const validId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || "");
   const statuses = new Set(["ready", "needs_file", "validating", "invalid", "sending", "accepted", "inspection_failed", "duplicate", "failed", "uncertain", "blocked"]);
   let items = [], limits, queue, active = false, loading = false, stop = false, targetId = null, clovaRequired = false;
-  let geminiReview = false, liveProfile = null;
+  let geminiReview = false, liveProfile = null, settingsSnapshot = null, lastLimitsFetch = 0, blockerAction = null;
   try {
     const saved = JSON.parse(sessionStorage.getItem(storage));
     if (Array.isArray(saved)) items = saved.filter(x => validId(x.id) && validId(x.key) && typeof x.name === "string" && Number.isSafeInteger(x.size) && x.size >= 0 && ["reject", "create"].includes(x.policy) && statuses.has(x.status)).map(x => ({
@@ -28,15 +28,36 @@ export function initUploads(onChange) {
   } catch { /* In-memory requests still retain their keys. */ }
   function persist() {
     try {
-      sessionStorage.setItem(storage, JSON.stringify(items.map(({ file, ...record }) => record)));
+      sessionStorage.setItem(storage, JSON.stringify(items.map(({ file, consentReason, ...record }) => record)));
       sessionStorage.removeItem(legacy);
     } catch { message("upload-error", "제출 기록을 브라우저에 저장하지 못했습니다. 확인할 때까지 이 페이지를 유지해 주세요."); }
+  }
+  function highlightRow(row) {
+    if (!row) return;
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row.classList.remove("is-attention");
+    void row.offsetWidth;
+    row.classList.add("is-attention");
+    setTimeout(() => row.classList.remove("is-attention"), 1800);
+  }
+  function syncSettingsLinks() {
+    const keepFiles = items.some(x => x.file);
+    const links = [$("open-mode-settings"), document.querySelector('aside.sidebar a[href="/settings"]')].filter(Boolean);
+    for (const link of links) {
+      if (keepFiles) { link.target = "_blank"; link.rel = "noopener"; }
+      else { link.removeAttribute("target"); link.removeAttribute("rel"); }
+    }
+    const hint = $("settings-newtab-hint");
+    if (hint) hint.hidden = !keepFiles;
   }
   const candidates = () => items.filter(x => ["ready", "blocked"].includes(x.status) && x.file);
   function controls() {
     const next = candidates()[0], single = items.length === 1;
     const requiresConsent = clovaRequired && next && !next.attempted;
-    const needsGeminiConsent = liveProfile && candidates().some(item => !item.attempted && !item.geminiConsent);
+    const pendingCandidates = candidates().filter(item => !item.attempted);
+    const missingGemini = liveProfile ? pendingCandidates.filter(item => !item.geminiConsent) : [];
+    const needsGeminiConsent = missingGemini.length > 0;
+    const needsReselect = items.filter(x => x.status === "needs_file" || x.status === "uncertain");
     $("submit-upload").disabled = active || loading || !limits || !next || (queue?.accepting_jobs === false && !next.attempted) || (requiresConsent && !$("confirm-clova-audio").checked) || needsGeminiConsent;
     $("clova-upload-confirmation").hidden = !clovaRequired;
     $("confirm-clova-audio").disabled = active || loading;
@@ -44,7 +65,45 @@ export function initUploads(onChange) {
     for (const id of ["choose-file", "audio-file", "remove-file"]) $(id).disabled = active;
     $("pause-uploads").disabled = !active || stop;
     $("retry-upload-config").disabled = loading;
-    $("pending-upload").hidden = !items.some(x => x.status === "needs_file" || x.status === "uncertain");
+    $("pending-upload").hidden = !needsReselect.length;
+    syncSettingsLinks();
+    const blocker = $("upload-blocker");
+    blockerAction = null;
+    if (blocker) {
+      let label = "";
+      if (!active && !loading && limits) {
+        if (needsGeminiConsent) {
+          label = pendingCandidates.length > 1
+            ? `${pendingCandidates.length}개 중 ${missingGemini.length}개 파일의 전송 동의가 필요합니다`
+            : "전송 동의가 필요합니다";
+          const targetItem = missingGemini[0];
+          blockerAction = () => {
+            const row = $("upload-items").querySelector(`[data-item-id="${targetItem.id}"]`);
+            highlightRow(row);
+            row?.querySelector('input[data-consent="gemini"]')?.focus({ preventScroll: true });
+          };
+        } else if (requiresConsent && !$("confirm-clova-audio").checked) {
+          label = "CLOVA Speech 음성 전송 동의가 필요합니다";
+          blockerAction = () => {
+            const box = $("confirm-clova-audio");
+            box.scrollIntoView({ behavior: "smooth", block: "center" });
+            box.focus({ preventScroll: true });
+          };
+        } else if (!next && needsReselect.length) {
+          label = items.length > 1
+            ? `${items.length}개 중 ${needsReselect.length}개 파일을 다시 선택해야 합니다`
+            : "파일을 다시 선택해야 합니다";
+          const targetItem = needsReselect[0];
+          blockerAction = () => {
+            const row = $("upload-items").querySelector(`[data-item-id="${targetItem.id}"]`);
+            highlightRow(row);
+            row?.querySelector('[data-action="reselect"]')?.focus({ preventScroll: true });
+          };
+        }
+      }
+      blocker.textContent = label;
+      blocker.hidden = !label;
+    }
   }
   function button(row, label, action, item) {
     const node = document.createElement("button"); node.type = "button"; node.className = "button quiet small";
@@ -56,7 +115,7 @@ export function initUploads(onChange) {
       if (action === "remove") items = items.filter(x => x !== item);
       if (action === "reselect") { targetId = item.id; $("audio-file").multiple = false; $("audio-file").value = ""; $("audio-file").click(); return; }
       if (action === "retry") { item.status = item.file ? "ready" : "needs_file"; item.error = ""; }
-      if (action === "rerun") { item.key = crypto.randomUUID(); item.policy = "create"; item.attempted = false; item.clovaConsent = false; item.geminiConsent = false; item.gapSlots = false; item.vertexVersion = null; item.existingId = null; item.error = ""; item.status = item.file ? "ready" : "needs_file"; }
+      if (action === "rerun") { item.key = crypto.randomUUID(); item.policy = "create"; item.attempted = false; item.clovaConsent = false; item.geminiConsent = false; item.consentReason = null; item.gapSlots = false; item.vertexVersion = null; item.existingId = null; item.error = ""; item.status = item.file ? "ready" : "needs_file"; }
       persist(); render();
       if (action === "remove") {
         const remaining = $("upload-items").children;
@@ -77,25 +136,50 @@ export function initUploads(onChange) {
       label.append(box, labelText); row.append(label);
       return box;
     }
-    const gaps = checkbox("전사가 비어 있는 구간도 Gemini로 검수", "gapSlots");
+    const gaps = checkbox("놓친 말소리 구간도 추가 검수 (원거리·작은 소리 녹음 추천)", "gapSlots");
     const hint = document.createElement("p");
-    hint.id = "gap-help-" + item.id; hint.className = "muted small";
-    hint.textContent = "마이크에서 멀리 녹음한 강의나 회의에 권장합니다. 발화 검수 구간 앞뒤나 사이에 4초 이상 빈 곳도 검수합니다.";
+    hint.id = "gap-help-" + item.id; hint.className = "muted small upload-option-hint";
+    hint.textContent = "마이크가 멀거나 목소리가 작아 말이 빠지기 쉬운 강의·회의에 추천합니다. 일반 녹음은 꺼 두셔도 되며, 켜면 초안에 빠진 4초 이상 구간도 다시 듣습니다.";
     if (liveProfile) hint.textContent += " 외부 전송량과 비용이 늘 수 있습니다.";
     gaps.setAttribute("aria-describedby", hint.id); row.append(hint);
     if (!liveProfile) return;
+    const reasonNote = document.createElement("p");
+    reasonNote.className = "consent-reason small";
+    reasonNote.setAttribute("role", "status");
+    const reasonMessages = {
+      gap_changed: "추가 검수 옵션을 변경해 전송 범위를 다시 확인해 주세요.",
+      settings_changed: "모드 설정이 변경되어 전송 동의를 다시 확인해 주세요.",
+    };
+    function syncReason() {
+      const text = !item.geminiConsent && item.consentReason ? reasonMessages[item.consentReason] || "" : "";
+      reasonNote.textContent = text;
+      reasonNote.hidden = !text;
+    }
+    row.append(reasonNote);
     function consentLabel() {
       const scope = audioScope(item.gapSlots);
       return `${scope}(구간 안의 쉼과 앞뒤 최대 2초 포함), Whisper 초안, 앞뒤 문맥을 Vertex ${liveProfile.model} (${liveProfile.location})로 전송합니다. 재시도·재개 포함 최대 ${liveProfile.max_external_requests}회${liveProfile.max_hedge_calls ? ` (느린 요청 중복 전송 최대 ${liveProfile.max_hedge_calls}회 포함)` : ""} 과금 가능성에 동의합니다.`;
     }
     const caption = document.createTextNode(consentLabel());
     const consent = checkbox(caption, "geminiConsent");
-    consent.addEventListener("change", () => { item.vertexVersion = consent.checked ? liveProfile?.connection_revision ?? null : null; persist(); });
+    consent.dataset.consent = "gemini";
+    syncReason();
+    consent.addEventListener("change", () => {
+      item.vertexVersion = consent.checked ? liveProfile?.connection_revision ?? null : null;
+      if (consent.checked) item.consentReason = null;
+      syncReason();
+      persist();
+      controls();
+    });
     gaps.addEventListener("change", () => {
+      const hadConsent = item.geminiConsent === true;
       item.vertexVersion = null;
       caption.textContent = consentLabel();
       consent.checked = item.geminiConsent = false;
-      persist(); controls();
+      if (hadConsent) item.consentReason = "gap_changed";
+      syncReason();
+      persist();
+      controls();
     });
   }
   function render() {
@@ -105,7 +189,11 @@ export function initUploads(onChange) {
       const row = document.createElement("li"); row.className = "upload-item"; row.dataset.itemId = item.id; row.dataset.status = item.status;
       const heading = document.createElement("div"); heading.className = "upload-item-heading";
       const name = document.createElement("strong"); name.className = "upload-item-name"; name.textContent = `${index + 1}. ${item.name}`;
-      const state = document.createElement("span"); state.className = item.status === "inspection_failed" ? "badge failure" : "badge"; state.textContent = labels[item.status]; heading.append(name, state); row.append(heading);
+      const badgeStyle = ["inspection_failed", "failed", "invalid"].includes(item.status) ? "failure"
+        : ["needs_file", "uncertain", "blocked"].includes(item.status) ? "partial"
+        : item.status === "accepted" ? "success"
+        : item.status === "sending" ? "working" : "";
+      const state = document.createElement("span"); state.className = badgeStyle ? `badge ${badgeStyle}` : "badge"; state.textContent = labels[item.status]; heading.append(name, state); row.append(heading);
       const meta = document.createElement("p"); meta.className = "muted small";
       const reviewLabel = item.audioReviewMode === "vertex_audio" ? "Vertex Gemini 음성 검수"
         : item.audioReviewMode === "recorded_response" ? "Gemini 음성 검수 · 모의" : `LLM ${item.llm ? llmLabel(item.llm) : "확인 필요"}`;
@@ -165,7 +253,7 @@ export function initUploads(onChange) {
         item = { id: crypto.randomUUID(), key: crypto.randomUUID(), name: file.name, size: file.size, policy: "reject", attempted: false };
         items.push(item);
       }
-      if (!item.attempted) { item.geminiConsent = false; item.vertexVersion = null; }
+      if (!item.attempted) { item.geminiConsent = false; item.consentReason = null; item.vertexVersion = null; }
       item.file = file;
       validateItem(item);
     }
@@ -173,22 +261,34 @@ export function initUploads(onChange) {
   }
   async function loadLimits() {
     if (loading) return;
-    loading = true; controls();
+    loading = true; lastLimitsFetch = Date.now(); controls();
     try {
       const settings = await json("/v1/admin/settings"); limits = settings.limits;
       const profile = settings.audio_review_provider === "vertex_gemini_live" ? settings.live_audio_profile : null;
       if (settings.audio_review_provider === "vertex_gemini_live" && !profile?.connection_revision) throw new Error("Vertex 음성 전송 설정을 확인할 수 없습니다. 다시 조회해 주세요.");
       const reviewEnabled = settings.audio_review_provider === "vertex_gemini" || !!profile;
+      const nextSnapshot = JSON.stringify({
+        mode: settings.pipeline_mode, local: settings.local_stt_provider, llm: settings.llm_provider,
+        cloud: settings.cloud_stt_provider, budget: settings.budget_ratio,
+        review: settings.audio_review_provider, rev: profile?.connection_revision ?? null,
+      });
       const modeChanged = geminiReview !== reviewEnabled || liveProfile?.connection_revision !== profile?.connection_revision;
+      const settingsChanged = settingsSnapshot !== null && settingsSnapshot !== nextSnapshot;
+      settingsSnapshot = nextSnapshot;
       liveProfile = profile;
       geminiReview = reviewEnabled;
+      let consentResetCount = 0;
       for (const item of items) {
         if (item.attempted) continue;
         if (!profile || item.vertexVersion !== profile.connection_revision) {
+          if (item.geminiConsent) {
+            consentResetCount += 1;
+            if (profile && settingsChanged) item.consentReason = "settings_changed";
+          }
           item.geminiConsent = false;
           item.vertexVersion = null;
         }
-        if (!reviewEnabled) item.gapSlots = false;
+        if (!reviewEnabled) { item.gapSlots = false; item.consentReason = null; }
       }
       clovaRequired = settings.cloud_stt_provider === "clova" && settings.budget_ratio > 0;
       if (!clovaRequired) $("confirm-clova-audio").checked = false;
@@ -196,17 +296,33 @@ export function initUploads(onChange) {
       const clova = settings.cloud_stt_provider === "clova"
         ? `CLOVA Speech 예산 ${scaleBudget(settings.budget_ratio, 2)}%${clovaRequired ? "" : " · 재전사 미실행"}`
         : "CLOVA Speech 사용 안 함";
-      $("upload-llm").textContent = `신규 작업 · ${localSttLabel(settings.local_stt_provider)} · LLM: ${llmLabel(settings.llm_provider)} · ${clova} · 파일별 접수 시 확정`;
+      $("upload-llm").textContent = `신규 작업 · ${localSttLabel(settings.local_stt_provider)} · LLM: ${llmLabel(settings.llm_provider)} · ${clova}`;
       $("audio-file").accept = limits.supported_extensions.join(","); $("retry-upload-config").hidden = true;
       message("upload-config-error");
       if (liveProfile) $("upload-llm").textContent = `Whisper v2 + Vertex ${liveProfile.model} · 음성 검수 · 작업당 최대 ${liveProfile.max_external_requests}회`;
       else if (reviewEnabled) $("upload-llm").textContent = "Whisper v2 + Gemini 음성 검수 · 모의 실행 · 외부 요청 0회";
-      if (modeChanged || items.some(item => item.status === "validating")) {
+      const transferBadge = $("upload-transfer-badge");
+      if (transferBadge) {
+        let text = "외부 전송 없음 · 로컬 전용", cls = "badge success";
+        if (liveProfile) { text = "외부 전송 · 파일별 동의 필요"; cls = "badge working"; }
+        else if (reviewEnabled) { text = "외부 전송 없음 · 모의 검수"; cls = "badge"; }
+        else if (settings.pipeline_mode === "mock") { text = "외부 전송 없음 · 모의 전사"; cls = "badge"; }
+        else if (settings.llm_provider === "vertex_gemini" || clovaRequired) { text = "외부 전송 포함"; cls = "badge working"; }
+        transferBadge.textContent = text;
+        transferBadge.className = cls;
+      }
+      if (settingsChanged && items.some(x => x.file)) {
+        const needsReconfirm = consentResetCount > 0 || (liveProfile && candidates().some(x => !x.attempted && !x.geminiConsent)) || (clovaRequired && !$("confirm-clova-audio").checked);
+        message("upload-settings-notice", needsReconfirm
+          ? "변경된 모드 설정을 반영했습니다. 전송 동의가 필요한 파일은 다시 확인해 주세요."
+          : "변경된 모드 설정을 반영했습니다.");
+      }
+      if (modeChanged || settingsChanged || items.some(item => item.status === "validating")) {
         for (const item of items) if (item.status === "validating") validateItem(item);
         persist(); render();
       }
     } catch (error) { limits = null; message("upload-config-error", error.message); $("retry-upload-config").hidden = false; }
-    finally { loading = false; controls(); }
+    finally { loading = false; lastLimitsFetch = Date.now(); controls(); }
   }
   function send(item, progress) {
     return new Promise(resolve => {
@@ -230,7 +346,7 @@ export function initUploads(onChange) {
   async function run() {
     if (active || loading || !limits || !candidates().length) return;
     active = true; stop = false; const single = items.length === 1;
-    message("upload-error"); message("upload-pause-note");
+    message("upload-error"); message("upload-pause-note"); message("upload-settings-notice");
     try {
       while (!stop) {
         const item = candidates()[0]; if (!item) break;
@@ -277,9 +393,11 @@ export function initUploads(onChange) {
     if (active) return;
     items = [];
     $("confirm-clova-audio").checked = false;
+    message("upload-settings-notice");
     persist(); render();
     $("choose-file").focus();
   });
+  $("upload-blocker")?.addEventListener("click", () => { if (blockerAction) blockerAction(); });
   $("pause-uploads").addEventListener("click", () => { stop = true; message("upload-pause-note", "현재 접수를 마친 뒤 다음 파일부터 멈춥니다. 이미 접수된 작업은 계속 처리됩니다."); controls(); });
   $("retry-upload-config").addEventListener("click", loadLimits);
   for (const type of ["dragover", "dragenter", "dragleave", "drop"]) $("dropzone").addEventListener(type, event => {
@@ -288,6 +406,7 @@ export function initUploads(onChange) {
   });
   window.addEventListener("pageshow", () => { if (!active) loadLimits(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !active) loadLimits(); });
+  window.addEventListener("focus", () => { if (!active && !loading && Date.now() - lastLimitsFetch > 400) loadLimits(); });
   persist(); render(); loadLimits();
   return { setQueue(state) { queue = state; controls(); } };
 }

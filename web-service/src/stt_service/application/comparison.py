@@ -120,6 +120,7 @@ class CostComparison(BaseModel):
     clova: Decimal | None = None
     llm: Decimal | None = None
     hybrid: Decimal | None = None
+    known_hybrid: Decimal | None = None
     savings: Decimal | None = None
     savings_ratio: float | None = None
     reason: str | None = None
@@ -397,9 +398,17 @@ def _vertex_usage(costs, pricing, history_error=None) -> VertexUsageSummary:
             + ((summary.output_tokens or 0) + (summary.thoughts_tokens or 0))
             * pricing.vertex_output_per_1m
         ) / Decimal(1_000_000)
+    confirmed = summary.requests - summary.incomplete_usage
+    incomplete_reason = None
+    if summary.incomplete_usage:
+        incomplete_reason = (
+            f"일부 응답 토큰 사용량 미확인 ({summary.requests}회 중 {confirmed}회만 확인)"
+            if confirmed > 0
+            else "LLM 토큰 사용량 미확인"
+        )
     reasons = [
         history_error,
-        "LLM 토큰 사용량 미확인" if summary.incomplete_usage else None,
+        incomplete_reason,
         "Vertex 토큰 단가 미설정" if not pricing or pricing.vertex_input_per_1m is None else None,
     ]
     summary.reason = " · ".join(filter(None, reasons)) or None
@@ -435,6 +444,14 @@ def _price_usage(pricing, duration_ms, cost, clova_charge, ancestors) -> CostCom
     llm_reason = vertex.reason
 
     if result.clova is None or result.llm is None:
+        if (
+            not history_error
+            and result.clova is not None
+            and result.llm is None
+            and vertex.known_amount is not None
+            and vertex.incomplete_usage > 0
+        ):
+            result.known_hybrid = result.clova + vertex.known_amount
         result.reason = clova_reason if result.clova is None else llm_reason
         return result
 

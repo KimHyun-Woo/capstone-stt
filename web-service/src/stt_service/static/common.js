@@ -134,7 +134,10 @@ export function money(value, currency) {
 export function showEstimatedCost(element, estimate) {
   let label = "—";
   if (estimate) {
-    label = estimate.reason === "단가 미설정" ? "미설정" : money(estimate.hybrid, estimate.currency);
+    if (estimate.reason === "단가 미설정") label = "미설정";
+    else if (estimate.hybrid != null) label = money(estimate.hybrid, estimate.currency);
+    else if (estimate.known_hybrid != null && estimate.currency) label = money(estimate.known_hybrid, estimate.currency) + " + α";
+    else label = "미산정";
   }
   element.textContent = label;
   element.title = estimate?.reason || "";

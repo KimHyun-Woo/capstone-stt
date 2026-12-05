@@ -694,7 +694,7 @@ def test_browser_live_versioned_consent_and_review(tmp_path, browser, monkeypatc
                 consent = page.get_by_role("checkbox", name="최대 8회", exact=False)
                 expect(consent).not_to_be_checked()
                 expect(page.locator("#submit-upload")).to_be_disabled()
-                gaps = page.get_by_label("전사가 비어 있는 구간도 Gemini로 검수")
+                gaps = page.get_by_label("놓친 말소리 구간도 추가 검수")
                 consent.check()
                 gaps.check()
                 expect(consent).not_to_be_checked()
@@ -724,7 +724,9 @@ def test_browser_live_versioned_consent_and_review(tmp_path, browser, monkeypatc
                     expect(page.locator("#resume-external")).to_contain_text(
                         "이전 2회 중 응답 미확인 0회"
                     )
-                    expect(page.locator("#resume-start-stage")).to_contain_text("공백 검수 끔")
+                    expect(page.locator("#resume-start-stage")).to_contain_text(
+                        "누락 구간 추가 검수 끔"
+                    )
                     expect(page.locator("#resume-consent")).to_be_hidden()
                     page.locator("#submit-resume").click()
                     page.wait_for_url(lambda url: url != original_url and "/jobs/" in url)
@@ -823,8 +825,11 @@ def test_browser_review_progress_partial_cost_and_historical_result(tmp_path, br
                 page.locator("#open-comparison").click()
                 amounts = page.locator("#comparison-amounts")
                 expect(amounts).to_contain_text("토큰 사용량 미확인 1회")
+                expect(amounts).to_contain_text("0.15원 + α")
                 expect(amounts).to_contain_text("확인된 토큰만의 예상액0.15원")
-                expect(page.locator("#comparison-cost")).to_contain_text("토큰 사용량 미확인")
+                expect(page.locator("#comparison-cost")).to_have_text("예상 비용 0.15원 + α")
+                expect(page.locator("#comparison-cost-note")).to_contain_text("토큰 미확인 1/2회")
+                expect(page.locator("#job-cost")).to_have_text("0.15원 + α")
                 expect(page.locator("#comparison-quality")).to_contain_text("CER 미측정")
                 audit = client.get(path + "/comparison").json()
                 assert (
@@ -904,6 +909,191 @@ def test_browser_word_diff_highlights_word_and_minor_changes(tmp_path, browser, 
                 page.locator("#open-comparison").click()
                 expect(page.locator("#comparison-changes .diff-del")).to_have_text("회의를")
                 expect(page.locator("#comparison-changes .diff-ins")).to_have_text("안건을")
+                assert not errors
+            finally:
+                page.close()
+
+
+@media
+@pytest.mark.browser
+def test_browser_pure_filler_toggle_filters_view_and_txt_without_touching_diff(
+    tmp_path, browser, monkeypatch  # noqa: F811
+):
+    def handler(req):
+        body = json.loads(req.content)
+        payload = json.loads(body["contents"][0]["parts"][1]["text"])
+        slots = payload["segments"]
+        texts = []
+        for s in slots:
+            if payload["context_after"]:
+                texts.append(
+                    {"id": s["id"], "text": "어, 오늘 음... 그 이제 회의를 시작합니다."}
+                )
+            else:
+                texts.append(
+                    {"id": s["id"], "text": "아, 어? 아! \"음\" 오늘 회의를 마칩니다."}
+                )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {"parts": [{"text": json.dumps({"segments": texts})}]},
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 15},
+            },
+        )
+
+    with service(tmp_path, handler) as (client, con, config, version):
+        path = submit(client, version).headers["location"]
+        with Worker(config, connections=con) as worker:
+            assert worker.run_once()
+        profile = tmp_path / "engine.json"
+        profile.write_text(config.local_engine.model_dump_json(), encoding="utf-8")
+        monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(profile))
+        monkeypatch.setenv("STT_FFMPEG", FFMPEG)
+        with socket.socket() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            port = candidate.getsockname()[1]
+        with live_server(config.data_dir, port) as api:
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            try:
+                page.goto(str(api.base_url) + path.removeprefix("/v1"))
+                raw_expected = (
+                    '어, 오늘 음... 그 이제 회의를 시작합니다.\n아, 어? 아! "음" 오늘 회의를 마칩니다.'
+                )
+                clean_expected = (
+                    '오늘 그 이제 회의를 시작합니다.\n어? 아! "음" 오늘 회의를 마칩니다.'
+                )
+                # Default OFF: raw text preserved, count shows 3 pure hesitations (어, 음... 아,)
+                expect(page.locator("#filler-filter-bar")).to_be_visible()
+                expect(page.locator("#hide-pure-fillers")).not_to_be_checked()
+                expect(page.locator("#filler-filter-count")).to_have_text("(3개 감지)")
+                expect(page.locator("#transcript-text")).to_have_text(raw_expected)
+                with page.expect_download() as dl_raw:
+                    page.locator("#download-txt").click()
+                assert dl_raw.value.suggested_filename == "synthetic.txt"
+                assert dl_raw.value.path().read_bytes().decode("utf-8") == raw_expected
+
+                # Toggle ON: pure hesitations hidden; homographs/questions/exclamations/quotes kept
+                page.locator("#hide-pure-fillers").check()
+                expect(page.locator("#transcript-text")).to_have_text(clean_expected)
+                expect(page.locator("#transcript-notice")).to_contain_text("순수 망설임 3개")
+                with page.expect_download() as dl_clean:
+                    page.locator("#download-txt").click()
+                assert dl_clean.value.suggested_filename == "synthetic_망설임제외.txt"
+                assert dl_clean.value.path().read_bytes().decode("utf-8") == clean_expected
+
+                # Segment Diff view remains completely unmodified (raw text preserved)
+                page.locator("#job-review > summary").click()
+                expect(page.locator("#segments-list")).to_contain_text("어, 오늘 음...")
+                expect(page.locator("#segments-list")).to_contain_text("아, 어? 아!")
+
+                # Toggle OFF: raw text restored identically
+                page.locator("#hide-pure-fillers").uncheck()
+                expect(page.locator("#transcript-text")).to_have_text(raw_expected)
+                assert not errors
+            finally:
+                page.close()
+
+
+def test_transcript_download_filename_sanitization_and_rfc5987():
+    from urllib.parse import quote
+
+    from stt_service.api.jobs import _transcript_content_disposition, _transcript_download_name
+
+    fallback = "11111111-1111-1111-1111-111111111111"
+    assert _transcript_download_name("C02189.wav", fallback) == "C02189.txt"
+    assert _transcript_download_name("2026.12.05.wav", fallback) == "2026.12.05.txt"
+    assert _transcript_download_name("사회학 1강.m4a", fallback) == "사회학 1강.txt"
+    assert _transcript_download_name("../../강의:1장?.wav", fallback) == "강의_1장_.txt"
+    assert _transcript_download_name("CON.wav", fallback) == "CON_transcript.txt"
+    assert _transcript_download_name("....wav", fallback) == f"{fallback}.txt"
+    assert len(_transcript_download_name("가" * 180 + ".wav", fallback)) <= 124
+
+    ascii_cd = _transcript_content_disposition("C02189.wav", fallback)
+    assert ascii_cd == 'attachment; filename="C02189.txt"'
+    kr_cd = _transcript_content_disposition("사회학 1강.wav", fallback)
+    assert kr_cd.isascii()
+    assert f'filename="{fallback}.txt"' in kr_cd
+    assert f"filename*=UTF-8''{quote('사회학 1강.txt', safe='')}" in kr_cd
+
+
+@media
+@pytest.mark.browser
+def test_browser_upload_settings_new_tab_and_consent_blocker_navigation(
+    tmp_path, browser, monkeypatch  # noqa: F811
+):
+    with service(tmp_path, lambda req: echo(req)) as (client, con, config, _version):
+        profile = tmp_path / "engine.json"
+        profile.write_text(config.local_engine.model_dump_json(), encoding="utf-8")
+        monkeypatch.setenv("STT_LOCAL_ENGINE_CONFIG", str(profile))
+        monkeypatch.setenv("STT_FFMPEG", FFMPEG)
+        with socket.socket() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            port = candidate.getsockname()[1]
+        with live_server(config.data_dir, port) as api:
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            try:
+                page.goto(str(api.base_url))
+                expect(page.locator("#upload-transfer-badge")).to_have_text(
+                    "외부 전송 · 파일별 동의 필요"
+                )
+                mode_link = page.locator("#open-mode-settings")
+                nav_settings = page.locator('aside.sidebar a[href="/settings"]')
+                expect(mode_link).not_to_have_attribute("target", "_blank")
+                expect(nav_settings).not_to_have_attribute("target", "_blank")
+                expect(page.locator("#settings-newtab-hint")).to_be_hidden()
+
+                page.locator("#audio-file").set_input_files(
+                    [
+                        {
+                            "name": f"lecture-{i}.wav",
+                            "mimeType": "audio/wav",
+                            "buffer": wave_bytes(10 + i),
+                        }
+                        for i in range(3)
+                    ]
+                )
+                expect(mode_link).to_have_attribute("target", "_blank")
+                expect(nav_settings).to_have_attribute("target", "_blank")
+                expect(page.locator("#settings-newtab-hint")).to_be_visible()
+
+                consents = page.locator('#upload-items input[data-consent="gemini"]')
+                expect(consents).to_have_count(3)
+                expect(page.locator("#upload-blocker")).to_have_text(
+                    "3개 중 3개 파일의 전송 동의가 필요합니다"
+                )
+                for idx in range(3):
+                    consents.nth(idx).check()
+                expect(page.locator("#upload-blocker")).to_be_hidden()
+                expect(page.locator("#submit-upload")).to_be_enabled()
+
+                # Toggling additional-review option on 2nd file clears consent + explains why
+                second_row = page.locator("#upload-items > li").nth(1)
+                second_row.get_by_label("놓친 말소리 구간도 추가 검수").check()
+                expect(consents.nth(1)).not_to_be_checked()
+                expect(second_row.locator(".consent-reason")).to_have_text(
+                    "추가 검수 옵션을 변경해 전송 범위를 다시 확인해 주세요."
+                )
+                expect(page.locator("#submit-upload")).to_be_disabled()
+                expect(page.locator("#upload-blocker")).to_have_text(
+                    "3개 중 1개 파일의 전송 동의가 필요합니다"
+                )
+                page.locator("#upload-blocker").click()
+                expect(consents.nth(1)).to_be_focused()
+
+                # Re-consenting clears the inline reason and blocker
+                consents.nth(1).check()
+                expect(second_row.locator(".consent-reason")).to_be_hidden()
+                expect(page.locator("#upload-blocker")).to_be_hidden()
+                expect(page.locator("#submit-upload")).to_be_enabled()
                 assert not errors
             finally:
                 page.close()
