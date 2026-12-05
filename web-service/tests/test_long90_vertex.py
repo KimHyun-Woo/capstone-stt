@@ -77,8 +77,8 @@ class FakeSecrets:
 
 
 @contextmanager
-def service(tmp_path, handler, *, cap=8):
-    config = configuration(tmp_path, mode="audio_review")
+def service(tmp_path, handler, *, cap=8, mode="audio_review"):
+    config = configuration(tmp_path, mode=mode)
     app = create_app(config)
     with TestClient(app, base_url="http://127.0.0.1") as api:
         connections = app.state.connections
@@ -163,6 +163,74 @@ def test_live_consent_permission_and_bound_version(tmp_path):
             for r in usage
         )
         assert all(s["text"].endswith(".") for s in api.get(path + "/segments").json()["segments"])
+
+
+@media
+def test_live_plan_error_preserves_downloadable_whisper_draft(tmp_path):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return echo(req)
+
+    with service(tmp_path, handler, mode="sub_ms_word") as (api, con, config, version):
+        # 1) Whisper standalone succeeds on a <1ms word interval.
+        assert select_review(api, "none").is_success
+        standalone = api.post(
+            "/v1/jobs",
+            files={"file": ("subms.wav", wave_bytes(1))},
+        )
+        assert standalone.status_code == 202, standalone.text
+        standalone_path = standalone.headers["location"]
+        with Worker(config, connections=con) as worker:
+            assert worker.run_once()
+        assert api.get(standalone_path).json()["outcome"] == "success"
+        assert api.get(standalone_path + "/transcript?format=txt").text == "짧은단어"
+
+        # 2) Live Long90 preparation failure degrades to partial_success so the draft stays downloadable.
+        assert select_review(api, "vertex_gemini_live").is_success
+        live_job = api.post(
+            "/v1/jobs",
+            files={"file": ("subms.wav", wave_bytes(1))},
+            data={
+                "duplicate_policy": "create",
+                "confirm_gemini_audio": "true",
+                "confirm_vertex_version": version,
+            },
+        )
+        assert live_job.status_code == 202, live_job.text
+        live_path = live_job.headers["location"]
+        with Worker(config, connections=con) as worker:
+            assert worker.run_once()
+
+        job = api.get(live_path).json()
+        assert job["outcome"] == "partial_success", job
+        assert job["error"] is None
+        assert job["audio_review_mode"] == "vertex_audio"
+        assert calls == []
+        assert job["cost"]["llm_usage"]["requests"] == []
+        assert [
+            s["status"] for s in job["timings"]["stages"] if s["stage"] == "audio_review"
+        ] == ["failed"]
+
+        seg_data = api.get(live_path + "/segments").json()
+        assert seg_data["audio_review_error"]["code"] == "ENGINE_CONTRACT_INVALID"
+        assert seg_data.get("review_slots") is None
+        assert len(seg_data["segments"]) == 1
+        assert seg_data["segments"][0]["source"] == "local"
+        assert seg_data["segments"][0]["text"] == "짧은단어"
+        assert seg_data["segments"][0]["local_text"] == "짧은단어"
+
+        transcript_json = api.get(live_path + "/transcript")
+        assert transcript_json.status_code == 200
+        assert transcript_json.json()["text"] == "짧은단어"
+        transcript_txt = api.get(live_path + "/transcript?format=txt")
+        assert transcript_txt.status_code == 200
+        assert transcript_txt.content == "짧은단어".encode("utf-8")
+
+        resume_plan = api.get(live_path + "/resume-plan")
+        assert resume_plan.status_code == 200
+        assert resume_plan.json()["available"] is False
 
 
 @media

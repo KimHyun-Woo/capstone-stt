@@ -380,9 +380,19 @@ class ConfiguredPipeline:
                         raise ServiceError(
                             "STORAGE_ERROR", "음성 검수의 전송 기록 경로가 없습니다."
                         )
-                    layout = AudioPlan(
-                        wav, baseline.transcription_v2, run.profile, run.enable_gap_slots, wav_sha
-                    )
+                    try:
+                        layout = AudioPlan(
+                            wav,
+                            baseline.transcription_v2,
+                            run.profile,
+                            run.enable_gap_slots,
+                            wav_sha,
+                        )
+                    except ValueError as exc:
+                        raise ServiceError(
+                            "ENGINE_CONTRACT_INVALID",
+                            "v2 단어를 90초 검수 구간에 매핑할 수 없습니다.",
+                        ) from exc
                     response = review_live(wav, layout, self.connections, record, runtime, usage)
                 elif self.audio_reviewer is None or self.audio_reviewer.profile != run.profile:
                     raise ServiceError(

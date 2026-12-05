@@ -109,6 +109,11 @@ def main():
         payload = document()
         if mode == "internal_gap":
             payload = internal_gap_document()
+        if mode == "sub_ms_word":
+            seg = payload["segments"][0]
+            seg["words"] = [
+                dict(seg["words"][0], start_sec=0.1001, end_sec=0.1004, text="짧은단어")
+            ]
         if mode == "audio_review":
             first = payload["segments"][0]
             first["segment_id"] = 2
