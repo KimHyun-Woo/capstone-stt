@@ -2,87 +2,61 @@
 
 2026-2 캡스톤디자인 5조 (김현우, 강서우, 양승훈)
 
-로컬 STT로 받아쓰고, 틀렸을 것 같은 구간만 로컬 LLM으로 고치는 데스크톱 앱입니다.
-강의·회의 자료의 전문용어를 교정 근거로 써서, 클라우드 없이 내 PC에서 전문용어까지 정확하게 받아적는 것이 목표입니다.
+내 PC에서 로컬 STT(`speech2text-v2`)로 먼저 음성을 전사하고, 필요할 때만 외부 API(Vertex AI Gemini · CLOVA Speech)나 로컬 LLM으로 정확도를 보완하는 로컬 우선 하이브리드 STT 웹 서비스입니다.
 
-새 전사 엔진은 [speech2text-v2](speech2text-v2/README.md)에 독립 패키지로 추가했습니다. PyTorch CPU VAD, 상주 Whisper 워커, 단어 timestamp와 토큰 NLL을 제공하며 모델 자산은 별도로 준비합니다. 현재 웹은 기존 v1 실행체를 사용하고, 웹 어댑터 전환은 후속 단계입니다.
+이 `main` 브랜치는 최종 통합 서비스(**`web-service/`**, **`speech2text-v2/`**, **`docs/`**) 중심으로 정리되어 있습니다. 초기 Desktop 앱(`app/`)·v1 전사(`speech2text/`)·로컬 교정 프로토타입(`correction/`)·중간발표 자료(`midterm_eval/`)는 기존 브랜치(`integration/midterm`, `integration/web-hybrid-v2-20261126`, `feat/web-long90-v3`)와 Git 이력에 그대로 보존되어 있습니다.
 
 ## 전체 흐름
 
 ```mermaid
 flowchart LR
-    A[앱: WAV 선택] --> B[STT: transcribe]
-    B -- 검토 필요 구간만 --> C[교정: correct]
-    B -- 나머지 --> D[STT: merge]
-    C -- 교정 후보 --> D
-    D --> E[앱: 교정 전/후 비교 · 저장 · TXT]
+    A["웹 업로드 (/)"] --> B["로컬 전사 (speech2text-v2)"]
+    B -- "로컬 전용" --> D["전사문 확인 · TXT 저장"]
+    B -- "선택적 보정 / 음성 검수" --> C["Vertex Gemini · CLOVA · 로컬 LLM"]
+    C --> D
 ```
 
-1. **앱**이 WAV를 관리 폴더로 복사하고 STT를 호출합니다.
-2. **STT**가 구간별 원문, 신뢰도, 검토 필요 여부(`review.required`)를 돌려줍니다.
-3. 앱이 검토 필요 구간만 **교정**에 보내고, 교정은 구간마다 후보 / 변경 없음 / 실패를 돌려줍니다.
-4. 앱이 후보 선택(자동 또는 사용자)을 **STT의 merge**에 보내 전체 전사본을 만듭니다.
+1. **업로드 (`/`)**: 웹에서 음성을 접수하고(단일·다중 파일, FIFO 대기열), 외부 전송 사용 시 파일별 전송 범위와 동의 상태를 확인합니다.
+2. **로컬 전사 (`speech2text-v2`)**: FFmpeg 정규화 후 PyTorch CPU VAD와 상주 Whisper 워커(`28s` 청킹·저밀도 폴백)로 1차 전사문, 단어 시각, 토큰 NLL을 생성합니다.
+3. **선택적 보정·검수**: 설정에 따라 로컬 전사만 사용하거나, Vertex Gemini 90초 오디오 검수·CLOVA Speech 구간 재전사·로컬 LLM 판별을 추가로 실행합니다. 외부 호출이 실패하거나 중단되어도 로컬 전사문은 보존합니다.
+4. **확인·저장·재개 (`/jobs/{id}`, `/library`)**: 최종 전사문과 구간별 초안·교정 비교(Diff), 선택적 망설임 숨기기, 비용 요약을 확인하고 TXT로 저장합니다. 중단된 작업은 완료 단위를 재사용해 수동 재개할 수 있습니다.
 
 ## 폴더 구조
 
-| 폴더 | 담당 | 내용 |
+| 폴더 | 내용 | 안내 |
 |---|---|---|
-| `app/` | 앱 담당 | Kotlin Compose Desktop Mock MVP → [실행·기능 안내](app/README.md) |
-| `stt/` | STT 담당 | `transcribe`, `merge` 실행 진입점 (추가 예정) |
-| [`correction/`](correction/) | 김현우 | `correct` 실행 진입점, 프롬프트, CER 평가 → [README](correction/README.md) |
-| [`docs/integration/`](docs/integration/) | 공통 | 연동 계약 문서와 JSON 예시 |
+| [`web-service/`](web-service/) | FastAPI + Jinja2 + SQLite 로컬 웹 서비스, 작업 큐·체크포인트 재개·외부 연결 설정·Diff UI | [web-service/README.md](web-service/README.md) |
+| [`speech2text-v2/`](speech2text-v2/) | PyTorch CPU VAD + 상주 Whisper 전사 엔진 독립 패키지 | [speech2text-v2/README.md](speech2text-v2/README.md) |
+| [`docs/`](docs/) | 화면 명세, 사용 설명서, 엔진 계약, 외부 서비스 연결 설계 문서 | [docs/web-ui-guide.md](docs/web-ui-guide.md) |
 
-역할 최종 배정은 확정 전입니다. 확정되면 위 표를 고쳐주세요.
+## 빠른 실행 (Windows 10/11 x64)
 
-## 파트 간 연동 규칙 (subprocess 통신 v1.0)
+```powershell
+cd web-service
+.\setup.bat
+.\run.bat
+```
 
-자세한 내용은 [team-integration-handoff.md](docs/integration/team-integration-handoff.md), 예시는 [integration-examples/](docs/integration/integration-examples/)를 봅니다.
+- **Mock 모드 확인**: `setup.bat`에서 `1 Mock`을 선택하면 Python·uv·FFmpeg를 자동 준비하며, `run.bat` 실행 시 `http://127.0.0.1:8000`으로 열립니다. 종료는 `.\stop.bat`을 사용합니다.
+- **실제 로컬 GPU 전사 (`speech2text-v2`)**: [`speech2text-v2/README.md`](speech2text-v2/README.md)에 따라 별도 추론 환경과 모델 자산을 준비한 뒤, `web-service/local-engine-v2.example.json`을 설정해 `.\setup.bat -Mode local -EngineProfile <경로>`로 연결합니다.
+- **외부 서비스 연결**: 웹의 `/settings` 연결 도우미에서 Vertex AI(ADC 또는 Express API 키)나 CLOVA Speech 키를 등록·검사·적용할 수 있습니다. 상세 절차는 [`web-service/README.md`](web-service/README.md)를 참고합니다.
 
-- 앱이 작업마다 프로세스를 새로 실행합니다. HTTP 서버나 상시 실행 프로세스가 아닙니다.
-- stdin으로 UTF-8 JSON 요청 1개를 받고, stdout으로 JSON 결과 1개만 출력한 뒤 종료합니다.
-- **로그는 전부 stderr로.** stdout에 `print("loading...")`이 섞이면 앱이 결과를 읽지 못합니다.
-- 요청의 `schema_version`, `request_id`, `transcript_id`, `operation`을 응답에 그대로 돌려줍니다.
-- 정상 결과와 구조화된 오류(`status: "error"`)는 모두 종료 코드 0입니다.
-- 작업별 timeout은 현재 120초(임시값)입니다. 각 파트가 처리 시간을 측정해 앱 담당에게 알려줍니다.
+## 주요 특징 및 현재 범위
 
-### 팀 합의 기록
+- **로컬 우선 및 보안**: 기본 접속은 `127.0.0.1`(loopback)로 제한하며, 외부 API 없이 오프라인 로컬 전사만 실행할 수 있습니다. 외부 인증 키는 Windows DPAPI로 암호화해 저장합니다.
+- **단계별 체크포인트와 복구**: 정규화 음성, 로컬 기준선, 외부 검수 응답을 단계별로 저장합니다. 외부 API 오류·한도 도달·워커 중단 시에도 로컬 전사 결과를 보존하며, 재개 화면에서 완료 구간을 재사용해 이어서 실행할 수 있습니다.
+- **현재 제약**: 한 PC·워커 1개·동시 전사 1건의 로컬 설치형 구조입니다. 공용 다중 사용자 서버 배포나 Linux/Docker 환경 실행을 위해서는 인증·다중 워커 구조와 Linux용 키 암호화 백엔드 추가가 필요합니다.
 
-| 날짜 | 내용 |
-|---|---|
-| 10/05 | 교정 요청 구간에 앞뒤 한 문장씩 문맥을 포함 (필드 이름 제안: `context_before`, `context_after`, 없으면 `null`) |
-| 10/05 | 중간발표는 손으로 만든 용어 목록으로 효과를 증명하고, PDF 용어 추출(RAG)은 중간발표 이후에 진행 |
-| — | 도커는 사용하지 않음. 데스크톱 앱이라 사용자에게 도커를 요구할 수 없고, 개발은 가상환경 + requirements.txt로 충분 |
+## 주요 문서
 
-## 일정
-
-| 날짜 | 할 일 |
-|---|---|
-| ~10/9 (금) | 각 파트 단독 동작 (가짜 데이터로 테스트) |
-| 10/10~11 | 첫 연결 |
-| ~10/14 | 테스트 녹음으로 세 조건 CER 측정 (STT / +교정 / +교정+용어) |
-| ~10/16 (금) | 전체 흐름 완성 + 비교표 + 중간발표 자료 |
-| 이후 | 배포 구조, PDF 용어 자동 추출, 외부 API 모드 |
+- 화면 설명서·시연 순서: [docs/web-ui-guide.md](docs/web-ui-guide.md)
+- 화면·API 명세: [docs/web-ui-spec.md](docs/web-ui-spec.md) · [docs/web-service-spec.md](docs/web-service-spec.md)
+- v2 전사 엔진 연동 안내: [docs/web-stt-v2-migration.md](docs/web-stt-v2-migration.md)
+- 외부 서비스 연결 설계: [docs/web-provider-connection-plan.md](docs/web-provider-connection-plan.md)
 
 ## 협업 규칙
 
-- 각자 브랜치에서 작업하고 `main`에 합칩니다 (예: `correction/prompt-v4`).
-- 파이썬 파트는 자기 폴더에 `requirements.txt`와 `.venv`를 따로 둡니다. 가상환경은 `py -3.14 -m venv .venv`로 만듭니다.
-- **녹음 파일, 모델 파일, 가상환경은 올리지 않습니다** (`.gitignore`에 등록). 녹음과 정답 전사 원본은 구글 드라이브로 공유합니다.
-- 계약(JSON 형식)을 바꿀 때는 먼저 팀에 알리고 `docs/integration/`을 함께 고칩니다.
-
-## Desktop Mock MVP 실행
-
-Windows PowerShell에서 저장소 루트에서 앱 프로젝트로 이동한 뒤 실행합니다. JDK/Android SDK 경로는 각 개발 PC에서 설정하고 `local.properties`는 커밋하지 않습니다.
-
-```powershell
-cd app
-.\scripts\desktop.ps1
-# 컴파일 및 공유 JVM 테스트
-.\scripts\desktop.ps1 -Verify
-```
-
-앱은 현재 Mock STT·교정·병합으로 실행됩니다. 기존 C 실행 파일과 자동 연결하지 않습니다.
-앱 correct Adapter는 `payload.targets`와 앞뒤 원본 Segment 1개씩, `payload.terms`를 전달합니다. 현재 `correction/main.py`는 `payload.segments`를 받으므로 실제 연결 전에 C 실행체의 요청 계약도 맞춰야 합니다. 앱은 전체·구간 오류의 `code`, `message`, `retryable`을 저장·복원합니다. C 실행체도 오류에 Boolean `retryable`을 반환해야 합니다.
-팀 공통 계약은 `docs/integration/`, 현재 앱 구현과 전달안 참고 문서는 `app/docs/`에 있습니다. 상세 기능과 제약은 [app/README.md](app/README.md)를 확인합니다.
-
-앱 프로젝트 전체는 `app/`에 있으며, 내부의 `app/`, `core/`, `server/`는 기존 KMP 모듈 구조를 유지합니다. Android·Web·iOS·Server는 템플릿이며 이번 구현·검증 범위는 Desktop입니다.
+- 각자 브랜치에서 작업하고 리뷰 후 `main`에 합칩니다.
+- 파이썬 파트(`web-service/`, `speech2text-v2/`)는 각 폴더에 독립 가상환경(`.venv`)과 의존성 파일을 유지합니다.
+- **녹음 파일, 모델 가중치, 가상환경, 실행 DB(`var/`), API 키·인증 파일은 올리지 않습니다** (`.gitignore`에 등록).
+- API나 엔진 입출력 계약을 바꿀 때는 `docs/` 문서를 함께 갱신합니다.

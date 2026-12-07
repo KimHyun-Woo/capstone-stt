@@ -1,7 +1,0 @@
-# The beam-logit extraction in main.py is verified against this Transformers version.
-torch==2.11.0
-transformers==5.17.0
-numpy==2.5.3
-soundfile==0.14.0
-scipy==1.18.1
-silero-vad==6.2.3

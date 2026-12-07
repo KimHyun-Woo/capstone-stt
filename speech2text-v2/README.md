@@ -2,7 +2,7 @@
 
 한국어 음성 전사 엔진 `sttp-transcription 0.2.0rc2`이다. PyTorch CPU pyannote VAD, Whisper large-v3-turbo, 단어 중심 timestamp와 토큰 NLL을 제공한다. 파일 사이에서 모델을 유지하는 UTF-8 NDJSON 워커다.
 
-이 디렉터리는 엔진을 독립 패키지로 추가하는 단계다. **web-service는 아직 기존 v1 실행체를 호출한다.** 웹 어댑터·설치 도구·결과 모델 전환은 [웹 연결 경계](docs/web-integration.md)에 정리했다. v1의 stdin envelope나 CLI 인자는 이 워커와 호환되지 않는다.
+이 디렉터리는 웹 서비스와 분리된 독립 추론 패키지다. `web-service`는 v2 프로필(`local-engine-v2.json`)을 통해 이 상주 워커를 호출하며, 웹 연동 경계는 [웹 연결 경계](docs/web-integration.md)에 정리했다. v1의 stdin envelope나 CLI 인자는 이 워커와 호환되지 않는다.
 
 ## 포함 범위
 
