@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="page-heading"><div class="heading-copy"><h1 id="library-title" tabindex="-1">전사 보관함</h1><p id="library-total" class="muted"></p></div><div class="library-actions">
+<button type="button" id="add-folder" class="button secondary small">새 폴더</button>
+<button type="button" id="delete-folder" class="button quiet small" hidden>폴더 삭제</button></div></header>
+<section class="panel library-panel" aria-labelledby="library-title">
+  <form id="library-search" class="library-toolbar">
+    <label>파일명 검색<input type="search" id="library-query" maxlength="255" placeholder="파일명 입력"></label>
+    <label>결과 상태<select id="library-status"><option value="">전체</option><option value="success">성공</option><option value="partial_success">부분 성공</option><option value="failure">실패</option></select></label>
+    <button class="button secondary small">검색</button>
+  </form>
+  <div class="library-selection"><label><input type="checkbox" id="library-all"> 이 페이지 전체 선택</label><span id="library-selected" class="muted small"></span><button id="move-jobs" type="button" class="button secondary small" disabled>폴더로 이동</button></div>
+  <p id="library-empty" class="muted" hidden></p><ul id="library-rows" class="library-rows"></ul>
+  <div class="library-pages"><button type="button" id="library-prev" class="button quiet small" disabled>이전</button><span id="library-page"></span><button type="button" id="library-next" class="button quiet small" disabled>다음</button></div>
+</section>
+<p id="library-message" role="status" class="muted small"></p>
+<dialog id="library-dialog" aria-labelledby="library-dialog-title"><form id="library-edit">
+  <h2 id="library-dialog-title"></h2>
+  <label id="target-label">대상 폴더<select id="library-target"></select></label>
+  <label id="name-label">폴더 이름<input id="library-name" maxlength="80" autocomplete="off"></label>
+  <p id="library-delete-note" hidden>폴더에 담긴 작업은 현재 순서대로 미분류 끝으로 이동합니다.</p>
+  <div class="library-actions"><button id="library-dismiss" type="button" class="button quiet small">취소</button><button id="library-submit" class="button primary small">저장</button></div>
+</form></dialog>
+{% endblock %}

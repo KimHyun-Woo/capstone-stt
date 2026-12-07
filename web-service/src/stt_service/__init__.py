@@ -1,0 +1,1 @@
+"""Capstone STT web service."""

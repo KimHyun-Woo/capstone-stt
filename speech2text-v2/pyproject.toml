@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools==78.1.0", "wheel==0.45.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sttp-transcription"
+version = "0.2.0rc2"
+description = "Local Korean transcription worker with timestamps and token NLL"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "torch==2.11.0",
+    "transformers==5.17.0",
+    "numpy==2.5.3",
+    "soundfile==0.14.0",
+    "scipy==1.18.1",
+]
+
+[project.scripts]
+sttp-worker = "transcription_pipeline.worker:main"
+sttp-transcribe = "transcription_pipeline.cli:main"
+
+[tool.setuptools]
+packages = ["transcription_pipeline"]

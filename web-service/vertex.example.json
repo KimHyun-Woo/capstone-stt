@@ -1,0 +1,14 @@
+{
+  "project_id": "replace-with-project-id",
+  "location": "asia-northeast3",
+  "model": "gemini-replace-with-enabled-model-id",
+  "allow_text_export": false,
+  "max_requests_per_job": 12,
+  "max_output_tokens": 16384,
+  "timeout_seconds": 120,
+  "total_timeout_seconds": 1800,
+  "batch_size": 12,
+  "thinking_budget": 0,
+  "max_input_chars": 24000,
+  "max_response_bytes": 262144
+}

@@ -17,3 +17,37 @@ correction/results/
 # 에디터
 .vscode/
 .idea/
+
+# Kotlin / Gradle Desktop
+*.iml
+.kotlin
+.gradle
+**/build/
+xcuserdata
+!src/**/build/
+local.properties
+.idea
+.DS_Store
+captures
+.externalNativeBuild
+.cxx
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+!*.xcodeproj/project.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+**/xcshareddata/WorkspaceSettings.xcsettings
+node_modules/
+
+# 중간발표 평가 데이터 (AI Hub 재배포 금지)
+midterm_eval/data/
+midterm_eval/results/smoke/
+midterm_eval/results/runs/
+midterm_eval/results/raw*.jsonl
+midterm_eval/results/deck_numbers.json
+midterm_eval/deliverables/results.xlsx
+midterm_eval/data/prep_stats.json
+
+# 설치 기록 (setup.bat)
+setup.log
+*.xlsx.inspect.ndjson

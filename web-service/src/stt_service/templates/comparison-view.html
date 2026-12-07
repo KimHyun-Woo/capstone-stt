@@ -1,0 +1,28 @@
+<section id="comparison-view" aria-labelledby="comparison-title" hidden>
+  <button id="comparison-back" type="button" class="button quiet small">← 작업 상세로</button>
+  <div class="page-heading"><div class="heading-copy"><h1 id="comparison-title" tabindex="-1">비용·품질 비교</h1>
+    <p><span id="comparison-file"></span> · <span id="comparison-state"></span><span id="comparison-scope"></span></p></div></div>
+  <p id="comparison-notice" class="muted" role="status"></p>
+  <button type="button" id="comparison-retry" class="button secondary small" hidden>비교 다시 조회</button>
+  <div id="comparison-data" hidden>
+    <div class="comparison-grid">
+      <section class="panel comparison-card" aria-labelledby="comparison-cost-heading">
+        <h2 id="comparison-cost-heading">비용 · 전체 CLOVA 대비</h2>
+        <p class="comparison-value" id="comparison-cost"></p>
+        <p id="comparison-cost-note" class="small muted"></p>
+        <dl id="comparison-amounts"></dl>
+      </section>
+      <section class="panel comparison-card" aria-labelledby="comparison-cer-heading">
+        <h2 id="comparison-cer-heading">품질 · 로컬 원문 대비</h2>
+        <p class="comparison-value" id="comparison-quality"></p>
+        <p class="small muted">동일 정답 기준 문자 오류율(CER). 낮을수록 오류가 적습니다.</p>
+        <dl id="comparison-cers"></dl>
+      </section>
+    </div>
+    <section class="panel" aria-labelledby="comparison-changes-title">
+      <h2 id="comparison-changes-title">변경 문장 <span id="comparison-count" class="muted small"></span></h2>
+      <p id="comparison-empty" hidden>로컬 원문과 최종문이 같습니다.</p>
+      <ol class="comparison-changes" id="comparison-changes"></ol>
+    </section>
+  </div>
+</section>

@@ -1,0 +1,19 @@
+{
+  "command": [
+    "C:/Path/To/Inference/Python/python.exe",
+    "-X",
+    "utf8",
+    "D:/Path/To/capstone-stt/midterm_eval/adapters/b_worker.py"
+  ],
+  "working_directory": "D:/Path/To/capstone-stt/speech2text",
+  "environment": {
+    "CAPSTONE_STT_MODEL": "D:/Path/To/AlreadyDownloaded/whisper-model",
+    "STT_DTYPE": "auto",
+    "STT_THREADS": "4"
+  },
+  "max_duration_ms": 10800000,
+  "timeout_seconds": 3600,
+  "normalization_timeout_seconds": 300,
+  "max_stdout_bytes": 33554432,
+  "language": "ko"
+}

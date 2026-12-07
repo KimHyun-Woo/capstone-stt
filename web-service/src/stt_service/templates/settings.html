@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">CONFIGURATION</p><h1>서버 설정</h1><p class="muted">새 작업에 사용할 제공사와 재전사 예산을 관리합니다.</p></div></div>
+{% include "connection_guide.html" %}
+<p id="settings-error" class="alert error" role="alert" hidden></p><p id="settings-success" class="alert success" role="status" hidden></p>
+<div class="settings-layout">
+<form id="settings-form" class="panel settings-panel" tabindex="-1">
+  <div class="panel-heading"><h2>전사 설정</h2><span class="mock-tag" id="settings-mode-tag">확인 중</span></div>
+  <div class="form-fields">
+    <label for="local-provider">로컬 STT 제공사</label><select id="local-provider" name="local_stt_provider" disabled></select>
+    <div class="field-divider"></div>
+    <label for="llm-provider">LLM 판별 모드</label><select id="llm-provider" name="llm_provider" aria-describedby="llm-mode-help" disabled></select>
+    <p id="llm-mode-summary" class="small" role="status">LLM 모드 확인 중…</p>
+    <p id="llm-mode-help" class="muted small"></p>
+    <ul id="llm-availability" class="muted small" aria-label="LLM 모드 준비 상태"></ul>
+    <details class="muted small"><summary>LLM 모드 준비 방법</summary><p>로컬 Ollama: 서버의 <code>var/llm.json</code>에 실행 주소와 설치한 모델을 설정하세요.</p><p>Vertex Gemini: 아래 외부 서비스 연결에서 새 버전을 등록·검사·적용하거나 기존 <code>var/vertex.json</code>을 사용합니다. ADC 인증과 크레딧 적용은 별도로 확인하세요.</p><p>서버 설정 파일을 변경하면 API·워커를 다시 실행합니다. 웹 연결 변경은 신규 작업부터 적용됩니다. 인증 JSON이나 access/refresh token을 브라우저에 입력하지 않습니다.</p></details>
+    <div class="field-divider"></div>
+    <label for="audio-review-provider">Gemini 음성 검수</label>
+    <select id="audio-review-provider" name="audio_review_provider" aria-describedby="audio-review-help" disabled>
+      <option value="none">사용 안 함</option>
+      <option value="vertex_gemini_live">Whisper v2 + Vertex Gemini · 실제 음성 전송</option>
+      <option value="vertex_gemini">Whisper v2 + Gemini 음성 검수 · 모의 실행</option>
+    </select>
+    <p id="audio-review-help" class="muted small">실제 전송은 아래 Vertex 연결에서 작업 음성 전송을 허용해야 합니다. Long90 실험 설정은 gemini-3.8-flash · global입니다. 모의 실행은 서버에 저장된 검수 응답을 사용합니다.</p>
+    <div class="field-divider"></div>
+    <label for="cloud-provider">외부 STT 제공사</label><select id="cloud-provider" name="cloud_stt_provider" aria-describedby="provider-note" disabled></select>
+    <p class="muted small" id="provider-note">지원 제공사를 확인하고 있습니다.</p>
+    <div class="field-divider"></div>
+    <label for="budget-percent">클라우드 STT 비용 예산 비율</label><div class="percent-input"><input id="budget-percent" name="budget_percent" type="number" min="0" max="100" step="any" inputmode="decimal" aria-describedby="budget-help clova-budget-warning" required disabled><span>%</span></div>
+    <p id="budget-help" class="muted small">전체 음성을 CLOVA로 처리할 때의 예상 비용 대비 상한입니다. LLM 비용은 별도입니다.</p>
+    <p id="clova-budget-warning" class="alert warning" role="status" hidden></p>
+  </div>
+  <div class="form-actions"><button id="reload-settings" class="button secondary" type="button">다시 불러오기</button><button id="save-settings" class="button primary" type="submit" disabled>변경 저장</button></div>
+</form>
+<aside class="settings-notes">
+  <section class="panel note-panel"><h2>적용 시점</h2><p>변경한 설정은 <strong>저장 후 새로 접수하는 작업</strong>부터 적용됩니다.</p><p class="muted small">대기 중이거나 처리 중인 작업은 접수 당시 설정을 유지합니다.</p></section>
+  <section class="panel note-panel"><h2>업로드 제한</h2><dl class="limits-list"><div><dt>지원 형식</dt><dd id="settings-formats">확인 중…</dd></div><div><dt>파일 크기</dt><dd id="settings-size">—</dd></div><div><dt>음성 길이</dt><dd id="settings-duration">—</dd></div></dl><p class="muted fine">서버에서 파일의 실제 형식과 길이를 다시 확인합니다.</p></section>
+</aside>
+</div>
+<form id="pricing-form" class="panel pricing-panel" aria-labelledby="pricing-heading">
+  <div class="panel-heading"><div><h2 id="pricing-heading">비용 비교 단가</h2><p class="muted small">완료 작업의 ‘비용·품질 비교’ 화면에서 사용할 서버 기본 단가입니다. 실제 청구액이나 크레딧 적용을 보장하지 않으며 작업 폴더에 <code>comparison-pricing.json</code>이 있으면 해당 파일이 우선합니다.</p></div><span id="pricing-state" class="badge">확인 중</span></div>
+  <p id="pricing-error" class="alert error inset" role="alert" hidden></p>
+  <p id="pricing-success" class="alert success inset" role="status" hidden></p>
+  <div class="form-fields">
+    <div class="pricing-helper">
+      <div class="pricing-links small">
+        <span class="muted">공식 요금표 확인:</span>
+        <a href="https://www.ncloud.com/product/aiService/clovaSpeech" target="_blank" rel="noopener noreferrer">CLOVA Speech 요금표 ↗</a>
+        <a href="https://cloud.google.com/vertex-ai/generative-ai/pricing" target="_blank" rel="noopener noreferrer">Vertex AI Gemini 요금표 ↗</a>
+      </div>
+      <div class="pricing-preset-row">
+        <div><label for="pricing-clova-preset">CLOVA 참고 프리셋</label><select id="pricing-clova-preset" disabled></select></div>
+        <div><label for="pricing-vertex-preset">Vertex 모델 참고 프리셋</label><select id="pricing-vertex-preset" disabled></select></div>
+        <button id="apply-pricing-preset" class="button secondary small" type="button" disabled>참고값 채우기</button>
+      </div>
+      <p id="pricing-preset-hint" class="muted small">공식 요금표 참고값(2026-11-28 확인 · VAT 별도)을 입력칸에 채웁니다. 자동 저장하지 않으므로 최신 요금표와 환율을 확인한 뒤 저장하세요.</p>
+    </div>
+    <div class="pricing-grid">
+      <div><label for="pricing-currency">표시·비교 통화</label><select id="pricing-currency" name="currency" disabled><option value="KRW">KRW · 원</option><option value="USD">USD · 달러</option></select></div>
+      <div><label for="pricing-date">단가 기준일</label><input id="pricing-date" name="effective_date" type="date" required disabled></div>
+    </div>
+    <label id="pricing-clova-label" for="pricing-clova-price">CLOVA Speech 15초당 단가</label>
+    <input id="pricing-clova-price" name="clova_unit_price" type="number" min="0" step="any" inputmode="decimal" placeholder="예: 5" aria-describedby="pricing-clova-help" required disabled>
+    <p id="pricing-clova-help" class="muted small">전체 CLOVA 기준액(원본 음성 길이 15초 단위 올림)과 선택 구간 CLOVA 예상액에 적용합니다. 현재 서비스는 기본 음성 인식만 사용합니다.</p>
+    <div class="field-divider"></div>
+    <div id="pricing-vertex-unit-wrap">
+      <label for="pricing-vertex-unit">Vertex 단가 입력 방식</label>
+      <select id="pricing-vertex-unit" disabled>
+        <option value="usd_fx">USD 입력 후 환율로 원화(KRW) 자동 환산 (권장)</option>
+        <option value="direct">원화(KRW) 직접 입력</option>
+      </select>
+    </div>
+    <div class="pricing-grid">
+      <div><label id="pricing-vertex-input-label" for="pricing-vertex-input">Vertex 입력 단가 (USD / 100만 토큰 · 선택)</label><input id="pricing-vertex-input" name="vertex_input_per_1m" type="number" min="0" step="any" inputmode="decimal" placeholder="예: 0.75 (미입력 시 미산정)" aria-describedby="pricing-vertex-help" disabled></div>
+      <div><label id="pricing-vertex-output-label" for="pricing-vertex-output">Vertex 출력·추론 단가 (USD / 100만 토큰 · 선택)</label><input id="pricing-vertex-output" name="vertex_output_per_1m" type="number" min="0" step="any" inputmode="decimal" placeholder="예: 3.75 (미입력 시 미산정)" aria-describedby="pricing-vertex-help" disabled></div>
+    </div>
+    <div id="pricing-fx-wrap">
+      <label for="pricing-fx-rate">적용 환율 (1 USD당 원화)</label>
+      <div class="pricing-fx-row">
+        <input id="pricing-fx-rate" name="usd_krw_rate" type="number" min="0.0001" step="any" inputmode="decimal" placeholder="예: 1400" aria-describedby="pricing-fx-preview" disabled>
+        <button id="fetch-fx-rate" class="button secondary small" type="button" disabled>현재 환율 불러오기</button>
+      </div>
+      <p id="pricing-fx-preview" class="muted small" role="status"></p>
+    </div>
+    <p id="pricing-vertex-help" class="muted small">Vertex Gemini를 사용한 작업에만 적용합니다. 추론(thinking) 토큰도 출력 단가로 합산하며 입력·출력 단가는 함께 입력합니다.</p>
+  </div>
+  <div class="form-actions"><button id="reset-pricing" class="button quiet" type="button" disabled>단가 초기화</button><button id="save-pricing" class="button primary" type="submit" disabled>단가 저장</button></div>
+</form>
+<section class="panel connections-panel" aria-labelledby="connections-heading">
+  <div class="panel-heading"><div><h2 id="connections-heading">외부 서비스 연결</h2><p class="muted small">등록·설정 검사·실제 시험·신규 작업 적용을 구분합니다. 실제 시험은 전송·과금 확인 후에만 1회 요청합니다.</p></div><button id="reload-connections" type="button" class="button secondary small">연결 다시 불러오기</button></div>
+  <p id="connections-error" class="alert error inset" role="alert" hidden></p>
+  <p id="connections-message" class="muted small inset" role="status"></p>
+  <p class="muted small inset">키와 Invoke URL은 Windows 서버 계정의 DPAPI로 암호화합니다. 저장된 값은 다시 표시하지 않습니다. 다른 PC/계정으로 옮길 때는 인증을 새로 등록하세요. 사용 중지는 신규 작업에만 적용하며 외부 제공사의 키나 계정을 폐기하지 않습니다.</p>
+  {% set connection_providers = [('vertex', 'Vertex Gemini'), ('clova', 'CLOVA Speech')] %}
+  <div id="connection-tabs" class="connection-tabs" role="tablist" aria-label="외부 서비스 제공사">
+  {% for prefix, title in connection_providers %}
+    <button id="{{ prefix }}-tab" type="button" class="button secondary small" role="tab" aria-controls="{{ prefix }}-panel" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}">{{ title }}</button>
+  {% endfor %}
+  </div>
+  {% for prefix, title in connection_providers %}
+  <div id="{{ prefix }}-panel" role="tabpanel" aria-labelledby="{{ prefix }}-tab"{% if not loop.first %} hidden{% endif %}>
+  <section class="connection-card" id="{{ prefix }}-connection" aria-labelledby="{{ prefix }}-heading">
+    <h3 id="{{ prefix }}-heading">{{ title }}</h3>
+    <div id="{{ prefix }}-connection-state" class="connection-status" role="status"><span id="{{ prefix }}-check-state" class="badge">연결 확인 중…</span><span id="{{ prefix }}-apply-state" class="badge" hidden></span></div>
+    <p id="{{ prefix }}-connection-hint" class="connection-hint muted small" hidden></p>
+    <label for="{{ prefix }}-version">표시할 연결 버전</label><select id="{{ prefix }}-version" aria-label="{{ title }} 연결 버전"></select>
+    <fieldset id="{{ prefix }}-fields" class="connection-fields"><legend class="sr-only">{{ title }} 새 버전 설정</legend>
+    {% if prefix == 'vertex' %}
+      <label for="vertex-auth">인증 방식</label><select id="vertex-auth"><option value="adc">서버 ADC</option><option value="api_key">Google Cloud Express API 키</option></select>
+      <p class="muted small">ADC는 서버 계정에서 <code>gcloud auth application-default login</code>으로 준비한 뒤 새 버전으로 등록하세요. 브라우저 로그인·인증 JSON 업로드를 대신하지 않습니다. Express 키는 프로젝트 없는 별도 경로를 사용하며 계정 적용 조건을 확인해야 합니다.</p>
+      <label for="vertex-project">Google Cloud 프로젝트 ID (ADC)</label><input id="vertex-project" type="text" autocomplete="off" placeholder="프로젝트 ID">
+      <label for="vertex-location">지역 (ADC)</label><input id="vertex-location" type="text" value="asia-northeast3" autocomplete="off"><p class="muted small">기본은 서울 리전(asia-northeast3)입니다. 고른 모델이 이 지역에서 지원되는지 시험 호출로 확인하세요. API 키 모드는 global 고정이라 서울 리전 처리가 아닙니다.</p>
+      <label for="vertex-model">Gemini 모델 ID</label><input id="vertex-model" type="text" autocomplete="off" placeholder="Google Cloud 콘솔의 모델 ID">
+      <label for="vertex-secret">새 API 키 (키 모드만)</label><input id="vertex-secret" type="password" autocomplete="new-password" spellcheck="false">
+      <details class="connection-advanced"><summary>텍스트 판별 요청 수·출력 한도</summary><div class="connection-numbers"><div><label for="vertex-max-requests">계보 최대 요청 수</label><input id="vertex-max-requests" type="number" min="1" max="10000" value="12"></div><div><label for="vertex-max-output">출력 토큰 상한</label><input id="vertex-max-output" type="number" min="1" max="65536" value="16384"></div></div><p class="muted small">원본·재개 전체의 요청 한도와 요청별 출력 상한입니다. thinking 모델은 내부 추론 토큰도 출력 상한에 포함됩니다. 계정 전체 지출을 제한하는 기능은 아닙니다.</p></details>
+      <label for="vertex-audio-max">음성 검수 최대 요청 수 (원본·재개 합산)</label><input id="vertex-audio-max" type="number" min="1" max="10000" value="160">
+      <details class="connection-advanced"><summary>느린 음성 요청 중복 전송</summary><label for="vertex-audio-hedges">전체 요청 한도 안에서 허용할 중복 요청 수</label><input id="vertex-audio-hedges" type="number" min="0" max="10000" value="0"><p class="muted small">기본 0회. 마지막 1~2개 청크에서 첫 요청이 25초를 넘기면 같은 음성을 한 번 더 보낼 수 있습니다. 두 시도 모두 과금될 수 있습니다.</p></details>
+      <label class="connection-check"><input id="vertex-audio-export" type="checkbox">이 연결 버전에서 검수 구간의 음성·Whisper 초안·앞뒤 문맥 전송 허용</label>
+      <label class="connection-check"><input id="vertex-export" type="checkbox">이 연결 버전에서 전사 텍스트·주변 문맥의 외부 전송 허용</label>
+    {% else %}
+      <p class="muted small">장문 인식 빌더의 Invoke URL과 Secret Key를 입력하세요. v2 또는 상주 워커에서 CLOVA 재전사를 사용하려면 작업 음성 전송을 허용한 버전을 적용하세요.</p>
+      <label for="clova-url">새 CLOVA Speech Invoke URL</label><input id="clova-url" type="password" autocomplete="new-password" placeholder="https://clovaspeech-gw.ncloud.com/external/v1/…" spellcheck="false">
+      <label for="clova-secret">새 Secret Key</label><input id="clova-secret" type="password" autocomplete="new-password" spellcheck="false">
+      <label for="clova-language">언어</label><select id="clova-language"><option value="ko-KR">한국어</option><option value="enko">한국어·영어</option><option value="en-US">영어</option></select>
+      <label class="connection-check"><input id="clova-export" type="checkbox">연결 시험용 합성 음성 전송 허용</label>
+      <label class="connection-check"><input id="clova-job-export" type="checkbox" aria-describedby="clova-job-export-note">동의한 작업의 선택 구간을 CLOVA에 전송하도록 허용</label>
+      <p id="clova-job-export-note" class="muted small">일반 작업에서 CLOVA를 선택하려면 이 항목을 직접 허용한 뒤 연결 버전을 등록하고 적용하세요.</p>
+    {% endif %}
+      <label class="connection-check"><input id="{{ prefix }}-reuse" type="checkbox">표시 중인 버전의 인증을 재사용해 새 설정 버전 등록</label>
+    </fieldset>
+    <p id="{{ prefix }}-apply-target" class="small" role="status" hidden></p>
+    <div class="connection-actions"><button id="{{ prefix }}-save" data-connection-action="save" type="button" class="button secondary small">새 버전 등록</button><button id="{{ prefix }}-check" data-connection-action="check" type="button" class="button quiet small">설정 검사</button><button id="{{ prefix }}-publish" data-connection-action="publish" type="button" class="button primary small">연결 버전 적용</button><button id="{{ prefix }}-disable" data-connection-action="disable" type="button" class="button quiet small">연결 사용 중지</button></div>
+    <details class="connection-probe"><summary>실제 호출 시험<span class="connection-maintenance">·인증 버전 폐기</span></summary>
+      <p class="muted small">{% if prefix == 'vertex' %}연결 확인용 고정 합성 문장 1회·출력 최대 32토큰. 사용자 전사문은 보내지 않습니다.{% else %}1초 합성 무음 WAV로 인식 1회. 사용자 음성은 보내지 않습니다.{% endif %} 금액·크레딧 적용은 미확인이며 시험 성공이 현재 가용성·무료 사용을 보장하지 않습니다.</p>
+      <label class="connection-check"><input id="{{ prefix }}-probe-export" type="checkbox">표시한 합성 데이터의 외부 전송 확인</label>
+      <label class="connection-check"><input id="{{ prefix }}-probe-cost" type="checkbox">과금 가능성 확인</label>
+      <div class="connection-actions"><button id="{{ prefix }}-probe" type="button" class="button secondary small">같은 시험 요청 실행·확인</button><button id="{{ prefix }}-new-probe" type="button" class="button quiet small">새 시험 요청 준비</button></div>
+      <p id="{{ prefix }}-probe-state" class="muted small" role="status"></p>
+      <label class="connection-check connection-maintenance"><input id="{{ prefix }}-revoke-consent" type="checkbox">표시한 인증 버전을 폐기하면 과거 작업의 재개가 불가능해질 수 있음을 확인</label>
+      <button id="{{ prefix }}-revoke" type="button" class="button quiet small connection-maintenance">표시한 인증 버전 폐기</button>
+    </details>
+  </section>
+  </div>
+  {% endfor %}
+</section>
+{% endblock %}
