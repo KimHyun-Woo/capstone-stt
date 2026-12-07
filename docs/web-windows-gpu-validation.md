@@ -1,5 +1,8 @@
 # Windows GPU PC 검증 순서
 
+> [!NOTE]
+> 초기 `feature/web-service-mvp` + v1 어댑터(`speech2text/`, 현재 아카이브 브랜치 보관) 시절의 검증 절차 기록입니다. 현재 `main` 브랜치에서 실제 GPU 전사를 실행하려면 [`speech2text-v2/README.md`](../speech2text-v2/README.md)와 `web-service\setup.bat -Mode v2` 절차를 따릅니다.
+
 대상은 `feature/web-service-mvp`의 웹 서비스·로컬 v1 어댑터입니다. 개발 PC의 Mock·합성 음성·추론 대역 시험과 **GPU PC의 실제 모델 검증을 구분**합니다. 아래 준비·설정 성공만으로 전사 품질이나 성능을 확인한 것은 아닙니다.
 
 ## 1. 브랜치 가져오기

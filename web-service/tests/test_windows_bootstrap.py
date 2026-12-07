@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import httpx
 import pytest
@@ -18,10 +19,11 @@ pytestmark = [
         reason="opt in with verified tool archives, Python and uv dependency caches",
     ),
 ]
+INSTALL_LOCATION = Path("새 설치 & 공백") / "web-service"
 
 
 def fresh_checkout(tmp_path):
-    root = tmp_path / "새 설치 & 공백" / "web-service"
+    root = tmp_path / INSTALL_LOCATION
     root.mkdir(parents=True)
     for name in (
         "pyproject.toml",
@@ -59,7 +61,11 @@ def batch(root, name, arguments="", **kwargs):
     )
 
 
-def test_clean_setup_batch_run_stop_and_reconfigure_guard(tmp_path):
+@pytest.mark.parametrize("long_path", [False, True], ids=["normal-path", "long-path"])
+def test_clean_setup_batch_run_stop_and_reconfigure_guard(tmp_path, long_path):
+    if long_path:
+        # Keep the scripts reachable by cmd while the installed DLL paths exceed MAX_PATH.
+        tmp_path /= "x" * max(1, 199 - len(str(tmp_path / INSTALL_LOCATION)))
     root = fresh_checkout(tmp_path)
     port = free_port()
     with (root / "setup-test.log").open("wb") as log:
@@ -120,6 +126,51 @@ def test_clean_setup_batch_run_stop_and_reconfigure_guard(tmp_path):
     with httpx.Client(trust_env=False) as api:
         with pytest.raises(httpx.HTTPError):
             api.get(f"http://127.0.0.1:{port}/healthz", timeout=1)
+
+
+def test_root_setup_resolves_relative_paths_before_delegating(tmp_path):
+    root_setup = ROOT.parent / "setup.bat"
+    if not root_setup.is_file():
+        pytest.skip("repository-level setup.bat is required")
+    root = tmp_path / "새 설치 & 공백"
+    windows = root / "web-service/windows"
+    windows.mkdir(parents=True)
+    shutil.copyfile(root_setup, root / "setup.bat")
+    shutil.copyfile(ROOT / "windows/root-setup.ps1", windows / "root-setup.ps1")
+    (windows / "setup.ps1").write_text(
+        """
+param(
+    [switch]$PrepareToolsOnly, [switch]$NoPrompt, [switch]$Offline,
+    [string]$Mode, [string]$RepoRoot, [string]$InferencePython,
+    [string]$AssetRoot, [string]$FFmpegDir
+)
+Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
+if ($PrepareToolsOnly) { exit 0 }
+@{
+    inference_python = $InferencePython
+    asset_root = $AssetRoot
+    ffmpeg_dir = $FFmpegDir
+} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $RepoRoot 'paths.json') -Encoding UTF8
+exit 0
+""",
+        encoding="ascii",
+    )
+    setup = batch(
+        root,
+        "setup.bat",
+        r"-Mode v2 -Offline -NoPrompt -InferencePython .\tools\python.exe "
+        r"-AssetRoot .\models -FFmpegDir .\tools",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    output = setup.communicate(timeout=30)[0].decode("utf-8", errors="replace")
+    assert setup.returncode == 0, output
+    paths = json.loads((root / "paths.json").read_text(encoding="utf-8-sig"))
+    assert paths == {
+        "inference_python": str(root / "tools/python.exe"),
+        "asset_root": str(root / "models"),
+        "ffmpeg_dir": str(root / "tools"),
+    }
 
 
 def test_setup_rejects_corrupt_archive_before_installation(tmp_path, monkeypatch):

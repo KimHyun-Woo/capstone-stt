@@ -154,7 +154,7 @@ vad_regions는 VAD의 최종 검출 구간이며 청크 패딩·묶기 전 원�
 
 EOS 없이 토큰 제한을 소진하거나 생성 바이트가 잘못된 UTF-8이면 청크를 한 번 4분할한다. 자식에서도 두 원인 중 하나가 발생하면 그 자식만 제외하고, 다른 오류는 파일 실패다. 두 원인은 분할 한도를 공유한다. 제외 이력은 stderr에 기록한다. **ok:true와 빈 결과는 실제 발화의 완전한 전사나 진짜 무음을 보증하지 않는다.** [복구 계약](docs/transcription-truncation-recovery.md)
 
-기본 STT 배치 16·beam 3, 최대 15초 청크, `skip_non_speech` 정책이다. VAD 음성 구간에 앞뒤 200 ms를 붙이고 겹친 범위를 합친 뒤 최대 15초로 묶어 전사한다. 원본 시간은 spans 매핑으로 복원하며 VAD 바깥의 나머지 오디오는 전사 입력에서 제외한다. `preserve_all`은 명시적으로 선택할 수 있는 내부 대안이다. OOM이면 미완료 배치를 줄이며 batch 1에서도 실패하면 파일 실패다. 모델을 파일마다 다시 로드하지 않는다.
+기본 STT 배치 16·beam 3, 최대 **28초** 청크, **`continuous_speech`** 정책과 **2-pass 저밀도 폴백(`fallback_low_density=True`)**이다([runtime.py](transcription_pipeline/runtime.py)). VAD 음성 구간을 연속 발화 기준(10초 이상 무음만 건너뜀, 앞뒤 200 ms 패딩)으로 최대 28초씩 묶어 전사하되, 15초 초과·VAD 5초 이상 청크의 글자 밀도가 파일 중앙값의 60% 미만으로 떨어지면 VAD 경계 기준 15초 이하 2분할(필요 시 10초 이하 3분할 캐스케이드)로 재추론하고 온라인 가드를 통과한 결과만 채택한다. `skip_non_speech`와 `preserve_all`은 내부 선택 정책으로 유지된다. OOM이면 미완료 배치를 줄이며 batch 1에서도 실패하면 파일 실패다. 모델을 파일마다 다시 로드하지 않는다.
 
 ## 검증
 
@@ -169,8 +169,8 @@ EOS 없이 토큰 제한을 소진하거나 생성 바이트가 잘못된 UTF-8�
 
 이전 STTP 배포 후보는 독립 설치 환경의 C221236과 A221654 전체 JSON이 기존 기준과 NLL·timestamp까지 일치했고 실제 UTF-8/EOS 복구도 확인했다. 그 범위는 source-provenance.json에 기록했다. 현재 체크아웃의 테스트·모델 검증은 명령을 실행해 확인하며, 이전 결과를 새 웹 통합 시험으로 취급하지 않는다.
 
-## 웹 교체의 후속 범위
+## 웹 서비스 연동 및 저작권 고지
 
-기존 web-service 설치 도구는 v1 bridge·Silero import를 검사하고, 웹 결과에는 단어 timestamp/토큰 배열이 없다. 엔진 추가만으로 웹이 v2를 사용하지 않는다. [웹 연결 경계](docs/web-integration.md)의 통신·수명·저장·설치 변경을 별도 단계로 진행한다. 기존 완료 결과는 계속 읽고, 대기 작업의 엔진 버전을 조용히 바꾸지 않는다.
+`web-service`는 v2 어댑터(`local_stt_provider=v2`)를 통해 이 상주 워커와 연동됩니다. 저장소 최상위의 `.\setup.bat`(대화형 `2 로컬 GPU v2 [권장]` 또는 `.\setup.bat -Mode v2`)을 실행하면 웹 환경·본 추론 환경·모델 자산·`v2` 프로필 연결을 한 번에 준비할 수 있으며, 이미 수동 준비한 경우에는 `web-service\setup.bat -Mode v2`로 연결할 수 있습니다. 상세 경계는 [웹 연결 경계](docs/web-integration.md)와 [루트 README](../README.md)를 따른다.
 
-프로젝트 코드의 배포 조건은 아직 별도로 확정하지 않았다. 모델의 원본 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 보존했다.
+본 프로젝트 코드는 **2026-2 캡스톤디자인 5조 학술·과제 제출용(All Rights Reserved)**으로 작성되었으며, 팀의 사전 허가 없는 무단 재배포를 허용하지 않는다. 모델의 원본 라이선스 및 출처 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 보존했다.

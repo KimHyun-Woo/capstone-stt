@@ -2,18 +2,18 @@
 
 파일을 접수하고 별도 워커에서 전사한 뒤 저장된 결과를 조회하는 **FastAPI + Jinja2 + SQLite** 서비스입니다. 웹 업로드와 `/docs`는 같은 API를 사용합니다. 현재 실행 단위는 **한 PC·워커 1개·동시 전사 1건**이며 주소는 loopback으로 제한합니다.
 
-화면 ID·구성 요소·입출력·버튼 활성 조건·상태/예외·API·검증 기준은 [Figma 화면 명세서](https://www.figma.com/design/Ud0F7cSIviDAodBtwQTqY4?node-id=5-23)와 [문서 원본](../docs/web-ui-spec.md)을, 사용 순서와 시연은 [화면 설명서](../docs/web-ui-guide.md)를 참고합니다.
+사용 순서와 최종 시연 흐름은 [화면 설명서](../docs/web-ui-guide.md), 정량 실측 결과는 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md), 초기 v0.2 화면 명세 원본은 [문서 원본](../docs/web-ui-spec.md)을 참고합니다. *(초기 참고용 [Figma 링크](https://www.figma.com/design/Ud0F7cSIviDAodBtwQTqY4?node-id=5-23)는 외부 접근 권한에 따라 열람이 제한될 수 있습니다.)*
 
-| 모드 | 하는 일 | 검증 상태 |
+| 모드 | 하는 일 | 상태 |
 | --- | --- | --- |
-| **Mock** · 기본 | 가짜 전사·구간 재처리 결과로 접수·대기·완료·TXT 흐름 시험 | API·영속성·브라우저 검증 완료. 음성 인식 아님 |
-| **LOCAL / v1** | FFmpeg 정규화 → 팀 Whisper → 원문·구간·NLL 보존, 선택적으로 LLM 위험 위치 판별 | 어댑터·추론 대역 검증 완료. 실제 GPU 품질·속도·VRAM은 별도 검증 |
-| **LOCAL / 기존 상주 워커** | `speech2text-v2`를 여러 파일에 재사용하고 원본 단어 시각·토큰·NLL 보존 | Windows 대역 검증. 실제 GPU 품질·속도·VRAM은 별도 검증 |
-| **LOCAL / v2** | FFmpeg 정규화 → 상주 STTP 워커 → 단어·토큰·VAD 원본 보존 → 기존 선택적 LLM 판별 | v2 호환 어댑터·저장·재개 경로. [설정·검증 범위](../docs/web-stt-v2-migration.md) |
+| **LOCAL / v2 (최종 권장)** | FFmpeg 정규화 → 상주 `speech2text-v2`(`28s+FB2`) → 단어·토큰·VAD 원본 보존 → **Vertex Gemini 90초 음성 검수(`Long90`)** 또는 CLOVA 구간 재전사 | 최종 주력 경로. AI-Hub 76편(40.17h) 실측 및 웹 E2E 완료 ([검증 요약](../docs/evaluation-summary-76files.md)) |
+| **Mock** · 기본 | 가짜 전사·구간 재처리 결과로 접수·대기·완료·Diff·TXT 흐름 시험 | API·영속성·Playwright 브라우저 검증 완료. 음성 인식 아님 |
+| **LOCAL / 이전 상주 워커 (`resident`)** | `speech2text-v2` 출력 계약 v1 호환 상주 모드 | 하위 호환 유지 (`Long90` 음성 검수는 `v2` 모드 필요) |
+| **LOCAL / 기존 v1** | 초기 v1 bridge(`midterm_eval`/`speech2text`) 호환 어댑터 | 레거시 호환 전용 (`main`에서 v1 소스는 아카이브 브랜치로 분리) |
 
-v2는 준비한 별도 추론 환경과 `local-engine-v2.example.json` 기반 프로필을 사용합니다. `setup.bat -Mode local -EngineProfile "D:\config\local-engine-v2.json" -NoPrompt`로 등록할 수 있습니다. 기존 v1 설정·완료 결과는 유지하며 대기·재개 작업의 엔진을 자동 전환하지 않습니다. v2에서 선택 구간 CLOVA 재전사를 사용할 수 있습니다.
+v2는 준비한 별도 추론 환경(`speech2text-v2`)을 `.\setup.bat -Mode v2`(대화형 `2 v2 GPU [권장]`)로 자동 연결하거나, `local-engine-v2.example.json` 기반 프로필을 `setup.bat -Mode local -EngineProfile "D:\config\local-engine-v2.json" -NoPrompt`로 등록할 수 있습니다. 기존 설정·완료 결과는 유지하며 대기·재개 작업의 엔진을 자동 전환하지 않습니다. v2에서 **Vertex Gemini 90초 음성 검수** 또는 선택 구간 CLOVA 재전사를 사용할 수 있습니다.
 
-LLM은 의심 위치·위험도를 판별합니다. 상주 전사 모드에서는 음성 전송을 확인한 작업에 한해 선택 구간을 CLOVA Speech로 재전사할 수 있습니다. 15초 단위 예산은 서비스 추정값입니다. 실제 Vertex·CLOVA 인증과 청구액은 별도 검증 대상입니다. 기본 접속 주소는 로컬 PC의 loopback입니다.
+**Vertex Gemini 90초 음성 검수(`Long90`)**는 로컬 Whisper 초안과 90초 원음·앞뒤 문맥을 전송해 직접 교정하며, 레거시 **텍스트 LLM 판별** 모드는 음성을 보내지 않고 의심 위치·위험도만 판별합니다. 상주/v2 전사 모드에서는 음성 전송을 확인한 작업에 한해 선택 구간을 CLOVA Speech로 재전사할 수 있습니다. 실제 청구액은 Google Cloud/NAVER Cloud 결제 콘솔에서 최종 확인해야 합니다. 기본 접속 주소는 로컬 PC의 loopback입니다.
 
 2026-11-17 v0.2: **LLM 판별 실패 시 로컬 전사문을 부분 성공으로 제공**하고 정규화 음성·로컬 기준선·검증된 LLM 배치·최종 후보를 단계별로 저장합니다. 파일/DB 저장 자체가 실패하면 전체 실패이며 외부 호출을 계속하지 않습니다.
 
@@ -23,16 +23,20 @@ LLM은 의심 위치·위험도를 판별합니다. 상주 전사 모드에서�
 
 ## 1. Windows 빠른 시작
 
-**Windows 10/11 x64**, 로컬 디스크에 받은 저장소, 최초 설치용 인터넷이 필요합니다. Mock은 Python·uv·FFmpeg·모델을 미리 설치할 필요가 없습니다.
+**Windows 10/11 x64**, 로컬 디스크에 받은 저장소, 최초 설치용 인터넷이 필요합니다. **처음 설치할 때는 저장소 최상위 루트의 `.\setup.bat` · `.\run.bat` · `.\stop.bat`**으로 Mock 또는 로컬 GPU `v2`(엔진·모델 포함)를 한 번에 준비할 수 있습니다([루트 README](../README.md#처음-설치-및-실행하기)). 이 폴더(`web-service/`) 안의 스크립트를 직접 실행하려면 아래 명령을 사용합니다.
 
 ```powershell
-# 저장소 루트에서
+# 저장소 루트에서 (권장: 통합 설치·실행)
+.\setup.bat
+.\run.bat
+
+# 또는 web-service 폴더 단독 실행
 cd web-service
 .\setup.bat
 .\run.bat
 ```
 
-탐색기에서는 이 폴더의 `setup.bat`를 한 번 실행한 뒤 `run.bat`를 더블클릭합니다. **저장소 루트의 기존 배치 파일은 Desktop용**입니다.
+탐색기에서는 이 폴더의 `setup.bat`를 한 번 실행한 뒤 `run.bat`를 더블클릭합니다.
 
 - **최초 설정**: `1 Mock` 선택. uv 0.11.28, CPython 3.13.13, `uv.lock`의 웹 의존성, FFmpeg/ffprobe 9.0.2를 준비합니다. `.venv/`와 `var/`를 사용하며 시스템 PATH·레지스트리를 바꾸지 않습니다. 관리자 권한은 필요하지 않습니다.
 - **실행**: API·워커가 준비되면 기본 브라우저가 열립니다. 기본 주소는 **http://127.0.0.1:8000**. 같은 앱을 다시 실행하면 기존 주소를 열며 중복 프로세스를 만들지 않습니다.
@@ -64,16 +68,24 @@ cd web-service
 
 먼저 Mock을 확인합니다. 현재 팀의 `speech2text-v2` 출력 계약 v1.1을 사용할 때는 아래 v2 프로필을 준비합니다.
 
-### 최신 상주 전사 엔진 (speech2text-v2)
+### 최신 상주 전사 엔진 (speech2text-v2 · 최종 권장)
 
 1. [엔진 설치 안내](../speech2text-v2/README.md)에 따라 별도 추론 Python, Whisper·VAD 모델, FFmpeg·ffprobe를 준비합니다.
-2. [v2 설정 예제](local-engine-v2.example.json)를 복사하고 추론 Python·모델 경로·코드/자산 revision을 입력합니다. [웹 v2 설정 안내](../docs/web-stt-v2-migration.md)를 참고합니다.
-3. 아래 명령으로 프로필을 등록한 뒤 웹 설정에서 v2·LLM 판별 모드·CLOVA 재전사를 설정합니다. Whisper만 먼저 확인하려면 LLM과 CLOVA를 사용 안 함으로 둡니다.
+2. 아래 명령으로 `speech2text-v2/.venv`·`.cache/runtime-config.json`·코드/자산 해시를 자동 탐지해 `v2` 프로필(`var/local-engine.json`)을 생성·등록합니다(또는 `.\setup.bat` 대화형 메뉴에서 `2 v2 GPU [권장]` 선택).
+
+```powershell
+.\setup.bat -Mode v2 -NoPrompt
+.\run.bat
+```
+
+직접 작성한 프로필 JSON을 지정하려면 [v2 설정 예제](local-engine-v2.example.json)를 복사해 경로와 revision을 채운 뒤 아래처럼 등록할 수 있습니다.
 
 ```powershell
 .\setup.bat -Mode local -EngineProfile "D:\config\local-engine-v2.json" -NoPrompt
 .\run.bat
 ```
+
+웹 `/settings`에서 로컬 STT v2와 **Vertex Gemini 음성 검수**(또는 로컬 전용·CLOVA·Ollama)를 선택합니다. Whisper만 먼저 확인하려면 외부 검수를 사용 안 함으로 둡니다.
 
 ### Gemini 음성 검수의 웹 흐름을 모의 응답으로 확인
 
@@ -122,27 +134,9 @@ python -m stt_service.adapters.engines.long90_replay normalized.wav transcriptio
 
 GPU PC에서 실제 추론, 연속 요청의 모델 재사용, 성능과 VRAM을 확인합니다. 대역 검증과 설치 확인은 이 확인과 별개입니다.
 
-### 기존 v1 전사 엔진
+### 기존 v1 전사 엔진 (레거시 하위 호환)
 
-| 준비물 | 기준 |
-| --- | --- |
-| 추론 Python | Python 3.13, 팀 `speech2text/requirements.txt` 설치. 현재 torch 2.11.0·Transformers 5.17.0 기준 |
-| GPU 환경 | 선택한 Python에서 `torch.cuda.is_available()`가 True. GPU 지원 torch와 호환 드라이버 필요 |
-| 모델 | 로컬 Transformers Whisper 폴더. `config.json`, `preprocessor_config.json`, 가중치 필요. GGUF 형식 제외 |
-| 팀 코드 | `midterm_eval/adapters/b_worker.py`, `stt_runner.py`, `contract.py`, `speech2text/main.py`가 있는 저장소 |
-
-설정 창에 **기존 추론 Python 실행 파일·모델 폴더·팀 저장소 경로**를 입력합니다. 팀 저장소는 보통 현재 폴더의 상위 경로가 자동 제안됩니다. Conda 환경은 필요한 DLL 경로를 해당 자식 프로세스에만 추가합니다.
-
-질문 없이 설정하려면 실제 경로로 바꿔 실행합니다.
-
-```powershell
-.\setup.bat -Mode local -NoPrompt -InferencePython 'C:\Path\To\Inference\python.exe' -ModelPath 'D:\Path\To\Whisper' -RepoRoot 'D:\Path\To\capstone-stt'
-.\run.bat
-```
-
-**GPU 패키지·드라이버·모델은 자동 설치하지 않습니다.** 웹 `.venv`에 torch를 넣지 않습니다. 설정은 package import·버전·CUDA 인식·모델 폴더 구조까지만 확인하며, 모델 가중치를 로드하거나 전사 품질을 시험하지 않습니다. 실제 Python·모델 경로는 GPU PC에서 지정해야 합니다.
-
-로컬 실행에는 Hugging Face offline 설정을 적용합니다. 현재 기본 dtype은 팀 실행체의 `auto`이며 Whisper int8을 구현한 상태는 아닙니다. 짧은 발화 WAV·M4A부터 제출해 `LOCAL` 표시·전사문·구간·오류·시간·VRAM을 확인합니다. [GPU 검증 순서](../docs/web-windows-gpu-validation.md)와 [실행체 계약](../docs/web-local-stt-adapter.md)을 따릅니다.
+초기 v1 전사 코드(`speech2text/`, `midterm_eval/adapters/b_worker.py`)는 `main` 정리 시 아카이브 브랜치(`integration/midterm`, `integration/web-hybrid-v2-20261126`)로 분리되었습니다. 기존 v1 완료 결과 조회와 외부 체크아웃 호환은 계속 지원하지만, 신규 GPU 설정은 위 **최신 상주 전사 엔진 (`speech2text-v2`, `-Mode v2`)**을 사용합니다. (`setup.bat` 대화형 메뉴의 `4 기존 v1` 또는 `-Mode local`은 v1 bridge가 포함된 별도 체크아웃 폴더를 지정하는 경우에만 동작합니다.)
 
 ### 모드와 설정의 적용 시점
 
@@ -209,7 +203,7 @@ ADC는 로컬 `authorized_user`·`service_account` 파일을 지원합니다. �
 - 지원 형식: WAV, FLAC, MP3, ADTS AAC, AAC M4A. 웹은 다중 선택·드롭 후 요청당 파일 하나씩 제출합니다. 확장자와 ffprobe 메타데이터를 검사하며 실제 디코딩 실패는 워커 오류로 구분합니다.
 - 서비스 기본 상한은 8 GiB·180분(3시간)입니다. **부하·성능 보장값이 아닙니다.** 로컬 예제 profile도 최대 180분이며, 추론 timeout은 별도 3600초입니다. 이는 180분 파일의 실제 처리 완료를 보장하지 않으므로 환경에 맞게 검증해야 합니다. 팀 실행체가 음성을 메모리에 읽으므로 처음부터 장시간 파일을 넣지 않습니다.
 - 상태 `queued / running / completed / cancelled`와 완료 결과 `success / partial_success / failure`를 구분합니다. 대기 취소는 `outcome=null`이며 결과 API는 409 `JOB_CANCELLED`를 반환합니다.
-- Mock TXT는 `.mock.txt`, 로컬 TXT는 `.local.txt`입니다. CLOVA에서 채택한 구간은 최종문과 TXT에 반영합니다. NLL은 Whisper 원문 기준입니다. 실제 비용이 없으면 미설정으로 표시합니다.
+- TXT 저장 파일명은 원본 녹음 파일명을 안전하게 정리한 `<녹음명>.txt`(비ASCII 파일명은 RFC 5987 `filename*=UTF-8''...` 헤더 포함, 원본명이 없으면 `<작업 ID>.txt`)입니다. Gemini 음성 검수·CLOVA 채택 결과는 최종문과 TXT에 반영되며, 작업 상세에서 **단어·띄어쓰기 Diff 강조**와 opt-in **`순수 망설임 숨기기`**(기본 OFF, 원본·Diff 보존)를 제공합니다. NLL은 Whisper 원문 기준이며, 일부 요청의 토큰이 미확인이면 UI에서 확인된 부분 금액을 `<금액> + α`로 표시합니다(API 원필드 `null` 유지).
 - `var/`에는 원본·SQLite·결과·개인 실행 설정·로그를 저장합니다. API와 워커는 동일한 폴더를 사용하고 재실행해도 기존 결과를 조회합니다. 원클릭 실행은 실행 위치와 관계없이 이 폴더 안의 `var/`를 사용합니다.
 
 | 경로 | 내용 |
@@ -242,7 +236,7 @@ CLOVA 작업의 처리 기록에는 이번 실행에서 WAV 생성, 제공사 �
 
 실패한 단계의 측정값도 보존합니다. 강제 종료로 측정을 마치지 못한 단계는 `interrupted`와 `elapsed_ms=null`로 남깁니다. 완료 직후 기록을 끝내지 못한 경우는 기록 미완료로 표시합니다. 계측 이력이 없는 완료 작업은 `timings=null`입니다.
 
-단계 시간은 **v4(`jobs.timings_json`)**부터 보존하며 현재 v9에도 유지합니다. 오류 시 전환을 롤백하며 기존 DB·전사 결과를 삭제하지 않습니다. 시간은 작업 메타데이터에 저장하고 기존 전사 JSON/TXT 파일을 계측값 때문에 다시 쓰지 않습니다. 취소 작업은 등록 후 취소까지의 총 경과만 계산하며 실행하지 않은 워커 시간은 만들지 않습니다.
+단계 시간은 **v4(`jobs.timings_json`)**부터 보존하며 현재 **v10**에도 유지합니다. 오류 시 전환을 롤백하며 기존 DB·전사 결과를 삭제하지 않습니다. 시간은 작업 메타데이터에 저장하고 기존 전사 JSON/TXT 파일을 계측값 때문에 다시 쓰지 않습니다. 취소 작업은 등록 후 취소까지의 총 경과만 계산하며 실행하지 않은 워커 시간은 만들지 않습니다.
 
 ### 접수 제한과 대기 취소
 
@@ -295,7 +289,7 @@ API와 워커를 실행하기 전에 두 프로세스에 같은 환경 변수를
 
 ### LLM 실패와 단계 결과 보존
 
-v5는 경고·저장 지점, v6는 작업 계보·내부 재개 계획·재개 요청 키·입력 원본 참조, v7은 접수/공간 예약·큐 카운터·취소 상태 제약, v8은 생성 주체/경로별 공통 요청 키·입력 지문·원래 접수 응답·재전송 수신 예약을 보존합니다. 현재 **v9**는 연결 버전·암호화 비밀값·시험 원장·관리 세션을 추가합니다. 기존 v1~v8에서 전환하며 오류 시 롤백합니다. v6 전환은 기존 대기 순서·파일/계보 외래 키·재개 계획·추가 컬럼/인덱스/뷰/트리거를 보존하고 v7→v8은 기존 내부 재개 키를 공통 저장소로 연결합니다. 예전 완료 결과 파일은 다시 쓰지 않으며 당시 저장하지 않은 중간 결과는 생성하지 않습니다.
+v5는 경고·저장 지점, v6는 작업 계보·내부 재개 계획·재개 요청 키·입력 원본 참조, v7은 접수/공간 예약·큐 카운터·취소 상태 제약, v8은 생성 주체/경로별 공통 요청 키·입력 지문·원래 접수 응답·재전송 수신 예약, v9는 연결 버전·암호화 비밀값·시험 원장·관리 세션을 보존합니다. 현재 **v10**은 전사 보관함 폴더·순서 테이블을 추가합니다. 기존 v1~v9에서 전환하며 오류 시 롤백합니다. v6 전환은 기존 대기 순서·파일/계보 외래 키·재개 계획·추가 컬럼/인덱스/뷰/트리거를 보존하고 v7→v8은 기존 내부 재개 키를 공통 저장소로 연결합니다. 예전 완료 결과 파일은 다시 쓰지 않으며 당시 저장하지 않은 중간 결과는 생성하지 않습니다.
 
 로컬 전사문은 LLM 호출 전에 저장합니다. LLM이 일부 배치에서 실패하면 검증된 성공 배치를 보존하고 모든 구간의 로컬 텍스트를 그대로 제공합니다. `outcome=partial_success`, `error=null`, `warnings[].stage=llm_risk`이며 원인·제공사/profile 지문을 확인할 수 있습니다. 부분 판별을 전 구간 성공으로 표시하거나 외부 STT를 호출하지 않습니다. 웹은 LLM 실패와 재전사 구간 실패를 구분해 안내하고 TXT 저장을 제공합니다.
 
@@ -360,23 +354,8 @@ uv sync --locked
 - `STT_TEST_TEAM_V1`: 팀 `b_worker.py` 경로. 실제 추론을 대역으로 교체해 계약만 시험.
 - `STT_TEST_WINDOWS_BOOTSTRAP=1`: 검증된 도구 ZIP·Python·의존성 캐시가 있을 때 새 폴더에서 offline 설치·배치 실행을 시험. `STT_SETUP_DOWNLOADS_DIR`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`를 준비.
 
-2026-11-15 Windows·Python 3.13.13·SQLite 3.53.1에서 팀 브랜치의 **244개 시험을 통과**했습니다. 검증된 캐시를 사용한 한글·공백·`&` 경로의 새 폴더 offline 설치·Mock 전사·TXT·중복 실행·종료를 포함합니다. 실행 창 강제 종료, 소속 추론 자식 종료, 중단 작업 복구, 다른 포트·워커 보호와 LLM 선택·준비 상태·작업별 모드 표시·180분 접수 경계·기존 30분 설정 갱신·판별 계약·원문 보존·재조회와 Vertex ADC/HTTP 대역·요청 전후 사용기록·실패 및 중단 시 기록 보존도 확인했습니다. 단계 시간 측정·브라우저 표시·시간 JSON 저장·재시작 후 보존·기존 DB v4 전환과 오류 시 롤백도 검증했습니다. **실제 모델 품질·속도·VRAM·장시간 부하·LAN은 미검증**입니다.
-
-2026-11-17 작업 사본의 v0.2 첫 구현 단위는 Ruff와 **249개 시험을 통과**했습니다. DB v4→v5 전환·오류 시 롤백·기존 TXT 유지, LLM 일부 배치 실패 시 로컬 부분 성공·성공 배치 저장·Vertex 사용량 유지, 저장 실패 시 요청 중지, 워커 중단 후 저장 지점 보존·자동 재호출 없음, 정규화 파일 보존·입력/산출물 해시 검사와 웹 TXT 저장·새로고침·390px 표시를 포함합니다. 이 실행에서 Swagger CDN 시험 1개·팀 bridge 명시적 접근 시험 1개·캐시 기반 새 설치 시험 2개는 opt-in 조건을 설정하지 않아 **4개를 건너뛰었습니다**. 실제 모델·유료 외부 API 호출과 수동 재개 기능을 검증한 것은 아닙니다.
-
-같은 날 내부 재개 단위는 Ruff와 **270개 시험을 통과**, 같은 opt-in 조건의 **4개는 건너뛰었습니다**. 단계별 재개·원본/설정 유지·성공 배치 미호출·재개 재실패 후 이어하기·동시 키/계보 중복 방지·계획 변경/확인 누락/파일 손상 차단·Vertex 계보 한도/응답 불명 기록·저장만 재시도할 때 사용량 중복 합산 없음·DB v5→v6 전환/롤백/외래 키·재사용 표시와 이전 작업 링크를 확인했습니다. STT 재개 후 LLM 배치 수가 한도를 넘는 경우도 외부 요청 없이 로컬 부분 성공으로 제공했습니다. 실제 모델·유료 API·공개 재개 경로의 검증 결과는 아닙니다.
-
-접수 제어 단위는 전체 회귀 **301개 통과·4개 opt-in 건너뜀**을 확인했습니다. 동시 접수 경합·실제 수신량에 따른 예약 확대·무수신 시간 초과·프로세스 종료 후 예약 회수·커밋된 입력/알 수 없는 파일 보존·취소/워커 경합·시계 역행 시 FIFO·v6→v7 전환/롤백/외래 키·웹 한도/선택 파일 유지/취소·390px 화면을 검증했습니다. 이후 예약 공간 증가 검사를 보완하고 기존 한도 초과 작업 처리·다른 작업의 디스크 예약 보호·내부 재개 공용 한도/같은 키 재전송/FIFO 시험 3개를 추가해 영향 경로 **109개 통과·1개 opt-in 건너뜀**을 확인했습니다. 후속 시험에는 전체 회귀와 겹치는 시험이 포함됩니다. 실제 GPU·유료 API·장시간 부하를 실행한 결과는 아닙니다.
-
-2026-11-18 요청 중복 제어 단위는 Ruff와 전체 회귀 **340개 통과·4개 opt-in 건너뜀**을 확인했습니다. 같은 키/다른 키 동시 제출·원래 201/202 응답 보존·전역 설정 변경/재시작 후 재전송·대기열 포화 시 재전송·원본/옵션 충돌·이름/형식/유효 설정/주체별 중복 판정·명시적 새 전사·요청 키/작업의 원자적 커밋/중단 회수·실제 커밋 뒤 응답 실패 복구·v7→v8 재개 키 전환/롤백·웹 응답 유실/새로고침 후 같은 키 복구를 검증했습니다. 마지막 안내 표시 정리 후 브라우저 묶음도 **17개 통과·1개 opt-in 건너뜀**을 확인했습니다. 실제 모델·유료 API 호출은 수행하지 않았습니다.
-
-같은 날 제출·재개 화면 단위는 전체 회귀 **359개 통과·4개 opt-in 건너뜀**을 확인했습니다. 다중 제출 순서·다른 요청 끼어들기·파일별 설정 고정·오류/중복 격리·한도/사용자 정지·메타데이터 복구·응답 유실 시 같은 키 재전송·공개 재개 계획/불가 사유·원본 유지·Vertex 추가 범위/체크 동의·실패 배치만 실행·넓은 화면/390px를 검증했습니다. 명세의 재전송 헤더/신규 재개 계보 응답 보완 후 영향 묶음 **73개**, 공개 동시 재개·원래 응답/헤더 최종 묶음 **14개**도 통과했습니다. 후속 묶음은 전체 회귀와 겹칩니다. 실제 GPU·유료 Vertex/CLOVA·LAN 시연 결과는 아닙니다.
-
-같은 날 웹 연결 설정 단위는 Ruff와 전체 회귀 **391개 통과·4개 opt-in 건너뜀**을 확인했습니다. DPAPI 암호화·가짜 키 평문 비저장·관리 세션/CSRF/Origin·본문 제한·오류 응답 비밀 비노출·legacy ADC profile 호환·별도 워커의 교체 전/후 인증 고정·사용 중지/폐기·키 교체/중지 후 원래 인증으로 재개·연결 중지와 모드 저장의 경합·전송 금지 버전 적용·시험 동의/응답 불명/같은 키 보호·CLOVA 합성 요청·v8→v9 전환/롤백·넓은 화면/390px를 검증했습니다. 실제 계정·유료 요청·CLOVA 일반 구간 재전사·GPU·LAN을 검증한 결과는 아닙니다.
-
-연결 도우미 추가 후 Ruff와 연결 화면 **8개 시험**이 통과했습니다. 전체 회귀 첫 실행은 **394개 통과·3개 실패·4개 opt-in 건너뜀**이며, 기존 업로드 시험 3개가 테스트 클라이언트의 1초 읽기 제한에서 `ReadTimeout`으로 실패했습니다. 제품 코드·시험 제한을 변경하지 않고 해당 3개와 최종 연결 화면 8개를 다시 실행해 **11개 모두 통과**했습니다. 이 재시험은 전체 회귀와 겹치며 첫 실행을 전부 통과한 것으로 보고하지 않습니다. 서비스/인증 선택·공식 준비 안내·미등록/미저장 입력 진행 차단·ADC 미준비 검사 실패·필수 로컬 검사/선택적 시험·시험 실패 표시/같은 요청 보호·전역 모드 자동 변경 없음·CLOVA 일반 재전사 비활성·닫기/비밀 삭제/포커스/390px를 확인했습니다. 실행 근거는 로컬 `var/verification/2026-11-18/connection-guide/pytest-focused.xml`, `pytest-full.xml`, `pytest-final.xml`과 `screenshots/`에 있습니다. 실제 계정·유료 API 호출은 수행하지 않았습니다.
-
-연결 도우미의 스크롤 수정 후 Ruff와 연결 화면 묶음 **11개 시험**이 통과했습니다. 1280×720·390×844·844×390에서 모달/닫기/이동 버튼이 화면 안에 유지되는지, 본문만 스크롤되는지, 배경 스크롤 잠금·닫기 후 복원·단계 이동 시 본문 초기화를 확인했습니다. 수정 전 720px 창에서 하단 버튼이 화면 아래로 밀리는 증상을 재현했습니다. 실행 근거는 로컬 `var/verification/2026-11-18/connection-guide-scroll/pytest.xml`과 `screenshots/`이며 실제 외부 API를 호출하지 않았습니다.
+- **자동 회귀 검증**: Ruff 정적 검사 0건, 비브라우저 API·워커·DB 마이그레이션(v1→v10)·DPAPI·체크포인트 재개·Long90/CLOVA/Ollama 어댑터·Windows 런처(`v2` 포함) 단위·통합 시험 및 Playwright Chromium 브라우저 E2E(업로드·동의·Diff·망설임 토글·보관함·비용 비교·연결 도우미·반응형 390px) 전체 통과를 확인했습니다. (최신 실행 수치는 루트 [README.md](../README.md) 참조.)
+- **실제 GPU·외부 API 실측 검증**: AI-Hub 3개 도메인 76편(40.17h) 크로스도메인 실측과 실제 웹 브라우저 E2E(중단→재개 포함) 결과는 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md)에 정리했습니다.
 
 개별 실행·문제 분석이 필요하면 같은 데이터·미디어·profile 환경 변수를 설정한 두 터미널에서 `.venv/Scripts/stt-api.exe`와 `stt-worker.exe`를 실행할 수 있습니다. 원클릭 실행과 수동 실행을 섞지 않습니다. 상세 환경 변수와 결과 계약은 [로컬 어댑터 문서](../docs/web-local-stt-adapter.md)에 있습니다.
 

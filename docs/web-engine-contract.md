@@ -1,12 +1,15 @@
 # 웹 서비스·엔진 추가 계약 v0.2
 
+> [!NOTE]
+> 초기 v0.2 설계·마일스톤 기록(2026-11-12~11-17)입니다. 최종 통합 동작(`speech2text-v2` 28s+FB2, Vertex Gemini Long90 90초 음성 검수, `/library`, Diff UI)은 루트 [README.md](../README.md)와 [웹 서비스 README](../web-service/README.md)를 우선합니다.
+
 작성일: 2026-11-12. 수정일: 2026-11-17. 상태: 서비스 측 구현 기준. 기존 Desktop 계약에 추가할 경계를 정의하며 팀원과 합의·구현·검증이 완료됐다는 뜻이 아니다. v0.2의 단계 저장·LLM 실패 시 로컬 결과 제공·수동 재개 중 실제 구현 범위는 아래 진행 기록을 따른다. 기존 subprocess v1에 미지원 필드를 추가하는 지시가 아니다.
 
 첫 구현 단위 진행: 로컬 기준선·정규화 파일·검증된 LLM 배치·최종 후보를 불변 파일과 DB v5에 저장하고 LLM 실패의 로컬 부분 성공을 추가했다. 작업 계보·성공 단계 재사용·재개 API는 아직 구현하지 않았다. 아래 재개 계약은 후속 구현 기준이다.
 
 후속 단위 진행: DB v6와 내부 재개로 계보·원본 입력 참조·고정한 재개 계획 검증·정규화/기준선/LLM 배치/최종 후보 재사용을 추가했다. 재개 LLM 요청은 원래 기준선 ID를 유지하고 새 실제 호출에만 새 요청 ID·사용량을 기록한다. `RiskRun.reused_batch_count`, 결과의 `baseline_transcript_id`, 시간 기록의 `reused_units`로 원본 출처를 구분한다. HTTP 재개 API·실제 클라우드 STT/복합 매핑 재개는 미연결이다.
 
-전체 HTTP·상태·예산 기준은 [웹 서비스 구현 명세](web-service-spec.md)를 따른다. 기존 subprocess 형식은 [Desktop v1 계약 기록](subprocess-protocol.md)과 기존 JSON 예제를 재사용한다. 구간 묶기·결과 배정·병합 알고리즘 및 담당 확인은 보류다.
+전체 HTTP·상태·예산 기준은 [웹 서비스 구현 명세](web-service-spec.md)를 따른다. 기존 subprocess 형식은 초기 Desktop v1 계약 기록(`integration/midterm` 브랜치의 `docs/subprocess-protocol.md`)과 기존 JSON 예제를 재사용한다. 구간 묶기·결과 배정·병합 알고리즘 및 담당 확인은 보류다.
 
 ## 1. HTTP와 엔진 호출의 구분
 

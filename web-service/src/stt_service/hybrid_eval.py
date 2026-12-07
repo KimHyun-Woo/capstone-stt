@@ -1,4 +1,4 @@
-"""Find good λ / budget / Gemini prompt values on 서우's results + AI Hub answer labels.
+"""Find good λ / budget / Gemini prompt values on speech2text-v2 results + AI Hub answer labels.
 
 Expensive calls happen once and are cached in --work:
   1. Gemini, once per prompt variant per file  -> work/<id>/llm_<variant>.json (spans + tokens)
@@ -6,7 +6,7 @@ Expensive calls happen once and are cached in --work:
 Then every (variant, λ, budget) combination is computed offline for free.
 
     .venv\\Scripts\\python -m stt_service.hybrid_eval ^
-        --zip "...\\stt처리샘플500.zip" --audio-dir C:\\aihub\\71314\\Validation\\01.원천데이터 ^
+        --zip "...\\sample.zip" --audio-dir "D:\\path\\to\\aihub\\71314\\Validation\\01.원천데이터" ^
         --count 10 --clova var\\clova.json --gemini var\\vertex.json ^
         --prompts hybrid-prompts.example.json --work var\\eval
 

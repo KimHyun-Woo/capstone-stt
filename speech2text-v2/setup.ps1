@@ -80,7 +80,7 @@ $cachePath = Join-Path $moduleRoot ".cache"
 New-Item -ItemType Directory -Force -Path $cachePath | Out-Null
 $configPath = Join-Path $cachePath "runtime-config.json"
 $configTemporary = Join-Path $cachePath ("runtime-config-" + [guid]::NewGuid().ToString("N") + ".tmp")
-$config = @{asset_root = $AssetRoot; ffmpeg_dir = $FFmpegDir; engine_version = "0.2.0rc1"} | ConvertTo-Json
+$config = @{asset_root = $AssetRoot; ffmpeg_dir = $FFmpegDir; engine_version = "0.2.0rc2"} | ConvertTo-Json
 [IO.File]::WriteAllText($configTemporary, $config, (New-Object Text.UTF8Encoding($false)))
 try {
     if (Test-Path -LiteralPath $configPath) {

@@ -1,5 +1,8 @@
 # 청크 구성 블록 계약
 
+> [!NOTE]
+> 아래 본문은 초기 v1 계약 초안(`15초`·`skip_non_speech`) 기록입니다. 현재 `main` 코드([runtime.py](../transcription_pipeline/runtime.py), [chunking.py](../transcription_pipeline/chunking.py), [runner.py](../transcription_pipeline/runner.py))의 기본 정책은 **`continuous_speech` · 최대 28초 청크 · 2-pass 저밀도 폴백(`fallback_low_density=True`)**이며, `skip_non_speech`와 `preserve_all`은 내부 선택 정책으로 유지됩니다.
+
 상태: v1 초안. 확정된 표준 오디오·VAD·최종 출력 계약에 맞춘 내부 블록 규약 제안이다. 전체 보존과 VAD 비음성 제외, 여러 원본 범위 이어 붙이기를 [1차 프로토타입](../README.md)에 구현했다. 프로토타입 기본값은 전체 보존·최대 15초·여유 200 ms·overlap 0이다.
 
 ## 1. 책임

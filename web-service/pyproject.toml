@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "capstone-stt-web-service"
 version = "0.1.0"
-description = "Transcription web UI, job API, and separate Mock/local-v1 worker for Capstone STT"
+description = "Local-first hybrid STT web service (speech2text-v2, Vertex Gemini Long90, CLOVA, Ollama) for Capstone STT"
 requires-python = ">=3.13.13,<3.14"
 dependencies = [
   "fastapi>=0.162.5,<1",
@@ -39,7 +39,7 @@ stt-worker = "stt_service.worker:run"
 packages = ["src/stt_service"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["src", "tests", "windows", "setup.bat", "run.bat", "stop.bat", "pyproject.toml", "uv.lock", "README.md", ".python-version", "local-engine.example.json", "resident-engine.example.json", "local-engine-v2.example.json", "llm.example.json", "vertex.example.json"]
+only-include = ["src", "tests", "windows", "setup.bat", "run.bat", "stop.bat", "pyproject.toml", "uv.lock", "README.md", "LLM.md", "VERTEX.md", ".python-version", "local-engine.example.json", "resident-engine.example.json", "local-engine-v2.example.json", "llm.example.json", "vertex.example.json", "hybrid-prompts.example.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

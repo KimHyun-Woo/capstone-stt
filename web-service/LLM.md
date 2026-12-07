@@ -1,8 +1,11 @@
-# LLM 선택과 위험 위치 판별
+# LLM 선택과 위험 위치 판별 (텍스트 판별 경로)
 
-웹 설정에서 LLM을 **사용 안 함 / 등록된 로컬 Ollama / Vertex Gemini** 중 선택할 수 있습니다. 외부 LLM은 같은 `RiskAssessor` 계약의 Vertex Gemini 어댑터를 사용합니다. 실제 모델·프로젝트·지역은 PC별로 지정하며 가격·크레딧 적용을 가정하지 않습니다. 인증과 설정은 [Vertex 연결 안내](VERTEX.md)를 따릅니다.
+> [!NOTE]
+> 이 문서는 **텍스트 전용 의심 위치·위험도 판별(`RiskAssessor`: Ollama / Vertex 텍스트)** 경로를 설명합니다. 최종 주력 하이브리드 검수 방식인 **Vertex Gemini 90초 음성 검수(`Long90`)**는 원음 클립과 Whisper 초안을 함께 검수하며, 설정 및 검증 결과는 [웹 서비스 README](README.md)와 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md)를 참고합니다.
 
-LLM은 전사 원문을 교정하거나 음성 구간을 선택하지 않습니다. 구간별 **의심 문자 위치·위험도·이유**만 반환합니다. NLL과 위험도를 결합하는 정책, CLOVA 호출·음성 묶기·시간 매핑·병합은 별도 후속 범위입니다.
+웹 설정에서 텍스트 판별용 LLM을 **사용 안 함 / 등록된 로컬 Ollama / Vertex Gemini** 중 선택할 수 있습니다. 외부 LLM은 같은 `RiskAssessor` 계약의 Vertex Gemini 어댑터를 사용합니다. 실제 모델·프로젝트·지역은 PC별로 지정하며 가격·크레딧 적용을 가정하지 않습니다. 인증과 설정은 [Vertex 연결 안내](VERTEX.md)를 따릅니다.
+
+텍스트 판별 경로의 LLM은 전사 원문을 교정하지 않고 구간별 **의심 문자 위치·위험도·이유**만 반환합니다. (초기 실험 결과 소형 로컬 LLM 선별은 `0W/9L`로 주력 경로에서 제외하고, 현재 최종 서비스는 `speech2text-v2` + Vertex Long90 음성 검수를 기본 하이브리드 경로로 사용합니다.)
 
 ## 로컬 Ollama 설정
 

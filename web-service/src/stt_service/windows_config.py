@@ -3,10 +3,13 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -44,8 +47,6 @@ class LauncherConfig(BaseModel):
 
 
 def service_root(path: Path) -> Path:
-    import tomllib
-
     root = path.resolve()
     if str(root).startswith("\\\\"):
         raise LauncherError("로컬 디스크에 clone한 폴더에서 실행해 주세요.")
@@ -287,6 +288,121 @@ def _path_input(value: str | None, label: str, default: Path | None, no_input: b
     return Path(os.path.expandvars(answer)).expanduser().resolve()
 
 
+def _engine_code_revision(repo: Path, engine: Path) -> str:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+        )
+        head = completed.stdout.strip().lower()
+        if completed.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", head):
+            return head
+    except (OSError, subprocess.SubprocessError):
+        pass
+    digest = hashlib.sha1()
+    package = engine / "transcription_pipeline"
+    for path in sorted(package.rglob("*.py")):
+        rel = path.relative_to(engine).as_posix()
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _engine_assets_revision(engine: Path) -> str:
+    manifest = engine / "assets-manifest.json"
+    if not manifest.is_file():
+        raise LauncherError("speech2text-v2/assets-manifest.json 파일이 없습니다.")
+    return hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+
+def _engine_package_version(engine: Path) -> str:
+    pyproject = engine / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            version = data.get("project", {}).get("version")
+            if isinstance(version, str) and version.strip():
+                return version.strip()
+        except (OSError, ValueError):
+            pass
+    return "0.2.0rc2"
+
+
+def _read_engine_runtime_defaults(engine: Path) -> dict[str, str]:
+    cache = engine / ".cache/runtime-config.json"
+    if not cache.is_file():
+        return {}
+    try:
+        defaults = json.loads(cache.read_text(encoding="utf-8-sig"))
+        if not isinstance(defaults, dict) or any(
+            not isinstance(defaults.get(key, ""), str) for key in ("asset_root", "ffmpeg_dir")
+        ):
+            raise ValueError("Invalid engine settings")
+        return defaults
+    except (OSError, ValueError):
+        return {}
+
+
+def _v2_profile(
+    root, saved, *, repo_root, inference_python, asset_root, ffmpeg_dir, no_input
+) -> V2EngineConfig:
+    repo = _path_input(
+        repo_root,
+        "speech2text-v2가 포함된 저장소 폴더",
+        saved.working_directory.parent if saved else root.parent,
+        no_input,
+    )
+    engine = repo / "speech2text-v2"
+    if not (engine / "transcription_pipeline/worker.py").is_file():
+        raise LauncherError("저장소에 speech2text-v2 실행 코드가 없습니다.")
+    if saved and saved.working_directory != engine:
+        saved = None
+    defaults = _read_engine_runtime_defaults(engine)
+    environment = saved.environment if saved else {}
+    python = _path_input(
+        inference_python,
+        "speech2text-v2 추론 Python 실행 파일",
+        Path(saved.command[0]) if saved else engine / ".venv/Scripts/python.exe",
+        no_input,
+    )
+    if not python.is_file() or python.resolve() == Path(sys.executable).resolve():
+        raise LauncherError("speech2text-v2/setup.ps1로 준비한 별도의 추론 Python을 지정해 주세요.")
+    assets = _path_input(
+        asset_root,
+        "VAD와 Whisper 폴더를 포함한 모델 자산 루트",
+        Path(environment.get("STTP_ASSET_ROOT") or defaults.get("asset_root") or engine / "models"),
+        no_input,
+    )
+    tools = _path_input(
+        ffmpeg_dir,
+        "엔진 FFmpeg·ffprobe 실행 파일 폴더",
+        Path(
+            environment.get("STTP_FFMPEG_DIR") or defaults.get("ffmpeg_dir") or root / "var/tools"
+        ),
+        no_input,
+    )
+    validate_resident_paths(assets, tools)
+    values = saved.model_dump() if saved else {"max_duration_ms": DEFAULT_MAX_DURATION_MS}
+    values.update(
+        provider="v2",
+        command=(str(python), "-X", "utf8", "-m", "transcription_pipeline"),
+        working_directory=engine,
+        environment=environment | {"STTP_ASSET_ROOT": str(assets), "STTP_FFMPEG_DIR": str(tools)},
+        language="ko",
+        package_version=_engine_package_version(engine),
+        model_version=values.get("model_version") or "whisper-large-v3-turbo",
+        code_revision=_engine_code_revision(repo, engine),
+        assets_revision=_engine_assets_revision(engine),
+    )
+    return V2EngineConfig.model_validate(values)
+
+
 def _resident_profile(
     root, saved, *, repo_root, inference_python, asset_root, ffmpeg_dir, no_input
 ):
@@ -301,17 +417,7 @@ def _resident_profile(
         raise LauncherError("팀 저장소에 speech2text-v2 실행 코드가 없습니다.")
     if saved and saved.working_directory != engine:
         saved = None
-    cache = engine / ".cache/runtime-config.json"
-    defaults = {}
-    if cache.is_file():
-        try:
-            defaults = json.loads(cache.read_text(encoding="utf-8-sig"))
-            if not isinstance(defaults, dict) or any(
-                not isinstance(defaults.get(key, ""), str) for key in ("asset_root", "ffmpeg_dir")
-            ):
-                raise ValueError("Invalid engine settings")
-        except (OSError, ValueError):
-            defaults = {}
+    defaults = _read_engine_runtime_defaults(engine)
     environment = saved.environment if saved else {}
     python = _path_input(
         inference_python,
@@ -399,21 +505,73 @@ def configure(
             except LauncherError:
                 pass
             if mode == "ask":
-                mode = previous.mode if previous else "mock"
+                default_mode = "mock"
+                if previous:
+                    if previous.mode == "local":
+                        default_mode = "local"
+                        if previous.engine_profile and previous.engine_profile.is_file():
+                            try:
+                                prev_profile = load_engine_config(
+                                    previous.engine_profile.read_bytes()
+                                )
+                                if isinstance(prev_profile, V2EngineConfig):
+                                    default_mode = "v2"
+                            except (OSError, ValueError):
+                                pass
+                    else:
+                        default_mode = previous.mode
+                mode = default_mode
                 if not no_input:
-                    modes = {"1": "mock", "2": "local", "3": "resident"}
+                    modes = {"1": "mock", "2": "v2", "3": "resident", "4": "local"}
                     default = next(number for number, value in modes.items() if value == mode)
                     answer = (
-                        input(f"실행 모드 (1 Mock / 2 기존 v1 / 3 상주 GPU) [{default}]: ").strip()
+                        input(
+                            f"실행 모드 (1 Mock / 2 v2 GPU [권장] / 3 이전 상주 GPU / 4 기존 v1) [{default}]: "
+                        ).strip()
                         or default
                     )
                     if answer not in modes:
-                        raise LauncherError("1, 2, 3 중 하나를 선택해 주세요.")
+                        raise LauncherError("1, 2, 3, 4 중 하나를 선택해 주세요.")
                     mode = modes[answer]
+            launcher_mode = "local" if mode == "v2" else mode
             profile = None
             gpu = None
             profile_path = root / "var/local-engine.json"
-            if mode == "local":
+            if mode == "v2":
+                if model_path:
+                    raise LauncherError("v2 엔진 모델 위치는 -AssetRoot로 지정해 주세요.")
+                if engine_profile:
+                    source = Path(engine_profile).resolve()
+                    if not source.is_file():
+                        raise LauncherError("지정한 로컬 실행체 설정 파일이 없습니다.")
+                    try:
+                        candidate = load_engine_config(source.read_bytes())
+                    except ValueError:
+                        raise LauncherError(
+                            "지정한 로컬 실행체 설정이 올바르지 않습니다."
+                        ) from None
+                    if not isinstance(candidate, V2EngineConfig):
+                        raise LauncherError("v2 모드에는 provider='v2' 프로필을 지정해 주세요.")
+                    profile = validate_profile(candidate)
+                else:
+                    saved = None
+                    if profile_path.is_file():
+                        try:
+                            loaded = load_engine_config(profile_path.read_bytes())
+                            if isinstance(loaded, V2EngineConfig):
+                                saved = loaded
+                        except (OSError, ValueError):
+                            pass
+                    profile = _v2_profile(
+                        root,
+                        saved,
+                        repo_root=repo_root,
+                        inference_python=inference_python,
+                        asset_root=asset_root,
+                        ffmpeg_dir=ffmpeg_dir,
+                        no_input=no_input,
+                    )
+            elif mode == "local":
                 source = Path(engine_profile).resolve() if engine_profile else profile_path
                 if source.is_file():
                     try:
@@ -528,7 +686,7 @@ def configure(
                 print("GPU 환경·패키지 확인 중… 모델 가중치는 로드하지 않습니다.", flush=True)
                 gpu = validate_gpu_probe(probe(profile))
             config = LauncherConfig(
-                mode=mode,
+                mode=launcher_mode,
                 port=port or (previous.port if previous else 8000),
                 web_python=Path(sys.executable).resolve(),
                 lock_sha256=dependency_hash(root),
@@ -538,21 +696,23 @@ def configure(
                 configured_at=datetime.now(timezone.utc).isoformat(),
             )
             check_runtime(root, config)
-            guard_pending_jobs(root, mode, profile)
+            guard_pending_jobs(root, launcher_mode, profile)
             if profile:
                 atomic_json(profile_path, profile.model_dump(mode="json"))
             atomic_json(root / "var/launcher.json", config.model_dump(mode="json"))
             atomic_json(
                 root / "var/setup-result.json",
                 {
-                    "mode": mode,
+                    "mode": launcher_mode,
+                    "provider": profile.provider if profile else "mock",
                     "web_python": sys.version.split()[0],
                     "sqlite": sqlite3.sqlite_version,
                     "gpu_probe": gpu,
                     "actual_model_inference": False,
                 },
             )
-            print(f"설정 완료: {mode.upper()} / http://127.0.0.1:{config.port}", flush=True)
+            label = "LOCAL (V2)" if isinstance(profile, V2EngineConfig) else launcher_mode.upper()
+            print(f"설정 완료: {label} / http://127.0.0.1:{config.port}", flush=True)
             return config
     except (portalocker.exceptions.LockException, PermissionError) as exc:
         raise LauncherError(

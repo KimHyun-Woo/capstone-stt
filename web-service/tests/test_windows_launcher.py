@@ -527,3 +527,121 @@ def test_launcher_stop_closes_nested_engine_and_recovers_interrupted_job(tmp_pat
         assert stage["status"] == "interrupted" and stage["elapsed_ms"] is None
         assert timing["worker_elapsed_ms"] is None
         assert marker.stat().st_mtime_ns == marker_time
+
+
+def _make_fake_v2_repo(tmp_path: Path, tools_dir: Path) -> tuple[Path, Path, Path]:
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("ffmpeg.exe", "ffprobe.exe"):
+        (tools_dir / name).write_bytes(b"placeholder")
+    repo = tmp_path / "팀 저장소"
+    engine = repo / "speech2text-v2"
+    module = engine / "transcription_pipeline"
+    module.mkdir(parents=True)
+    (module / "worker.py").write_text("# v2 worker\n", encoding="utf-8")
+    (engine / "pyproject.toml").write_text(
+        '[project]\nname = "sttp-transcription"\nversion = "0.2.0rc2"\n',
+        encoding="utf-8",
+    )
+    manifest = engine / "assets-manifest.json"
+    manifest.write_text('{"schema": 1, "assets": []}\n', encoding="utf-8")
+    assets = tmp_path / "v2 모델"
+    vad = assets / "pyannote-segmentation-3.0"
+    whisper = assets / "whisper-large-v3-turbo"
+    vad.mkdir(parents=True)
+    whisper.mkdir()
+    (vad / "model.pt").write_bytes(b"vad")
+    (whisper / "config.json").write_text('{"model_type":"whisper"}', encoding="utf-8")
+    for name in (
+        "preprocessor_config.json",
+        "generation_config.json",
+        "tokenizer.json",
+        "model.safetensors",
+    ):
+        (whisper / name).write_bytes(b"placeholder")
+    atomic_json(
+        engine / ".cache/runtime-config.json",
+        {"asset_root": str(assets), "ffmpeg_dir": str(tools_dir)},
+    )
+    return repo, assets, manifest
+
+
+def test_v2_setup_builds_profile_from_engine_runtime_config(tmp_path):
+    import hashlib
+
+    from stt_service.domain.local_engine import V2EngineConfig
+
+    root = make_root(tmp_path)
+    tools = root / "var/tools"
+    repo, assets, manifest = _make_fake_v2_repo(tmp_path, tools)
+    config = configure(
+        root,
+        mode="v2",
+        port=8130,
+        repo_root=str(repo),
+        no_input=True,
+        inference_python=sys._base_executable,
+        probe=lambda _: FAKE_GPU,
+    )
+    assert config.mode == "local"
+    assert config.engine_profile == root / "var/local-engine.json"
+    profile = load_profile(config)
+    assert isinstance(profile, V2EngineConfig)
+    assert profile.provider == "v2"
+    assert profile.package_version == "0.2.0rc2"
+    assert profile.working_directory == (repo / "speech2text-v2").resolve()
+    assert profile.environment == {
+        "STTP_ASSET_ROOT": str(assets.resolve()),
+        "STTP_FFMPEG_DIR": str(tools.resolve()),
+    }
+    assert profile.assets_revision == hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert len(profile.code_revision) == 40
+    setup_result = json.loads((root / "var/setup-result.json").read_text(encoding="utf-8"))
+    assert setup_result["mode"] == "local"
+    assert setup_result["provider"] == "v2"
+
+
+def test_v2_interactive_prompt_and_validation_errors(tmp_path, monkeypatch):
+    from stt_service.domain.local_engine import V2EngineConfig
+
+    root = make_root(tmp_path)
+    tools = root / "var/tools"
+    repo, _, manifest = _make_fake_v2_repo(tmp_path, tools)
+    answers = iter(["2", str(repo), sys._base_executable, "", ""])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    config = configure(root, mode="ask", port=8131, probe=lambda _: FAKE_GPU)
+    assert isinstance(load_profile(config), V2EngineConfig)
+
+    # Re-running interactive ask should default to option 2 (v2) when pressing Enter.
+    seen_prompts = []
+
+    def accept_defaults(prompt=""):
+        seen_prompts.append(prompt)
+        return ""
+
+    monkeypatch.setattr("builtins.input", accept_defaults)
+    reconfigured = configure(root, mode="ask", port=8132, probe=lambda _: FAKE_GPU)
+    assert "[2]" in seen_prompts[0]
+    assert reconfigured.port == 8132
+    assert isinstance(load_profile(reconfigured), V2EngineConfig)
+
+    # Passing -ModelPath to v2 mode should guide the user to -AssetRoot.
+    with pytest.raises(LauncherError, match="-AssetRoot"):
+        configure(
+            root,
+            mode="v2",
+            model_path=str(tmp_path),
+            no_input=True,
+            probe=lambda _: FAKE_GPU,
+        )
+
+    # Missing assets-manifest.json should fail clearly.
+    manifest.unlink()
+    with pytest.raises(LauncherError, match="assets-manifest.json"):
+        configure(
+            root,
+            mode="v2",
+            repo_root=str(repo),
+            no_input=True,
+            inference_python=sys._base_executable,
+            probe=lambda _: FAKE_GPU,
+        )

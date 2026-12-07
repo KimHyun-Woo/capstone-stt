@@ -299,7 +299,9 @@ def main() -> int:
     parser.add_argument("--root", required=True, type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
     setup = sub.add_parser("setup")
-    setup.add_argument("--mode", choices=("ask", "mock", "local", "resident"), default="ask")
+    setup.add_argument(
+        "--mode", choices=("ask", "mock", "v2", "local", "resident"), default="ask"
+    )
     setup.add_argument("--port", type=int, default=0)
     setup.add_argument("--no-input", action="store_true")
     setup.add_argument("--inference-python")

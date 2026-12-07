@@ -1,5 +1,8 @@
 # 웹 STT v2 호환 연결
 
+> [!NOTE]
+> 초기 v2 어댑터 도입 시점(2026-11-25)의 기술 기록입니다. 현재 `main`에서는 ① `speech2text-v2` 기본 정책이 **`28초 continuous_speech` + 2-pass 저밀도 폴백**으로 고도화되었고, ② `web-service\setup.bat -Mode v2`(대화형 `2 v2 GPU [권장]`)로 v2 프로필을 자동 구성할 수 있으며, ③ Vertex Gemini Long90 90초 음성 검수까지 통합 완료되었습니다. 최신 안내는 [웹 서비스 README](../web-service/README.md)와 [크로스도메인 검증 요약](evaluation-summary-76files.md)을 참고합니다.
+
 범위는 일반 웹의 로컬 전사 엔진을 `speech2text-v2`로 선택할 수 있게 하는 것이다. 기존 Mock/v1, 선택적 Ollama/Vertex 위험 위치 판별, 업로드 형식과 TXT 흐름을 유지한다. 통합 웹 브랜치에서는 v2 출력에 선택 구간 CLOVA 재전사·병합을 연결하며 웹 README의 설정 절차를 따른다. 전사 엔진의 요청·응답·출력 계약도 변경하지 않는다.
 
 ## 실행 흐름

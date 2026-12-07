@@ -1,10 +1,13 @@
 # P6 첫 단계: 로컬 STT v1 어댑터
 
+> [!NOTE]
+> 초기 v1 어댑터 구현 기록(2026-11-13)입니다. `speech2text/`와 `midterm_eval/`은 아카이브 브랜치(`integration/midterm`, `integration/web-hybrid-v2-20261126`)로 분리되었으며, 최종 `main`의 로컬 전사 엔진은 `speech2text-v2`(`-Mode v2`)입니다. 최신 안내는 루트 [README.md](../README.md)와 [웹 서비스 README](../web-service/README.md)를 참고합니다.
+
 2026-11-13. **로컬 전사 연결 코드와 대역 검증까지 구현했다. 실제 추론용 Python·모델 경로는 사용자 결정 보류이며, 실제 모델 전사·품질·지연·메모리는 검증하지 않았다.** 이 문서는 P6 전체나 하이브리드 STT의 완료 보고서가 아니다.
 
 ## 기준 코드와 연결 범위
 
-기존 Desktop은 [subprocess v1 계약](subprocess-protocol.md)을 사용한다. 팀 저장소의 `speech2text/main.py`는 WAV CLI·자체 JSON 출력이며, `midterm_eval/adapters/b_worker.py`가 이를 앱의 `transcribe`/`merge` envelope로 연결한다. 웹은 이 bridge의 **transcribe만** 호출한다. 서우 스냅샷의 `workspace/wav_to_json.py`는 평가용 출력이어서 웹 실행체로 직접 복사하지 않았다.
+기존 Desktop은 초기 subprocess v1 계약(`integration/midterm` 브랜치의 `docs/subprocess-protocol.md`)을 사용한다. 초기 브랜치의 `speech2text/main.py`는 WAV CLI·자체 JSON 출력이며, `midterm_eval/adapters/b_worker.py`가 이를 앱의 `transcribe`/`merge` envelope로 연결한다. 웹은 이 bridge의 **transcribe만** 호출한다. 초기 스냅샷의 `workspace/wav_to_json.py`는 평가용 출력이어서 웹 실행체로 직접 복사하지 않았다.
 
 | 경계 | 이번 구현 |
 | --- | --- |

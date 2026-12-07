@@ -5,19 +5,19 @@
     "transcription_pipeline/__init__.py": "14e056abc53d202fc40b80b9628b50f636f831231bd34fa39793c1d8d1ed8d23",
     "transcription_pipeline/__main__.py": "a5d2c7f4be87af6bcf50c4dbb2d8595ad6e840e8e56db624322bd5dcb8806418",
     "transcription_pipeline/audio.py": "7ffd2782a609f55af56e58eddf3c57c5e76df59e3ab31c140ba2f5c0b574fc7f",
-    "transcription_pipeline/chunking.py": "5cfc5ea22d762e4fae292accd90775e01fc7f2c838f384800c1daa9e0e52ee32",
+    "transcription_pipeline/chunking.py": "d080dc67e4121d614d170c98d5306e5b8f3a468a2feba889aab7db4181f6591b",
     "transcription_pipeline/cli.py": "f2f1b0b2c504d816cadde8011db3efdbcab6d5c43e39cc41ded8d118750f4f04",
     "transcription_pipeline/client.py": "1b5226845f1a6d908d532c5fe011dd368d4ede32c55ce1e35342c749c5dc083a",
-    "transcription_pipeline/contracts.py": "71dcbc449ebcffc4eea76a7f70cf37ba33ec4adb685b35478b52eb81cfdfdc69",
+    "transcription_pipeline/contracts.py": "799dd7a2e09a179a4d82e452279c79072f0b28b1ba56d82167cb2f2ca69b0c2d",
     "transcription_pipeline/errors.py": "e2d38180de2c0b85f5eb1fabc25211cca25dbc09fa86ab409abc0a2935a9690f",
-    "transcription_pipeline/merge.py": "b5295e39da5a05640d76e247b5689571319d5184928b49fc0cc2054b38645c58",
-    "transcription_pipeline/runner.py": "834ae7feb078b196bcc55a13d4a929ef22f96ced5d462910774d77f862037709",
-    "transcription_pipeline/runtime.py": "3d7727ca95dd979407b43acb9233ab31c9c73faf2bb28aa4eaa63dd55075d6df",
+    "transcription_pipeline/merge.py": "9e4d579a670dfd126c74ca216866068e950b1e50f9c59d1495eab9df05d80d9f",
+    "transcription_pipeline/runner.py": "21302e4254f9f9475d5e08408ceb818db6ad25b992904e3a003ad5bd70af5074",
+    "transcription_pipeline/runtime.py": "4a292b2818222971fd63229aa40c43cf9725c3e9ea7b2ab841cf80dfa280cbf0",
     "transcription_pipeline/storage.py": "2c3b31e7836cb241970012d6cc4b19824e2b2d28c64a512d7a69bce3d9afa470",
     "transcription_pipeline/stt.py": "0990d9e48df94af32e6caf869e69fdaada99d1904a3ead9b026e8fe5ad087bcb",
     "transcription_pipeline/vad.py": "5effaa60ee7d806874326790e5c3146f0b2e3adeca21fd3784051028d87ab582",
     "transcription_pipeline/vad_model.py": "af3bf6247d55eb210f86dd77502b058ee7c5d2f65812bd7c763d707321e69ea6",
-    "transcription_pipeline/worker.py": "bfb7180fde9d7560e1efc8cbcca31b4564ad282db5affdd132d2002cdc576836"
+    "transcription_pipeline/worker.py": "18302b2bee4777b03d3226cee83ef811b84d06d214b8d310822bb059b0157f4d"
   },
   "previous_validation": {
     "C221236": "Full JSON exact against previous reference, including token NLL and word timestamps.",
@@ -45,5 +45,5 @@
     "transcription_pipeline/worker.py": "bfb7180fde9d7560e1efc8cbcca31b4564ad282db5affdd132d2002cdc576836"
   },
   "output_contract": "1.1",
-  "extension": "Adds only top-level vad_regions with source start_sec/end_sec. Upstream runtime hashes and previous validation remain historical; current source hashes are recorded separately."
+  "extension": "Extends upstream 0.2.0rc1 with top-level vad_regions (output contract 1.1) and 28s continuous_speech chunking + 2-pass low-density fallback (feat/speech2text-v2-28s-fallback). Upstream hashes and previous validation remain historical; runtime_sources reflects current LF-normalized source hashes."
 }

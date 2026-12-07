@@ -1,5 +1,5 @@
-param(
-    [ValidateSet('ask', 'mock', 'local', 'resident')][string]$Mode = 'ask',
+﻿param(
+    [ValidateSet('ask', 'mock', 'v2', 'local', 'resident')][string]$Mode = 'ask',
     [ValidateRange(0, 65535)][int]$Port = 0,
     [string]$InferencePython = '',
     [string]$ModelPath = '',
@@ -8,7 +8,8 @@ param(
     [string]$FFmpegDir = '',
     [string]$EngineProfile = '',
     [switch]$NoPrompt,
-    [switch]$Offline
+    [switch]$Offline,
+    [switch]$PrepareToolsOnly
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -106,9 +107,18 @@ try {
     if ($Offline) { $syncArgs += '--offline' }
     Write-Host 'Preparing the locked web environment (no GPU packages) ...'
     & $uvPath @syncArgs
-    if ($LASTEXITCODE -ne 0) { throw 'Web environment installation failed.' }
+    if ($LASTEXITCODE -ne 0) {
+        if (Test-Path -LiteralPath (Join-Path $serviceRoot '.venv')) {
+            Write-Host '기존 .venv 파일이 다른 프로세스(실행 중인 Python·IDE/VS Code·터미널)에 잠겨 있을 수 있습니다. stop.bat 실행 및 에디터/Python 프로세스를 닫고 .venv 폴더를 정리한 뒤 다시 시도해 주세요.' -ForegroundColor Yellow
+        }
+        throw 'Web environment installation failed.'
+    }
     $setupGuard.Dispose()
     $setupGuard = $null
+    if ($PrepareToolsOnly) {
+        Write-Host 'Web runtime tools and environment are ready.'
+        exit 0
+    }
     $python = Join-Path $serviceRoot '.venv/Scripts/python.exe'
     $setupArgs = @('-X', 'utf8', '-m', 'stt_service.windows_launcher', '--root', $serviceRoot, 'setup', '--mode', $Mode, '--port', $Port)
     if ($NoPrompt) { $setupArgs += '--no-input' }
