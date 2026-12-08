@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **최종 제출 기준 두 가지 Vertex 사용 모드 구분**
-> 1. **주력 모드 — Vertex Gemini 90초 음성 검수 (`Long90`, `audio_review_mode=vertex_audio`)**: `speech2text-v2` 로컬 초안과 90초 단위 원음 클립·앞뒤 문맥을 `gemini-3.8-flash`(`location=global`, `thinkingBudget=0`)로 전송해 직접 검수·교정합니다. 연결 등록 시 **음성·초안·문맥 전송 허용**을 켜고, 파일 제출 시 전송 범위 동의가 필요합니다. AI-Hub 76편(40.17h) 실측 결과와 비용은 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md), 웹 운영 절차는 [웹 서비스 README](README.md)를 참고합니다.
+> 1. **주력 모드 — Vertex Gemini 90초 음성 검수 (`Long90`, `audio_review_mode=vertex_audio`)**: `speech2text-v2` 로컬 초안과 90초 단위 원음 클립·앞뒤 문맥을 `gemini-3.8-flash`(`location=global`, `thinkingBudget=0`)로 전송해 직접 검수·교정합니다. 연결 등록 시 **음성·초안·문맥 전송 허용**을 켜고, 파일 제출 시 전송 범위 동의가 필요합니다. AI-Hub 76편(40.18h) 실측 결과와 비용은 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md), 웹 운영 절차는 [웹 서비스 README](README.md)를 참고합니다.
 > 2. **레거시 모드 — 텍스트 위험 위치 판별 (`RiskAssessor`)**: 아래 본문에 정리된 초기 텍스트 전용 판별 경로로, 음성을 보내지 않고 의심 문자 위치·위험도만 반환합니다.
 
 웹 설정에서 **사용 안 함 / 로컬 Ollama / Vertex Gemini** 또는 **Whisper v2 + Vertex Gemini 음성 검수**를 선택합니다. Vertex는 서버 ADC 또는 Google Cloud Express API 키를 지원하며 AI Studio로 자동 전환하지 않습니다. 아래 절차는 공통 인증 준비와 레거시 텍스트 판별 경로(`var/vertex.json` 포함)를 함께 설명합니다.
@@ -102,6 +102,6 @@ gcloud auth application-default set-quota-project YOUR_PROJECT_ID
 
 ## 검증 상태와 구현 근거
 
-가짜 ADC와 HTTP 대역으로 endpoint·구조화 응답·배치·토큰 기록·사용기록 저장 실패 차단·설정 스냅샷·타임아웃·중단 복구·브라우저를 검증합니다. 주력 **Long90 90초 음성 검수** 경로의 실제 Vertex API(`gemini-3.8-flash`, `global`) 정확도·비용·안정성은 AI-Hub 76편(40.17h) 실측 및 웹 E2E로 검증 완료했으며 상세 수치는 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md)에 기록했습니다. 레거시 텍스트 전용 위험 위치 판별(`RiskAssessor`)은 호환 경로로 유지합니다. 모델·인증 파일·실제 프로젝트 설정·개인 전사문·DB는 Git에 넣지 않습니다.
+가짜 ADC와 HTTP 대역으로 endpoint·구조화 응답·배치·토큰 기록·사용기록 저장 실패 차단·설정 스냅샷·타임아웃·중단 복구·브라우저를 검증합니다. 주력 **Long90 90초 음성 검수** 경로의 실제 Vertex API(`gemini-3.8-flash`, `global`) 정확도·비용·안정성은 AI-Hub 76편(40.18h) 실측 및 웹 E2E로 검증 완료했으며 상세 수치는 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md)에 기록했습니다. 레거시 텍스트 전용 위험 위치 판별(`RiskAssessor`)은 호환 경로로 유지합니다. 모델·인증 파일·실제 프로젝트 설정·개인 전사문·DB는 Git에 넣지 않습니다.
 
 API 형식은 [Vertex generateContent](https://cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/generateContent)와 [구조화 출력](https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/control-generated-output), 응답 사용량은 [GenerateContentResponse](https://cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/GenerateContentResponse)를 따릅니다. 구조화 형식 지원과 실제 위험도 판별 품질은 구분합니다.

@@ -6,7 +6,7 @@
 
 | 모드 | 하는 일 | 상태 |
 | --- | --- | --- |
-| **LOCAL / v2 (최종 권장)** | FFmpeg 정규화 → 상주 `speech2text-v2`(`28s+FB2`) → 단어·토큰·VAD 원본 보존 → **Vertex Gemini 90초 음성 검수(`Long90`)** 또는 CLOVA 구간 재전사 | 최종 주력 경로. AI-Hub 76편(40.17h) 실측 및 웹 E2E 완료 ([검증 요약](../docs/evaluation-summary-76files.md)) |
+| **LOCAL / v2 (최종 권장)** | FFmpeg 정규화 → 상주 `speech2text-v2`(`28s+FB2`) → 단어·토큰·VAD 원본 보존 → **Vertex Gemini 90초 음성 검수(`Long90`)** 또는 CLOVA 구간 재전사 | 최종 주력 경로. AI-Hub 76편(40.18h) 실측 및 웹 E2E 완료 ([검증 요약](../docs/evaluation-summary-76files.md)) |
 | **Mock** · 기본 | 가짜 전사·구간 재처리 결과로 접수·대기·완료·Diff·TXT 흐름 시험 | API·영속성·Playwright 브라우저 검증 완료. 음성 인식 아님 |
 | **LOCAL / 이전 상주 워커 (`resident`)** | `speech2text-v2` 출력 계약 v1 호환 상주 모드 | 하위 호환 유지 (`Long90` 음성 검수는 `v2` 모드 필요) |
 | **LOCAL / 기존 v1** | 초기 v1 bridge(`midterm_eval`/`speech2text`) 호환 어댑터 | 레거시 호환 전용 (`main`에서 v1 소스는 아카이브 브랜치로 분리) |
@@ -355,7 +355,7 @@ uv sync --locked
 - `STT_TEST_WINDOWS_BOOTSTRAP=1`: 검증된 도구 ZIP·Python·의존성 캐시가 있을 때 새 폴더에서 offline 설치·배치 실행을 시험. `STT_SETUP_DOWNLOADS_DIR`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`를 준비.
 
 - **자동 회귀 검증**: Ruff 정적 검사 0건, 비브라우저 API·워커·DB 마이그레이션(v1→v10)·DPAPI·체크포인트 재개·Long90/CLOVA/Ollama 어댑터·Windows 런처(`v2` 포함) 단위·통합 시험 및 Playwright Chromium 브라우저 E2E(업로드·동의·Diff·망설임 토글·보관함·비용 비교·연결 도우미·반응형 390px) 전체 통과를 확인했습니다. (최신 실행 수치는 루트 [README.md](../README.md) 참조.)
-- **실제 GPU·외부 API 실측 검증**: AI-Hub 3개 도메인 76편(40.17h) 크로스도메인 실측과 실제 웹 브라우저 E2E(중단→재개 포함) 결과는 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md)에 정리했습니다.
+- **실제 GPU·외부 API 실측 검증**: AI-Hub 3개 도메인 76편(40.18h) 크로스도메인 실측과 실제 웹 브라우저 E2E(중단→재개 포함) 결과는 [크로스도메인 검증 요약](../docs/evaluation-summary-76files.md)에 정리했습니다.
 
 개별 실행·문제 분석이 필요하면 같은 데이터·미디어·profile 환경 변수를 설정한 두 터미널에서 `.venv/Scripts/stt-api.exe`와 `stt-worker.exe`를 실행할 수 있습니다. 원클릭 실행과 수동 실행을 섞지 않습니다. 상세 환경 변수와 결과 계약은 [로컬 어댑터 문서](../docs/web-local-stt-adapter.md)에 있습니다.
 
